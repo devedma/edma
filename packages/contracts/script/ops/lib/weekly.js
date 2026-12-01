@@ -144,7 +144,7 @@ async function weeklyChecks(ctx, expected, opts = {}) {
   return { findings: f, report };
 }
 
-/// Bridge supply invariants (routine-weekly-checks.md items 4 and 7; SupplyInvariantViolated.md).
+/// Bridge supply invariants (routine-weekly-checks.md items 4 and 7; EdmaBridgeSupplyInvariantViolated.md).
 async function bridgeChecks(ctx, f, report) {
   const b = ctx.dep.bridge;
   const B = new ethers.Interface(["function deposits(address, address) view returns (uint256)"]);
@@ -158,13 +158,13 @@ async function bridgeChecks(ctx, f, report) {
     const supply = await ctx.c.L1EDSD.totalSupply();
     const escrow = await deposits(ctx.l2, b.l2StandardBridge, ctx.dep.contracts.EDSD, b.L1EDSD);
     report.bridge.edsd = { l1Supply: supply, l2Escrow: escrow };
-    if (supply > escrow) f.error("bridge", `bridge: L1EDSD.totalSupply ${supply} > L2StandardBridge.deposits(EDSD, L1EDSD) ${escrow} (SupplyInvariantViolated)`);
+    if (supply > escrow) f.error("bridge", `bridge: L1EDSD.totalSupply ${supply} > L2StandardBridge.deposits(EDSD, L1EDSD) ${escrow} (EdmaBridgeSupplyInvariantViolated)`);
   }
   if (isAddr(b.L2EDM) && isAddr(b.L1EDM)) {
     const token = ctx.c.L2EDM;
     const [supply, burned, escrow] = [await token.totalSupply(), await token.totalBurned(), await deposits(ctx.l1, b.l1StandardBridge, b.L1EDM, b.L2EDM)];
     report.bridge.edm = { l2Supply: supply, l2Burned: burned, l1Escrow: escrow };
-    if (escrow < supply + burned) f.error("bridge", `bridge: L1StandardBridge.deposits(EDM, L2EDM) ${escrow} < L2EDM.totalSupply ${supply} + totalBurned ${burned} (SupplyInvariantViolated)`);
+    if (escrow < supply + burned) f.error("bridge", `bridge: L1StandardBridge.deposits(EDM, L2EDM) ${escrow} < L2EDM.totalSupply ${supply} + totalBurned ${burned} (EDM escrow below L2 supply plus burned; routine-weekly-checks.md)`);
     const reported = await token.lastReportedBurned();
     if (reported < burned) f.warn("bridge", `burn ledger: ${burned - reported} EDM burned on L2 not reported yet (L2EDM.reportBurned)`);
     if (isAddr(b.L1EDMBurnLedger)) {

@@ -32,6 +32,11 @@ accept at once.
    `ApplicationTransferStarted` event and the transaction's sender (the Safe, through which
    owners?).
 
+`script/ops/run.sh verify-deployment` answers 1 for every contract and application at once:
+it reports each pending hand-over (default admin of the five contracts, network admin, every
+application, L1EDSD) — a warning when it goes to the expected pending admin
+(`--pending-admin <Safe>` or the address file), an error otherwise.
+
 ## Act
 
 - Planned: the new holder accepts — `<C>.acceptDefaultAdminTransfer()` after the delay,
@@ -45,6 +50,9 @@ accept at once.
 ## Verify
 
 Every pending value zero (or accepted: the new holder is the admin / owner); the alert clears.
+After an accepted hand-over: `script/ops/run.sh --out /tmp/ops verify-deployment -- --after-handover --write-current /out/addresses.json`
+has no finding, and its file replaces the stale address file (`README.md` §1.1). After a
+cancellation: `script/ops/run.sh verify-deployment` reports no pending hand-over.
 
 ## Escalate
 

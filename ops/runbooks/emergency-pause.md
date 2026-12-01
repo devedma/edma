@@ -23,8 +23,27 @@ buyback may become overdue; no penalty, resolved after the unpause).
 
 ## Pause everything (guardian key)
 
-Send the five L2 transactions back to back (do not wait for one to confirm before sending the
-next; use consecutive nonces), in this order — money first, then verification, then the rest:
+With the tool (from `edma-contracts/packages/contracts`; the guardian key passed by name, never on
+the command line):
+
+```bash
+script/ops/run.sh pause-all                                          # dry run: every switch, the plan, a simulation from the guardian
+EDMA_OPS_KEY=… EDMA_OPS_L1_KEY=… script/ops/run.sh pause-all -- --send
+# or keystores (one password for both: read -s EDMA_OPS_KEYSTORE_PASSWORD; export EDMA_OPS_KEYSTORE_PASSWORD)
+script/ops/run.sh --keys ~/.edma-keys pause-all -- --send --keystore /keys/guardian.json --l1-keystore /keys/l1-guardian.json
+```
+
+`pause-all -- --send` sends exactly the calls below, in this order, the L2 ones back to back with
+consecutive nonces; it skips a switch that is already paused, refuses a key that is not the
+guardian (exit 4, nothing sent), checks step 6's `PAUSER_ROLE` before planning `L1EDSD.pause()`,
+then reads every switch back and names each one that remains unpaused and why (exit 1). Without
+an L1 key the L2 pauses are sent and `L1EDSD` is reported as not sent: send it separately. The
+tool needs the L1 RPC for step 6 (`--l1-rpc` or `EDMA_L1_RPC_URL`); `--no-l1` skips L1EDSD and
+says so.
+
+**Fallback, by hand** (tool not available): send the five L2 transactions back to back (do not
+wait for one to confirm before sending the next; use consecutive nonces), in this order — money
+first, then verification, then the rest:
 
 1. `EDSD.pause()` — nothing of value moves on L2 or leaves through the bridge.
 2. `PoVGate.pause()` — no record is created for any application.
@@ -40,7 +59,9 @@ A pause of an already paused contract reverts (`EnforcedPause`) — harmless.
 
 ## Pause one contract
 
-Pick the row of the table. Typical cases: a bug in settlement → `TradeSettlement.pause()` (EDSD
+Pick the row of the table: `EDMA_OPS_KEY=… script/ops/run.sh pause-all -- --only TradeSettlement --send`
+(`--only` takes a comma-separated list of `EDSD`, `PoVGate`, `TradeSettlement`,
+`EnergyApplication`, `BurnReserve`, `L1EDSD`), or the single call by hand. Typical cases: a bug in settlement → `TradeSettlement.pause()` (EDSD
 keeps moving, redemptions continue; drill "pause one contract"); a suspicious attestation wave →
 `PoVGate.pause()` (all applications stop; drill "pause the gate alone"); a meter-side incident
 → `EnergyApplication.pause()`; an operator incident on buybacks → `BurnReserve.pause()`.
@@ -54,11 +75,39 @@ keeps moving, redemptions continue; drill "pause one contract"); a suspicious at
 - Tell users and integrators (status page): what is stopped, that nothing is lost, and that
   withdrawals finalized on L1 during an L1EDSD pause will be replayed.
 - Verify every switch: `<Contract>.paused()` is true for each one you paused
-  (`EdmaContractPaused.md` uses the same reads).
+  (`EdmaContractPaused.md` uses the same reads). `script/ops/run.sh pause-all` (dry run) prints
+  every switch and plans nothing for those already paused; `pause-all -- --send` does this
+  read-back by itself.
 
 ## Unpause (admin Safe, after the incident lead's decision)
 
-The guardian **cannot** unpause (drill asserts it). Order — money last:
+The guardian **cannot** unpause (drill asserts it). With the tool, which plans only the switches
+that are paused, in the order below, and writes them as Safe Transaction Builder files (one per
+chain and sender: the L2 admin Safe, the L1 Safe for L1EDSD):
+
+```bash
+script/ops/run.sh --out /tmp/ops unpause-all -- --decision INC-<n> --safe-batch /out/unpause.json
+script/ops/run.sh --out /tmp/ops unpause-all -- --only EDSD --decision INC-<n> --safe-batch /out/unpause-edsd.json
+```
+
+The Safe owners review and sign the batch. `unpause-all` **refuses** (exit 4; nothing written or
+sent) while any of these preconditions fails for the switches it would unpause; it prints each
+one with ✓ / ✗:
+
+| id | applies to | precondition (as the tool checks it) |
+| --- | --- | --- |
+| U1 | all | `--decision <ref>` is given and not empty: the incident lead's decision is recorded; do not unpause before the reason is known |
+| U2 | each switch | the expected admin will send it: `PoVRegistry.networkAdmin()` is the expected admin (gate); `<C>.defaultAdmin()` is the expected admin (EDSD, TradeSettlement, EnergyApplication, BurnReserve); `L1EDSD.defaultAdmin()` is the expected L1 admin |
+| U3 | all | `PoVRegistry.guardian()` is the expected guardian **and** nobody else holds `PAUSER_ROLE` on EDSD, TradeSettlement, EnergyApplication, BurnReserve or L1EDSD (from the `RoleGranted` / `RoleRevoked` scan): a stolen guardian key is rotated first (`emergency-guardian-key.md`) |
+| U4 | EDSD | the sum of `EDSD.lockedByController(<c>)` over the controllers that hold `CONTROLLER_ROLE` now = `EDSD.totalLocked()` ≤ `EDSD.totalSupply()`, and `EDSD.pendingRedemptions()` = the EDSD balance of the EDSD contract (no stranded locks; `routine-weekly-checks.md`, "When a supply identity … does not hold") |
+| U5 | L1EDSD | `L1EDSD.totalSupply()` ≤ `L2StandardBridge.deposits(<EDSD>, <L1EDSD>)` (`EdmaBridgeSupplyInvariantViolated.md`) |
+
+"Expected" is the deployment file plus `--expected <expected-roles.json>` or flags such as
+`--after-handover`, `--admin <Safe>`, `--guardian <new guardian>` (after a rotation): see
+`packages/contracts/script/ops/README.md`, "Expected holders". The tool can also send with
+`--send` when the admin is a plain key (drills, devnet); on a public network it is the Safe.
+
+**Fallback, by hand**, and the order the tool uses — money last:
 
 1. `PoVGate.unpause()` (network admin)
 2. `EnergyApplication.unpause()`
@@ -74,8 +123,11 @@ The guardian **cannot** unpause (drill asserts it). Order — money last:
    [drill on mock messengers; the replay on op-contracts v9 is **not** rehearsed: no message failed
    in the rehearsal — `testnet/README.md` §11]
 
-Then: unfreeze milestones frozen for the incident, run `routine-weekly-checks.md`, and confirm
-`verifyWiring` has no failure.
+After an L1EDSD unpause the tool reminds you of the replay; it does not perform it.
+
+Then: unfreeze milestones frozen for the incident, run `script/ops/run.sh weekly-checks`
+(`routine-weekly-checks.md`): nothing paused, no finding; `script/ops/run.sh verify-deployment`
+(with the same expected-holder flags) has no finding.
 
 ## Do NOT
 

@@ -21,9 +21,15 @@ again until the key is replaced.
 4. On Ethereum, if the same person held the L1EDSD guardian key: the L1 Safe sends
    `L1EDSD.revokeRole(L1EDSD.PAUSER_ROLE(), <old>)` and `L1EDSD.grantRole(L1EDSD.PAUSER_ROLE(), <new>)`,
    then `L1EDSD.unpause()` if needed.
-5. Update `accounts.guardian` and every `roles.<C>.PAUSER_ROLE` in the address file; run
-   `verifyWiring` (it checks the guardian is not the admin and holds PAUSER_ROLE everywhere);
-   check `PoVRegistry.guardian()` and that `<C>.hasRole(<C>.PAUSER_ROLE(), <old>)` is false on all four.
+5. Update `accounts.guardian` and every `roles.<C>.PAUSER_ROLE` in the address file:
+   `script/ops/run.sh --out /tmp/ops verify-deployment -- --guardian <new> --write-current /out/addresses.json`
+   runs `verifyWiring` (it checks the guardian is not the admin and holds PAUSER_ROLE everywhere),
+   checks `PoVRegistry.guardian()`, and reports any other `PAUSER_ROLE` holder (the old key) on
+   the four contracts and L1EDSD (`--l1-guardian <new>` when that one was rotated too). By hand:
+   `PoVRegistry.guardian()` and `<C>.hasRole(<C>.PAUSER_ROLE(), <old>)` false on all four.
+   `script/ops/run.sh unpause-all -- --guardian <new> --decision INC-<n>` plans the unpause only
+   once the rotation is on chain (precondition U3 refuses while the old key still holds
+   `PAUSER_ROLE`): for the single batch of step 3 write the unpause calls by hand.
 
 ## Verify
 

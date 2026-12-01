@@ -70,9 +70,13 @@ free balances.
    `EDSD.rejectRedemption`).
 4. **Unpause** what step 1 paused (Safe), money last (`emergency-pause.md`).
 5. **Update the address file** (`accounts.operator` / `accounts.redeemer` and the `roles`
-   entries) and run `verifyWiring`; then check explicitly that the old key holds nothing:
+   entries) and check that the old key holds nothing:
+   `script/ops/run.sh --out /tmp/ops verify-deployment -- --operator <new> --write-current /out/addresses.json`
+   (`--redeemer <new>` for the redeemer) runs `verifyWiring` and reports every holder of
+   `OPERATOR_ROLE` / `REDEEMER_ROLE` that is not the new key, from the role events, on all three
+   contracts (or EDSD); exit 0 = done, and the written file is the new address file. By hand:
    `TradeSettlement.hasRole(TradeSettlement.OPERATOR_ROLE(), <old>)` false, and the same on the
-   other two (or on EDSD for the redeemer). `verifyWiring` alone does not catch a forgotten grant.
+   other two (or on EDSD for the redeemer); `verifyWiring` alone does not catch a forgotten grant.
 
 ## An open buyback that will not come back
 

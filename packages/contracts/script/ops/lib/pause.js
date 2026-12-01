@@ -73,8 +73,8 @@ async function planPause(ctx, { only, guardian, l1Guardian, includeL1 = true }) 
   return { calls, skipped, switches, guardian: g };
 }
 
-/// Unpause preconditions (emergency-pause.md "Unpause", ContractPaused.md, emergency-guardian-key.md,
-/// SupplyInvariantViolated.md). Each: { id, ok, text, appliesTo }.
+/// Unpause preconditions (emergency-pause.md "Unpause", EdmaContractPaused.md, emergency-guardian-key.md,
+/// EdmaBridgeSupplyInvariantViolated.md). Each: { id, ok, text, appliesTo }.
 async function unpausePreconditions(ctx, expected, { names, decision, picture }) {
   const pre = [];
   const add = (id, ok, text, appliesTo = "all") => pre.push({ id, ok: Boolean(ok), text, appliesTo });

@@ -20,7 +20,10 @@ L1 consumers that read `PoVMirror.isValid` may act on a revoked record.
    `blocker`.
 2. For the record: `PoVGate.getRecord(<recordId>).status` (2 = REVOKED),
    `PoVExporter.isStatusStale(<recordId>)` (true = never sent), `PoVMirror.storedStatusOf(<recordId>)`
-   (1 = still VALID on L1), `PoVMirror.lastNonce(<recordId>)`.
+   (1 = still VALID on L1), `PoVMirror.lastNonce(<recordId>)`. `script/ops/run.sh weekly-checks`
+   makes these reads for every exported record: "not sent", or "sent but not delivered to L1"
+   with the age of the last `StatusExported` (a warning for 8 days, `--delivery-grace-days`, then
+   an error). For the records of one attestor key: `script/ops/run.sh records-by-attestor -- <key>`.
 3. Causes, by blocker: no game covers the block → `ProposerBehind.md`; L1 paused →
    `emergency-l1-messenger-paused.md`; budget refusal → `KeeperBudgetRefusing.md`; proven against
    a blacklisted or retired game → the keeper re-proves (the wait starts again); message failed →
@@ -35,7 +38,8 @@ record id; they should stop acting on it whatever the mirror says.
 
 ## Verify
 
-`PoVMirror.storedStatusOf(<recordId>)` = 2; the alert clears.
+`PoVMirror.storedStatusOf(<recordId>)` = 2; the alert clears; `script/ops/run.sh weekly-checks`
+reports nothing "sent but not delivered" for the record.
 
 ## Escalate
 

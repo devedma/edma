@@ -32,7 +32,8 @@ may be fine.
   (`docker compose -p edma-ops-monitoring -f ops/monitoring/compose.yaml up -d chain-exporter`).
 - Changed ABI: update the exporter's fragments in `ops/monitoring/chain-exporter/src`, run
   `bash ops/test.sh`, redeploy the exporter.
-- Meanwhile read the hidden value by hand (`routine-weekly-checks.md` lists every read).
+- Meanwhile read the hidden value with `script/ops/run.sh weekly-checks` (it makes every read of
+  `routine-weekly-checks.md` with its own RPCs and the repository's address file), or by hand.
 
 ## Verify
 

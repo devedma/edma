@@ -34,7 +34,9 @@ balance every pass.
 ## Verify
 
 `edma_keeper_balance_low` 0 on both chains; the alert clears; keeper `status` back to `ok`
-(`KeeperDegraded` clears).
+(`KeeperDegraded` clears). The balances at once:
+`script/ops/run.sh weekly-checks -- --key keeper-l1=0x<KEEPER_ADDRESS>@l1:<min> --key keeper-l2=0x<KEEPER_ADDRESS>@l2:<min>`
+(item 8).
 
 ## Escalate
 

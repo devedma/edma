@@ -27,7 +27,9 @@ configuration, never from a message — up to the holding level (plan §2.4: 0.5
 
 ## Verify
 
-Balance above the threshold; the alert clears after the next exporter pass.
+Balance above the threshold; the alert clears after the next exporter pass. At once:
+`script/ops/run.sh weekly-checks -- --key proposer=0x<PROPOSER_ADDRESS>@l1:0.5` (item 8; 0.5 ETH is
+the holding level).
 
 ## Escalate
 

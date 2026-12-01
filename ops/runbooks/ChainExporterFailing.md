@@ -30,8 +30,8 @@ not page. The chain itself is not affected.
 
 Restart the exporter (`docker compose -p edma-ops-monitoring -f ops/monitoring/compose.yaml up -d
 chain-exporter`); fix the input the failing section names (`chain-exporter.env`, the deployment
-directory `EDMA_DEPLOYMENT_DIR`). While it is down, run the reads of `routine-weekly-checks.md` by
-hand for anything urgent.
+directory `EDMA_DEPLOYMENT_DIR`). While it is down, run `script/ops/run.sh weekly-checks`
+(`routine-weekly-checks.md`) for anything urgent.
 
 ## Verify
 

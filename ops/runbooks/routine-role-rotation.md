@@ -19,7 +19,21 @@ A planned rotation is the emergency procedure without the incident. Grants take 
 Afterwards, always:
 1. Grant first, then revoke, when the service must not stop (the order does not matter for safety:
    both happen in one Safe batch).
-2. Update `addresses.json` (`accounts.*`, `roles.*`) and run `verifyWiring` — no failure.
-3. Check the old key explicitly with `hasRole` on every contract (`verifyWiring` does not detect an
-   extra holder).
-4. Never give the deployer a role again (`verifyWiring` fails on it).
+2. Verify the chain against the holders you intended and write the address file as the chain
+   has it (from `edma-contracts/packages/contracts`):
+
+   ```bash
+   script/ops/run.sh --out /tmp/ops verify-deployment -- --operator <new> --write-current /out/addresses.json
+   ```
+
+   Name the new holder with the flag of the role: `--operator`, `--redeemer`, `--guardian`,
+   `--treasury`, `--controller`, `--app-owner`, `--admin`, `--l1-admin`, `--l1-guardian` (or
+   `--expected <expected-roles.json>`). The tool runs `verifyWiring` and lists every actual holder
+   from the `RoleGranted` / `RoleRevoked` events: the old key still holding a role, on any of the
+   contracts, is a finding (exit 1). This replaces the manual `hasRole` check of the old key on
+   every contract. With no finding, commit `/tmp/ops/addresses.json` as
+   `deployments/<network>/addresses.json`; `script/ops/run.sh verify-deployment` then has no
+   finding without flags.
+3. Keeper and relayer keys have no role: check the new key's balance with
+   `script/ops/run.sh weekly-checks -- --key keeper-l2=0x<new>@l2:<min>` (item 8).
+4. Never give the deployer a role again (`verifyWiring` and `verify-deployment` fail on it).

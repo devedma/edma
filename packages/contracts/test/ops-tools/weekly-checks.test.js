@@ -149,8 +149,8 @@ T.describeTools("OPS TOOL weekly-checks", function () {
     const emptyL1 = await Mock.deploy(b.addr.l1Messenger);
     out = await check({ ...section, l2StandardBridge: await emptyL2.getAddress(), l1StandardBridge: await emptyL1.getAddress() });
     expect(out.filter((x) => x.severity === "error").map((x) => x.message)).to.deep.equal([
-      `bridge: L1EDSD.totalSupply ${T.u(400)} > L2StandardBridge.deposits(EDSD, L1EDSD) 0 (SupplyInvariantViolated)`,
-      `bridge: L1StandardBridge.deposits(EDM, L2EDM) 0 < L2EDM.totalSupply ${T.e18(990)} + totalBurned ${T.e18(10)} (SupplyInvariantViolated)`,
+      `bridge: L1EDSD.totalSupply ${T.u(400)} > L2StandardBridge.deposits(EDSD, L1EDSD) 0 (EdmaBridgeSupplyInvariantViolated)`,
+      `bridge: L1StandardBridge.deposits(EDM, L2EDM) 0 < L2EDM.totalSupply ${T.e18(990)} + totalBurned ${T.e18(10)} (EDM escrow below L2 supply plus burned; routine-weekly-checks.md)`,
     ]);
   });
 });

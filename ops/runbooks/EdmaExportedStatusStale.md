@@ -21,7 +21,8 @@ started (`KeeperRevocationStuck.md`).
    (default): a stuck safe head (`SafeHeadNotAdvancing`) delays the export.
 3. Which records: the exporter does not label them; list them by scanning `RecordExported` and
    calling `PoVExporter.isStatusStale(<recordId>)` (`routine-export-and-mirror.md`, "Check the
-   mirror"), or from the keeper's `/status`.
+   mirror"), or from the keeper's `/status`. `script/ops/run.sh weekly-checks` does that scan and
+   names each one (`export: status of <recordId> not sent`).
 
 ## Act
 
@@ -33,7 +34,8 @@ started (`KeeperRevocationStuck.md`).
 
 `PoVExporter.isStatusStale(<recordId>)` false for each; `edma_pov_exporter_stale_statuses` 0
 (the exporter checks a limited number of records per pass; with many records it takes a few
-passes).
+passes). `script/ops/run.sh weekly-checks` checks every exported record in one run: no
+"not sent" line.
 
 ## Escalate
 

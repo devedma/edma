@@ -12,17 +12,27 @@
 //      exists in thresholds.yml, and a "(default N" after it equals the recorded value); every
 //      page that is not README / emergency-* / routine-* is named after an alert.
 //      (ops/monitoring/check-rules.js, run by ops/test.sh, checks the same two directions.)
+//   5. every operator-tool command a runbook writes is one the tools accept: each
+//      `script/ops/run.sh [wrapper options] <tool> [wrapper options] -- <options>` names a tool of
+//      both script/ops/cli.js (TOOLS) and script/ops/run.sh, uses only the wrapper's options
+//      before `--`, and only options of that tool after it (also in the short form
+//      `<tool> -- <options>`); /out/… and /keys/… paths come with the wrapper's --out / --keys; and
+//      on a page that writes such a command, every option standing alone in a code span is an
+//      option of some operator tool or of the wrapper. The tool and option lists are read from the
+//      code: TOOLS from cli.js, the wrapper's tools and options from run.sh, and whether a tool
+//      accepts an option from cli.js's own parser (`main([tool, "--<opt>", "--help"])` prints
+//      "unknown option --<opt>" for an option it does not have, and reads nothing).
 //
-// The runbooks live outside packages/contracts, which is all scripts/docker-hardhat.sh mounts by
-// default. Found, in this order: $EDMA_OPS_DIR/runbooks, /ops/runbooks (the wrapper's read-only
-// mount of edma-contracts/ops), the host checkout (../../../../ops), $EDMA_RUNBOOKS_DIR, and
-// $EDMA_OUT_DIR (the documented workaround, `--out ops/runbooks`) and $EDMA_OUT_DIR/runbooks
-// (`--out ops`, which also makes the rules visible):
-//   scripts/docker-hardhat.sh --out ops/runbooks --only "src test script" -- test test/ops/00-runbooks.meta.test.js
-// The rules are looked up the same way ($EDMA_OPS_DIR/monitoring, /ops/monitoring, the host
-// checkout, ../monitoring beside the runbooks directory). With `--out ops/runbooks` alone the
-// rules are NOT visible: the alert cross-check is then skipped with a message (ops/test.sh still
-// runs it); everything else runs. If the runbooks are not found the test FAILS.
+// The runbooks live outside packages/contracts. scripts/docker-hardhat.sh mounts the repository's
+// ops/ read-only at /ops (EDMA_OPS_DIR=/ops, EDMA_RUNBOOKS_DIR=/ops/runbooks), so the runbooks and
+// ops/monitoring are both visible and every check runs:
+//   scripts/docker-hardhat.sh --only "src test script" -- test test/ops/00-runbooks.meta.test.js
+// Looked up in this order: $EDMA_OPS_DIR/runbooks, /ops/runbooks, the host checkout
+// (../../../../ops), $EDMA_RUNBOOKS_DIR, $EDMA_OUT_DIR and $EDMA_OUT_DIR/runbooks (the old
+// `--out ops/runbooks` / `--out ops` forms, still accepted). The rules are looked up the same way
+// ($EDMA_OPS_DIR/monitoring, /ops/monitoring, the host checkout, ../monitoring beside the
+// runbooks directory); if they are not visible the alert cross-check is skipped with a message
+// (ops/test.sh still runs it). If the runbooks are not found the test FAILS.
 const fs = require("fs");
 const path = require("path");
 const { expect } = require("chai");
@@ -77,6 +87,52 @@ function parseThresholds(text) {
   return out;
 }
 
+/// The operator tools' interface, read from the code (see 5. above).
+const OPS_TOOLS_DIR = path.resolve(__dirname, "../../script/ops");
+function opsInterface() {
+  const cli = require(path.join(OPS_TOOLS_DIR, "cli.js"));
+  const runSh = fs.readFileSync(path.join(OPS_TOOLS_DIR, "run.sh"), "utf8");
+  // the wrapper's tool check: `  verify-deployment|pause-all|… ) ;;`
+  const caseLine = /^\s*((?:[a-z][\w-]*\|)+[a-z][\w-]*)\)\s*;;/m.exec(runSh);
+  const wrapperTools = caseLine ? caseLine[1].split("|") : [];
+  // the wrapper's options: the `--name)` labels of its argument loop; one takes a value when its
+  // branch (up to the next label, `--)` included) reads "$2"
+  const labels = [...runSh.matchAll(/^\s*(--[\w-]*)\)/gm)];
+  const wrapperOptions = {};
+  labels.forEach((m, i) => {
+    if (m[1] === "--") return;
+    const body = runSh.slice(m.index + m[0].length, i + 1 < labels.length ? labels[i + 1].index : runSh.length);
+    wrapperOptions[m[1].slice(2)] = /"\$2"/.test(body);
+  });
+  const cache = new Map();
+  /// Whether cli.js's parser accepts --<opt> for <tool>.
+  async function accepts(tool, opt) {
+    const key = `${tool} ${opt}`;
+    if (!cache.has(key)) {
+      const lines = [];
+      await cli.main([tool, `--${opt}`, "--help"], { out: (l = "") => lines.push(String(l)) });
+      cache.set(key, !lines.join("\n").includes(`unknown option --${opt}`));
+    }
+    return cache.get(key);
+  }
+  return { tools: cli.TOOLS, wrapperTools, wrapperOptions, accepts };
+}
+
+/// The commands of a page: every line of a fenced code block (backslash continuations joined,
+/// `# comments` removed) and every inline code span of the prose.
+function commandsOf(text) {
+  const out = [];
+  const prose = text.replace(/```[^\n]*\n([\s\S]*?)```/g, (_, body) => {
+    for (const line of body.replace(/\\\n/g, " ").split("\n")) {
+      const cmd = line.replace(/(^|\s)#.*$/, "").trim();
+      if (cmd) out.push(cmd);
+    }
+    return "\n\n";
+  });
+  for (const m of prose.matchAll(/`([^`\n]+)`/g)) out.push(m[1].trim());
+  return out;
+}
+
 const isAlertPage = (n) => n.endsWith(".md") && n !== "README.md" && !n.startsWith("emergency-") && !n.startsWith("routine-");
 
 /// EDMA contracts: checked against hre.artifacts (the compiled ABIs).
@@ -112,8 +168,8 @@ describe("META runbooks — names, drills and alert pages", function () {
   const pages = dir ? fs.readdirSync(dir).filter((n) => n.endsWith(".md")).sort() : [];
   const read = (n) => fs.readFileSync(path.join(dir, n), "utf8");
 
-  it("the runbooks directory is reachable (mount it with --out ops/runbooks)", function () {
-    expect(dir, "ops/runbooks not found: run with scripts/docker-hardhat.sh --out ops/runbooks …").to.not.equal(null);
+  it("the runbooks directory is reachable (scripts/docker-hardhat.sh mounts ops/ at /ops)", function () {
+    expect(dir, "ops/runbooks not found: run with scripts/docker-hardhat.sh (it mounts ops/ at /ops), or set EDMA_OPS_DIR").to.not.equal(null);
     expect(pages.length).to.be.greaterThan(20);
   });
 
@@ -256,6 +312,89 @@ describe("META runbooks — names, drills and alert pages", function () {
       expect(problems, problems.join("\n")).to.deep.equal([]);
       expect(checkedValues).to.be.greaterThan(10);
     });
+  });
+
+  it("every operator-tool command and option in a runbook exists in the tools (script/ops/cli.js, script/ops/run.sh)", async function () {
+    const ops = opsInterface();
+    expect(ops.tools.length, "cli.js TOOLS").to.be.greaterThan(3);
+    expect([...ops.wrapperTools].sort(), "the tools of run.sh and cli.js differ").to.deep.equal([...ops.tools].sort());
+    expect(Object.keys(ops.wrapperOptions).length, "run.sh options not parsed").to.be.greaterThan(2);
+    const isRunSh = (t) => t === "script/ops/run.sh" || t.endsWith("/script/ops/run.sh");
+    const problems = [];
+    const optionsToCheck = []; // [page, tool, option, command]
+    let commands = 0;
+    for (const page of pages) {
+      const cmds = commandsOf(read(page));
+      let pageHasTool = false;
+      for (const cmd of cmds) {
+        const tokens = cmd.split(/\s+/).filter(Boolean);
+        // `script/ops/run.sh` alone names the file, not a command
+        const at = tokens.length > 1 ? tokens.findIndex(isRunSh) : -1;
+        let tool = null;
+        let rest = null; // the tool's own arguments
+        const wrapper = new Set();
+        if (at >= 0) {
+          commands++;
+          let i = at + 1;
+          for (; i < tokens.length && tokens[i] !== "--"; i++) {
+            const t = tokens[i];
+            if (t.startsWith("--")) {
+              const name = t.slice(2).split("=")[0];
+              if (!(name in ops.wrapperOptions)) problems.push(`${page}: \`${cmd}\`: run.sh has no option --${name}`);
+              wrapper.add(name);
+              if (ops.wrapperOptions[name] && !t.includes("=")) i++;
+            } else if (tool === null) {
+              tool = t;
+            } else {
+              problems.push(`${page}: \`${cmd}\`: "${t}" after the tool and before "--" (run.sh refuses it; tool arguments go after --)`);
+            }
+          }
+          if (tool === null) problems.push(`${page}: \`${cmd}\`: no tool after script/ops/run.sh`);
+          else if (/^<[^>]*>$/.test(tool)) tool = null; // the generic form `script/ops/run.sh <tool> -- <options>`
+          else if (!ops.tools.includes(tool)) problems.push(`${page}: \`${cmd}\`: unknown tool ${tool} (cli.js: ${ops.tools.join(", ")})`);
+          rest = tokens.slice(i + 1);
+          const args = rest.join(" ");
+          if (/(^|[\s=])\/out\//.test(args) && !wrapper.has("out")) problems.push(`${page}: \`${cmd}\`: writes to /out/ without the wrapper's --out <host dir>`);
+          if (/(^|[\s=])\/keys\//.test(args) && !wrapper.has("keys")) problems.push(`${page}: \`${cmd}\`: reads /keys/ without the wrapper's --keys <host dir>`);
+        } else {
+          const j = tokens.findIndex((t) => ops.tools.includes(t));
+          if (j >= 0) {
+            tool = tokens[j];
+            rest = tokens.slice(tokens[j + 1] === "--" ? j + 2 : j + 1);
+            if (rest.some((t) => t.startsWith("--"))) commands++;
+          }
+        }
+        if (tool && ops.tools.includes(tool)) {
+          pageHasTool = true;
+          for (const t of rest || []) {
+            if (t.startsWith("--") && t !== "--") optionsToCheck.push([page, tool, t.slice(2).split("=")[0], cmd]);
+          }
+        }
+      }
+      // An option standing alone in a code span, on a page that writes operator-tool commands:
+      // it must belong to some tool or to the wrapper.
+      if (pageHasTool) {
+        for (const cmd of cmds.filter((c) => c.startsWith("--"))) {
+          for (const t of cmd.split(/\s+/).filter((x) => x.startsWith("--") && x !== "--")) {
+            optionsToCheck.push([page, null, t.slice(2).split("=")[0], cmd]);
+          }
+        }
+      }
+    }
+    let options = 0;
+    for (const [page, tool, opt, cmd] of optionsToCheck) {
+      options++;
+      if (tool) {
+        if (!(await ops.accepts(tool, opt))) problems.push(`${page}: \`${cmd}\`: ${tool} has no option --${opt}`);
+      } else {
+        let ok = opt in ops.wrapperOptions;
+        for (const t of ops.tools) if (!ok) ok = await ops.accepts(t, opt);
+        if (!ok) problems.push(`${page}: \`${cmd}\`: no operator tool and not script/ops/run.sh has the option --${opt}`);
+      }
+    }
+    expect(problems, problems.join("\n")).to.deep.equal([]);
+    expect(commands, "operator-tool commands found in the runbooks").to.be.greaterThan(20);
+    expect(options, "operator-tool options found in the runbooks").to.be.greaterThan(40);
   });
 
   it("the README lists every page in the directory", function () {

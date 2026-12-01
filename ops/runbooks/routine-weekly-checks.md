@@ -2,8 +2,37 @@
 
 **Acts:** the on-call engineer (reads only). **Drill:** `test/ops/06-weekly-checks.drill.test.js` —
 "weekly checks: a clean system after the hand-over has no finding", "weekly checks: a hand-over left pending",
-"weekly checks: a controller revoked with locks open". The drill file implements the list below
-as the function `weeklyChecks`, in this order; use it as the reference implementation.
+"weekly checks: a controller revoked with locks open". The drill calls the same implementation
+as the tool (`script/ops/lib/weekly.js`, `weeklyChecksForDrill`).
+
+Run (from `edma-contracts/packages/contracts`; reads only, sends nothing):
+
+```bash
+script/ops/run.sh weekly-checks
+# with the chain-operation keys of item 8 (name=address@chain:minimum ETH; repeatable)
+script/ops/run.sh weekly-checks -- --key batcher=0x<BATCHER_ADDRESS>@l1:1.0 --key proposer=0x<PROPOSER_ADDRESS>@l1:0.5 \
+  --key keeper-l1=0x<KEEPER_ADDRESS>@l1:<min> --key keeper-l2=0x<KEEPER_ADDRESS>@l2:<min> --key relayer=0x<RELAYER_ADDRESS>@l1:0.1
+script/ops/run.sh weekly-checks -- --json            # one JSON document for the operations log
+```
+
+It prints one line per item and every finding; exit 0 = clean, 1 = findings (`--strict`: warnings
+too), 3 = a chain read failed. Other networks, and keeping the keys in an `expected-roles.json`
+(`--expected <file>`): `README.md` §"Sending a call" and `packages/contracts/script/ops/README.md`.
+
+| item | covered by `weekly-checks` | still by hand |
+| --- | --- | --- |
+| 1 wiring, pending hand-overs | yes (`verifyWiring` on the expected deployment) | — |
+| 2 extra role holders | yes (the `RoleGranted` / `RoleRevoked` scan of `verify-deployment`, L2 and L1EDSD; registry powers) | — |
+| 3 pauses | yes, including `L1EDSD.paused()` | — |
+| 4 EDSD supply | the on-chain identities, stranded controllers, `L1EDSD.totalSupply()` ≤ L2 escrow, L1 EDM escrow ≥ `L2EDM.totalSupply()` + `L2EDM.totalBurned()` | reconciliation of `EDSD.totalSupply()` with the bank |
+| 5 BurnReserve | yes, plus the period allowance (warning when below the smallest buyback) | — |
+| 6 energy | yes | — |
+| 7 exports, burn ledger | yes (a status sent and not delivered is a warning for `--delivery-grace-days`, default 8, then a finding) | — |
+| 8 balances | guardian ≥ 0.05, operator ≥ 0.1, redeemer ≥ 0.05 ETH on L2 by default; batcher, proposer, keeper, relayer only when named with `--key` | whether a week of spend is covered (`testnet/README.md` §8); treasury EDSD as expected |
+| 9 keeper and relayer health | no (no chain state) | keeper: the monitoring alerts `KeeperDown.md`, `KeeperDegraded.md`, `KeeperExportStuck.md`, `KeeperRevocationStuck.md`, `KeeperBudgetRefusing.md`, `KeeperBalanceLow.md`; relayer: its last scheduled run's exit code (no alert), `OperationalAccountBalanceLow.md` |
+| 10 chain heads, disk, clock | no | the monitoring alerts: heads `SequencerStopped.md`, `SafeHeadNotAdvancing.md`, `FinalizedHeadNotAdvancing.md`, `L1HeadStale.md`; disk `DiskFilling.md`, `DiskAlmostFull.md`; clock `ClockSkew.md` — confirm none fired during the week and none is silenced |
+
+The list, item by item (what the tool reads; by hand with `cast call` if the tool is unavailable):
 
 1. **Wiring and pending hand-overs.** `verifyWiring` on the current address file (rewritten after
    the hand-over): no failed check, `pendingHandovers` empty. Every `<C>.pendingDefaultAdmin()` is
@@ -44,12 +73,14 @@ inside EDSD, BurnReserve and the energy application are checked here, weekly. A 
 (the controller check), `test/ops/03-key-compromise.drill.test.js` — "operator compromise: what the stolen key can do"
 (supply inflated by fake funding and restored by cancelling).
 
-1. Read the terms again at the latest block with `cast call` to rule out a stale or lagging RPC;
-   note which identity failed, by how much, and since when.
+1. Read the terms again at the latest block (`script/ops/run.sh weekly-checks` against a second
+   RPC, or `cast call`) to rule out a stale or lagging RPC; note which identity failed, by how
+   much, and since when.
 2. **Pause the money** (guardian): `EDSD.pause()` (`emergency-pause.md`).
 3. Find the cause:
    - sum of `EDSD.lockedByController(<c>)` ≠ `EDSD.totalLocked()`: list `RoleGranted(CONTROLLER_ROLE)`
-     of EDSD — an unknown controller means the EDSD admin was compromised
+     of EDSD (`script/ops/run.sh verify-deployment` lists every holder, `weekly-checks` every
+     stranded controller) — an unknown controller means the EDSD admin was compromised
      (`emergency-admin-safe.md`); a known contract that lost the role means
      `emergency-retired-controller.md`;
    - `EDSD.pendingRedemptions()` ≠ the EDSD balance of the EDSD contract: list `RedemptionRequested`,
@@ -58,5 +89,7 @@ inside EDSD, BurnReserve and the energy application are checked here, weekly. A 
      events vs. bank receipts → fake funding (`emergency-operator-compromise.md`);
    - a BurnReserve identity (item 5) or the energy identity (item 6): the events of that contract
      since the last good reading; an operator action nobody ordered → `emergency-operator-compromise.md`.
-4. Unpause only after the identity holds again and the incident lead agrees. Do not "fix" the
+4. Unpause only after the identity holds again and the incident lead agrees
+   (`script/ops/run.sh unpause-all` refuses EDSD while it does not: precondition U4,
+   `emergency-pause.md`). Do not "fix" the
    numbers by minting or burning to match.

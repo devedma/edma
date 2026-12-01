@@ -35,7 +35,9 @@ never to an address read from a log or a message. Nothing to restart.
 
 ## Verify
 
-Balance above the threshold; the alert clears after the next exporter pass.
+Balance above the threshold; the alert clears after the next exporter pass. Read it at once with
+`script/ops/run.sh weekly-checks -- --key relayer=0x<RELAYER_ADDRESS>@l1:0.1` (item 8 prints the
+relayer's and the operator's balance; the operator's default minimum there is 0.1 ETH on L2).
 
 ## Escalate
 

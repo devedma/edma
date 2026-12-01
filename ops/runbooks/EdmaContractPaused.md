@@ -20,6 +20,10 @@ See the table in `emergency-pause.md`: what stops and what keeps working per con
    guardian (`PoVRegistry.guardian()`; PAUSER_ROLE holders) or the network admin (gate only)?
    For `L1EDSD`: the L1 guardian (`L1_EDSD_GUARDIAN_ADDRESS`).
 2. Is there an open incident whose runbook ordered it?
+3. Which switches are paused and who may pause: `script/ops/run.sh pause-all` (dry run, sends
+   nothing) prints every switch, including `L1EDSD`, and the registry guardian;
+   `script/ops/run.sh verify-deployment` lists every actual `PAUSER_ROLE` holder from the role
+   events and reports any holder that is not the guardian.
 
 ## Act
 
@@ -34,8 +38,10 @@ See the table in `emergency-pause.md`: what stops and what keeps working per con
 
 ## Verify
 
-After the decided unpause (`emergency-pause.md`, money last): every `paused()` false; the
-operations that were stopped work (a transfer, a settlement); the alert clears.
+After the decided unpause (`emergency-pause.md`, money last; `script/ops/run.sh unpause-all`
+refuses while a precondition fails): every `paused()` false — `script/ops/run.sh weekly-checks`
+prints "nothing paused" in item 3; the operations that were stopped work (a transfer, a
+settlement); the alert clears.
 
 ## Escalate
 

@@ -1,7 +1,8 @@
 // DRILL — ops/runbooks/routine-weekly-checks.md and the alert runbooks that use the same reads
-// (SupplyInvariantViolated.md, ContractPaused.md, RevocationPendingTooLong.md): every check of the
-// list, as code, on the system as the deploy script builds it. A clean system passes; each
-// deliberately broken state is caught by the check the runbook names.
+// (EdmaContractPaused.md, EdmaAdminTransferPending.md, EdmaBridgeSupplyInvariantViolated.md,
+// EdmaExportedStatusStale.md, KeeperRevocationStuck.md): every check of the list, as code, on the
+// system as the deploy script builds it. A clean system passes; each deliberately broken state is
+// caught by the check the runbook names.
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
 const { loadFixture, time } = require("@nomicfoundation/hardhat-network-helpers");
@@ -10,49 +11,10 @@ const {
   deployProduction, createAndFund, settleOk, relayAll, registerDevice, submitWindow,
 } = require("./_drill");
 
-/// The weekly checks of the runbook, in its order. Returns the list of findings (empty = clean).
-async function weeklyChecks(f, dep = f.accepted) {
-  const findings = [];
-  const { edsd, burnReserve, exporter, gate, mirror, energyApp, energyCertificate, settlement } = f;
-  // 1. wiring and pending hand-overs
-  const v = await f.verify(dep);
-  for (const c of v.filter((x) => !x.ok)) findings.push(`wiring: ${c.label}`);
-  if (v.pendingHandovers && v.pendingHandovers.length) findings.push(`pending hand-overs: ${v.pendingHandovers.join(", ")}`);
-  // 2. pauses
-  for (const [n, c] of [["PoVGate", gate], ["EDSD", edsd], ["TradeSettlement", settlement], ["EnergyApplication", energyApp], ["BurnReserve", burnReserve]]) {
-    if (await c.paused()) findings.push(`paused: ${n}`);
-  }
-  // 3. EDSD supply invariants
-  const controllers = dep.roles.EDSD.CONTROLLER_ROLE;
-  let byController = 0n;
-  for (const ctl of controllers) byController += await edsd.lockedByController(ctl);
-  const totalLocked = await edsd.totalLocked();
-  if (byController !== totalLocked) findings.push(`EDSD: lockedByController sum ${byController} != totalLocked ${totalLocked}`);
-  if (totalLocked > (await edsd.totalSupply())) findings.push("EDSD: totalLocked > totalSupply");
-  if ((await edsd.pendingRedemptions()) !== (await edsd.balanceOf(await edsd.getAddress()))) findings.push("EDSD: pendingRedemptions != escrow balance");
-  // 4. BurnReserve accounting identities and overdue buybacks
-  const bal = await edsd.balanceOf(await burnReserve.getAddress());
-  const [rec, wd, out, cov, ret, sw] = await Promise.all([
-    burnReserve.totalEdsdReceived(), burnReserve.totalEdsdWithdrawn(), burnReserve.edsdOutstanding(),
-    burnReserve.totalEdsdCovered(), burnReserve.totalEdsdReturned(), burnReserve.totalEdsdSwept(),
-  ]);
-  if (rec !== bal + out + cov + sw) findings.push("BurnReserve: received != balance + outstanding + covered + swept");
-  if (wd !== out + cov + ret) findings.push("BurnReserve: withdrawn != outstanding + covered + returned");
-  const overdue = await burnReserve.overdueBuybacks();
-  if (overdue.length) findings.push(`BurnReserve: overdue buybacks ${overdue.join(",")}`);
-  // 5. energy: every CLE is backed by 100 consumed ETT units
-  const cleCount = await energyCertificate.countOf(1); // Family.CLE
-  if ((await energyApp.ettConsumedForCLE()) !== 100n * cleCount) findings.push("Energy: ettConsumedForCLE != 100 x CLE count");
-  // 6. exports: no stale status on L2, and the mirror's stored status equals the gate's for delivered records
-  const exportedIds = new Set((await exporter.queryFilter(exporter.filters.RecordExported())).map((e) => e.args.recordId));
-  for (const r of exportedIds) {
-    if (await exporter.isStatusStale(r)) findings.push(`export: status of ${r} not sent`);
-    else if ((await mirror.isKnown(r)) && (await mirror.storedStatusOf(r)) !== (await gate.getRecord(r)).status) {
-      findings.push(`export: status of ${r} sent but not delivered to L1`);
-    }
-  }
-  return findings;
-}
+/// The weekly checks of the runbook, in its order: the single shared implementation, the one
+/// `script/ops/run.sh weekly-checks` runs (script/ops/lib/weekly.js). Takes the drill fixture and
+/// the address file as rewritten after the hand-over; returns the list of findings (empty = clean).
+const { weeklyChecksForDrill: weeklyChecks } = require("../../script/ops/lib/weekly");
 
 async function inUse() {
   const f = await deployProduction();
@@ -106,7 +68,7 @@ describeDrill("DRILL routine-weekly-checks", function () {
     expect(out.some((x) => /overdue buybacks/.test(x))).to.equal(true);
   });
 
-  it("weekly checks: a controller revoked with locks open breaks the supply check (SupplyInvariantViolated) until reclaimFor unwinds it", async function () {
+  it("weekly checks: a controller revoked with locks open breaks the EDSD supply check (routine-weekly-checks.md item 4) until reclaimFor unwinds it", async function () {
     const f = await deployProduction();
     await createAndFund(f, id("ops.weekly.ctl"));
     const addr = await f.settlement.getAddress();

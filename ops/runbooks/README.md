@@ -40,6 +40,7 @@ contracts, read from their source.
 | **Admin Safe** (L2) | a Safe transaction proposed by one owner and signed to the threshold. The rehearsal wrote its hand-over batch as Safe Transaction Builder JSON (`.run/edma/safe-handover.txbuilder.json`) and executed it through the Safe contracts directly [local]. Whether the Safe{Wallet} interface works on chain 7410 has **not** been checked (`testnet/README.md` §6.3): until it is, owners sign with the same tool the rehearsal used. |
 | **Guardian, operator, redeemer** (single keys) | `cast send` in the pinned Foundry container, key from a keystore file or a hardware wallet, never on the command line. See the template below. |
 | reads | `cast call` in the same container, or the SDK (`packages/sdk`). |
+| **operator tools** | `script/ops/run.sh <tool> -- <options>`, run from `edma-contracts/packages/contracts` (Docker only): `verify-deployment`, `pause-all`, `unpause-all`, `records-by-attestor`, `weekly-checks`. Dry run by default; a write tool sends only with `--send` (key passed by name: `EDMA_OPS_KEY`, `EDMA_OPS_L1_KEY`) or writes a Safe Transaction Builder file with `--safe-batch`. Every option and exit code: `packages/contracts/script/ops/README.md`. |
 
 ```bash
 # reads (verified form: the probes of this work used exactly this against the rehearsal L1) [local]
@@ -51,6 +52,18 @@ docker run --rm -it -v "$HOME/.edma-keys:/keys:ro" --entrypoint cast $FOUNDRY \
 ```
 
 On macOS the RPC of a local chain is reached from the container as `host.docker.internal:<port>`.
+
+The operator tools default to the devnet (Docker network `ops-bedrock_default`, `http://l2:8545`,
+`http://l1:8545`, `/deployments/devnet/addresses.json`). For another network give the wrapper
+`--network <docker network>` or the RPCs (`--env EDMA_L2_RPC_URL=<url> --env EDMA_L1_RPC_URL=<url>`)
+and the tool `--deployment /deployments/<network>/addresses.json`. Files a tool writes go to
+`/out`, which exists only with the wrapper's `--out <host dir>`:
+
+```bash
+cd edma-contracts/packages/contracts
+script/ops/run.sh --network <net> --env EDMA_L2_RPC_URL=<url> --env EDMA_L1_RPC_URL=<url> \
+  weekly-checks -- --deployment /deployments/<network>/addresses.json
+```
 
 ## 1. Roles and keys, as built
 
@@ -91,15 +104,27 @@ role itself. A Safe that grants `EDSD.CONTROLLER_ROLE` to an address lets it min
 is no timelock (spec §16).
 
 **`verifyWiring` checks that the listed holders hold their roles, not that nobody else does.**
-AccessControl here is not enumerable. The weekly check therefore also reads `RoleGranted` events
-(`routine-weekly-checks.md`).
+AccessControl here is not enumerable. `verify-deployment` (and `weekly-checks`, item 2) therefore
+also read every `RoleGranted` / `RoleRevoked` event since deployment and report any holder that is
+not expected: `script/ops/run.sh verify-deployment` (`routine-weekly-checks.md`).
 
 **After the hand-over, `addresses.json` is stale.** It records the deployer as `accounts.admin`
-and the Safe as `pendingAdmin`. Rewrite it as the drills do (`test/ops/_drill.js`, `accepted`):
-`accounts.admin`, `accounts.applicationOwner` = the Safe, both `pending*` = null, every
-`roles.<C>.DEFAULT_ADMIN_ROLE` = [the Safe]. There is no stand-alone script that runs
-`verifyWiring` on an address file; it runs inside `Deploy.s.js` and inside tests (gap, see
-"Gaps").
+and the Safe as `pendingAdmin`. Verify the live deployment as it should read after the Safe
+accepted, and write the address file as the chain has it:
+
+```bash
+cd edma-contracts/packages/contracts
+script/ops/run.sh --out /tmp/ops verify-deployment -- --after-handover --write-current /out/addresses.json
+```
+
+`--after-handover` takes the file's `pendingAdmin` / `pendingApplicationOwner` (and L1EDSD's) as
+having accepted; the tool runs `verifyWiring` against that, lists the actual holder of every
+role and registry power from the chain's events, and exits 1 on any finding (a failed check, an
+unexpected or missing holder, a pending hand-over, the deployer still holding anything). With no
+finding, `/tmp/ops/addresses.json` is the file the drills build by hand (`test/ops/_drill.js`,
+`accepted`: `accounts.admin`, `accounts.applicationOwner` = the Safe, both `pending*` = null,
+every `roles.<C>.DEFAULT_ADMIN_ROLE` = [the Safe]); review it and commit it as
+`deployments/<network>/addresses.json`. Verifying that file again without flags gives no finding.
 
 ### 1.2 On Ethereum (Sepolia for the testnet)
 
@@ -196,19 +221,23 @@ checked weekly (`routine-weekly-checks.md`, with the response when one fails).
 
 ```bash
 cd /Users/vio/Projects/Edma/edma-l2/edma-contracts
-# --out ops/runbooks mounts this directory into the container (the wrapper mounts only
-# packages/contracts otherwise); only the meta-test reads it, nothing writes there.
-scripts/docker-hardhat.sh --out ops/runbooks --only "src test script" -- test \
+scripts/docker-hardhat.sh --only "src test script" -- test \
   test/ops/00-runbooks.meta.test.js test/ops/01-attestor-compromise.drill.test.js \
   test/ops/02-pause-everything.drill.test.js test/ops/03-key-compromise.drill.test.js \
   test/ops/04-controller-and-admin.drill.test.js test/ops/05-l1-and-stuck-funds.drill.test.js \
-  test/ops/06-weekly-checks.drill.test.js test/ops/07-routine.drill.test.js
+  test/ops/06-weekly-checks.drill.test.js test/ops/07-routine.drill.test.js \
+  test/ops-tools/verify-deployment.test.js test/ops-tools/pause.test.js \
+  test/ops-tools/weekly-checks.test.js test/ops-tools/records-by-attestor.test.js
 ```
 
-With `--out ops/runbooks` the meta-test cannot see `ops/monitoring`, so its three alerts.yml ↔
-page checks are skipped with a message (everything else runs). They run when the container sees
-the whole `ops/` directory: a read-only mount at `/ops` (or `EDMA_OPS_DIR`), or `--out ops`.
-`bash ops/test.sh` always runs the same pairing check through `ops/monitoring/check-rules.js`.
+The wrapper mounts the repository's `ops/` read-only at `/ops` (`EDMA_OPS_DIR`), so the meta-test
+sees the runbooks and `ops/monitoring` and always runs its alerts.yml ↔ page cross-checks; no
+`--out` is needed. `bash ops/test.sh` runs the same pairing check through
+`ops/monitoring/check-rules.js`. The meta-test also checks that every `script/ops/run.sh <tool>`
+command and every option written after an operator tool's name in these pages is one the tools
+accept (tool names and options read from `script/ops/run.sh` and `script/ops/cli.js`).
+`test/ops-tools/` runs the operator tools themselves against the drills' deployment; the weekly
+drill (`06`) calls the same implementation as `weekly-checks`.
 
 Explicit paths only (the shell does not expand globs there). The drills deploy with
 `deployAll` in production shape and accept the hand-overs; the admin is a plain account standing
@@ -216,18 +245,31 @@ in for the Safe, "L1" is a mock messenger pair on the same chain, EDM is the fal
 
 ## 6. Gaps found while writing (things an operator needs and cannot do)
 
-Listed here so they are not lost; each is also stated where it matters.
+Listed here so they are not lost; each is also stated where it matters. Gaps 1–4 are closed by
+the operator tools (`packages/contracts/script/ops`); they stay listed with the command.
 
-1. **No stand-alone verification of a live deployment.** `verifyWiring` runs only inside
-   `script/Deploy.s.js` (`main`) and tests; no script reads an existing `addresses.json` and
-   verifies it, and the file is stale after the hand-over (`script/lib/deploy.js`
-   `deployAll`, `accounts: { admin, pendingAdmin … }`).
-2. **`verifyWiring` cannot see extra role holders** (AccessControl is not enumerable): a grant to
-   an attacker's address passes it. The weekly check must scan `RoleGranted` / `RoleRevoked`.
-3. **No pause-all tool.** Pausing everything is five single transactions from the guardian key
-   plus one on L1; nothing in `script/` does it.
-4. **No index of records by attestor.** After a key compromise its records are found by
-   scanning `PoVGate` `ClaimPassed` events and calling `PoVGate.getRecordAttestors` per record.
+1. **Closed — verification of a live deployment.** `verifyWiring` used to run only inside
+   `script/Deploy.s.js` and tests, and the address file is stale after the hand-over.
+   Now: `script/ops/run.sh verify-deployment` (the file as written),
+   `script/ops/run.sh verify-deployment -- --after-handover` (after the Safe accepted), and
+   `script/ops/run.sh --out /tmp/ops verify-deployment -- --after-handover --write-current /out/addresses.json`
+   to rewrite the file (§1.1).
+2. **Closed — extra role holders.** `verifyWiring` cannot see them (AccessControl is not
+   enumerable); `script/ops/run.sh verify-deployment` scans `RoleGranted` / `RoleRevoked` of the
+   five L2 contracts and L1EDSD and reports every holder not expected (also item 2 of
+   `script/ops/run.sh weekly-checks`).
+3. **Closed — pause everything.** `EDMA_OPS_KEY=… script/ops/run.sh pause-all -- --send` sends
+   the five L2 pauses back to back from the guardian key (and `L1EDSD.pause()` with
+   `EDMA_OPS_L1_KEY`), then reads every switch back; the unpause is
+   `script/ops/run.sh --out /tmp/ops unpause-all -- --decision <ref> --safe-batch /out/unpause.json`
+   for the Safe (`emergency-pause.md`).
+4. **Closed — records by attestor.** `script/ops/run.sh records-by-attestor -- <key>` lists every
+   record the key signed (from `ClaimPassed` and `PoVGate.getRecordAttestors`), its export and
+   mirror state; `--revoke-plan --incident <ref> --safe-batch <file>` builds the response plan
+   (`emergency-attestor-compromise.md`).
+
+Still open:
+
 5. **No write-off of an abandoned buyback** (`BurnReserve`): it is resolved only by an operator
    returning the EDSD (`BurnReserve.cancelBuyback` pulls it from the caller) or burning EDM.
 6. **Deactivating a schema strands pending milestones that name it**: they can no longer pass
@@ -238,3 +280,13 @@ Listed here so they are not lost; each is also stated where it matters.
    threshold can hand the registry away in one transaction.
 9. **Proposer-key rotation** in phase 1 needs a new permissioned game implementation registered
    in the `DisputeGameFactory` by the L1 owner — not rehearsed, no script.
+10. **Limits of the operator tools** (stated on the pages that meet them):
+    `records-by-attestor --revoke-plan` without `--records` revokes every VALID record of the key,
+    and there is no form that plans the key's suspension and revocation without any record
+    (`emergency-attestor-compromise.md`: always give `--records`); `unpause-all` checks the chain
+    as it is, so it cannot plan the unpause in the same Safe batch as a guardian rotation
+    (`emergency-guardian-key.md` step 3: by hand); the two keystores of a write tool share one
+    password (`EDMA_OPS_KEYSTORE_PASSWORD`); nothing replays failed L1 or L2 messages after an
+    unpause (`script/relay`, stage 5) or freezes milestones (`TradeSettlement.setFrozen`); keeper
+    and relayer health, chain heads, disk and clock remain with the monitoring
+    (`routine-weekly-checks.md`).

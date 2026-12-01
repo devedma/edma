@@ -25,6 +25,30 @@ signature made during the suspension and post-dated beyond the lift is honoured 
 
 ## Procedure
 
+The tool (from `edma-contracts/packages/contracts`) finds the key's records and builds steps 1, 2,
+3, 5 and 7 as one plan; steps 4, 6 and 8 stay decisions and calls of their own.
+
+```bash
+# the key's state (per application, network suspension, network approvals) and every record it signed
+script/ops/run.sh records-by-attestor -- <key>
+# the response plan for the records you decided to revoke, as Safe Transaction Builder JSON
+script/ops/run.sh --out /tmp/ops records-by-attestor -- <key> --revoke-plan --incident INC-<n> \
+  --records <recordId>,<recordId> --safe-batch /out/INC-<n>.json
+```
+
+The plan contains, in this order, and skips what is already done: `PoVRegistry.setNetworkSuspended`
+(step 1, network admin), `PoVRegistry.setAttestorStatus(…, 3, "INC-<n>")` per application that
+admitted the key (step 2, its owner), `PoVRegistry.setFactTypeAttestor(…, false)` per network
+approval (step 3, network admin), `PoVGate.revoke` per VALID record (step 5, owner of its
+application), then `PoVExporter.exportStatus(<recordId>, MIN_STATUS_GAS_LIMIT)` per exported record,
+after the revocations in the same Safe batch (step 7). One file per (chain, sender): with the
+Safe as network admin and owner of both applications it is one batch. **Always give
+`--records`**: without it the plan revokes every VALID record of the key. Without `--safe-batch`
+it is a dry run that prints every call and simulates it from its sender. Narrow the scan with
+`--app trade|energy|<appId>`, `--from-block`, `--to-block`.
+
+By hand, step by step (the fallback, and what the plan does):
+
 1. **Stop the key everywhere, now** (network admin = Safe):
    `PoVRegistry.setNetworkSuspended(<key>, true, "INC-<n> suspected key compromise")`.
    Takes effect in the next block for every application. If the Safe cannot gather signatures
@@ -35,9 +59,12 @@ signature made during the suspension and post-dated beyond the lift is honoured 
    Find the applications from the registry's `AttestorAdmitted` events for the key.
 3. **Withdraw its network approval** for every shared fact type (network admin):
    `PoVRegistry.setFactTypeAttestor(<factType>, <key>, false)`.
-4. **Find the records it produced.** There is no index by attestor: read `PoVGate` `ClaimPassed`
-   events of the application (indexed by `appId`) since the key's admission, and for each record
-   `PoVGate.getRecordAttestors(<recordId>)`. Keep the list in the incident log.
+4. **Find the records it produced.** `script/ops/run.sh records-by-attestor -- <key>` (add
+   `--json` for the incident log) lists every record the key signed, in any role, with
+   application, status, consumer, subject, co-attestors, whether it was exported and the mirror's
+   stored status. By hand: read `PoVGate` `ClaimPassed` events of the application (indexed by
+   `appId`) since the key's admission, and for each record `PoVGate.getRecordAttestors(<recordId>)`.
+   Keep the list in the incident log.
 5. **Decide record by record and revoke the bad ones** (application owner, or the network admin
    for any application): `PoVGate.revoke(<recordId>, "INC-<n> …")`. Works while the gate is
    paused. Revoking a genuine record is harmful: its fact stays spent **for ever** (the One-Claim
@@ -61,6 +88,12 @@ signature made during the suspension and post-dated beyond the lift is honoured 
    the new key signed before both calls counts. Unfreeze the milestones of step 6.
 
 ## Verify
+
+`script/ops/run.sh records-by-attestor -- <key>` exits 0 once the key is REVOKED in every
+application, suspended network-wide, approved for no fact type, no record of it is VALID, and
+every revoked exported record's status was sent; a status sent but not yet delivered to L1 is a
+warning (about 7 days; `--strict` makes it a finding). A record you decided to keep VALID stays
+reported (exit 1): note the decision in the incident log. The reads it makes:
 
 - `PoVRegistry.isAttestorActive(<appId>, <key>)` false in every application;
   `PoVRegistry.getAttestor(<appId>, <key>)` status 3; `PoVRegistry.isFactTypeAttestor(<factType>, <key>)` false.

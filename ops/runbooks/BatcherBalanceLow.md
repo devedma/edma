@@ -33,7 +33,8 @@ ETH), not just above the alert. Details: `emergency-chain.md`, "Out of L1 gas mo
 ## Verify
 
 `edma_account_balance_ether{role="batcher"}` above the threshold; the alert clears after the next
-exporter pass.
+exporter pass. At once: `script/ops/run.sh weekly-checks -- --key batcher=0x<BATCHER_ADDRESS>@l1:1.0`
+(item 8; 1.0 ETH is the holding level).
 
 ## Escalate
 

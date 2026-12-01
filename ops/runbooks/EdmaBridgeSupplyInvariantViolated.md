@@ -20,7 +20,9 @@ nothing. Exchanges and integrators that accept L1EDSD are exposed.
 1. Read both numbers again at the latest block with `cast call` (Foundry container of
    `README.md`): `L1EDSD.totalSupply()` on L1, `L2StandardBridge.deposits(<EDSD>, <L1EDSD>)` on L2.
    Rule out a wrong address in the exporter's deployment file (`EdmaContractReadFailing`) or an L2
-   node that is behind (`L2RpcDown`, the exporter's L2 URL).
+   node that is behind (`L2RpcDown`, the exporter's L2 URL). `script/ops/run.sh weekly-checks`
+   reads both from the repository's address file with its own RPCs and reports the excess as a
+   `bridge:` finding.
 2. In-flight operations cannot explain an excess: a withdrawal raises the escrow on L2 days before
    L1EDSD is minted, and a deposit burns L1EDSD before the escrow is released on L2. Escrow
    **above** supply is normal; supply above escrow is not.
@@ -39,7 +41,9 @@ nothing. Exchanges and integrators that accept L1EDSD are exposed.
 ## Verify
 
 `L1EDSD.totalSupply()` ≤ `L2StandardBridge.deposits(<EDSD>, <L1EDSD>)`; `edma_invariant_ok` 1;
-the keeper's `bridge.alerts` empty.
+the keeper's `bridge.alerts` empty; `script/ops/run.sh weekly-checks` has no `bridge:` finding.
+`script/ops/run.sh unpause-all` refuses to plan `L1EDSD.unpause()` while the identity fails
+(precondition U5, `emergency-pause.md`).
 
 ## Escalate
 

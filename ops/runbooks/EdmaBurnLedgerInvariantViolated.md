@@ -19,7 +19,8 @@ proof system) or a ledger bound to another L2 token than the one being compared.
 1. Read both at the latest block with `cast call`: `L1EDMBurnLedger.burnedOnL2()` on L1,
    `L2EDM.totalBurned()` on L2. A lagging or wrong L2 node, or wrong addresses in the exporter's
    deployment file (`bridge-addresses.json`), produce a false alarm: compare against a second L2
-   endpoint and against `addresses.json` → `bridge`.
+   endpoint and against `addresses.json` → `bridge`. `script/ops/run.sh weekly-checks` reads both
+   from the repository's address file with its own RPCs (`burn ledger:` lines).
 2. `L1EDMBurnLedger.l2Token()` equals the L2EDM address of the deployment?
 3. The ledger's `BurnedOnL2Updated` events: which value, when; the matching `BurnReported` on L2
    (`L2EDM.reportBurned` emits it with the total) — is there one with that total?
@@ -36,7 +37,8 @@ proof system) or a ledger bound to another L2 token than the one being compared.
 
 ## Verify
 
-`L1EDMBurnLedger.burnedOnL2()` ≤ `L2EDM.totalBurned()`; `edma_invariant_ok` 1.
+`L1EDMBurnLedger.burnedOnL2()` ≤ `L2EDM.totalBurned()`; `edma_invariant_ok` 1;
+`script/ops/run.sh weekly-checks` reports no "the ledger overstates" error.
 
 ## Escalate
 
