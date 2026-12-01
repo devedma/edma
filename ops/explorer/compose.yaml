@@ -1,0 +1,272 @@
+# EDMA L2 explorer stack for the public testnet (chain 7410): Blockscout (optimism build) indexing
+# the L2 and the rollup's L1 side, its Postgres and Redis, the contract verifier, the EDMA explorer
+# front end (static build behind nginx), and a TLS reverse proxy: /api → Blockscout, / → EDMA UI.
+#
+#   cp .env.example .env            # fill in the LAUNCH values, generate the secrets (README §2)
+#   docker compose -p edma-ops-explorer --env-file .env up -d
+#
+# Profiles (off unless named with --profile; README §4 says why):
+#   stats          Blockscout stats service (+ its database): charts of Blockscout's own UI
+#   visualizer     sol2uml diagrams in Blockscout's own UI
+#   sig-provider   function/event signature lookup (4byte and similar, outbound requests)
+#   blockscout-ui  Blockscout's own front end, on its own host name (needs stats for its charts)
+#   verifier       smart-contract-verifier, for verification sessions (compilers run in-process)
+#
+# Nothing but the proxy publishes a port. Postgres and Redis are reachable on the project network
+# only. Compose project, container names and volumes are all prefixed edma-ops-explorer / edma-explorer-
+# so the stack runs beside the devnet's Blockscout (containers backend, db, proxy, …) untouched.
+name: edma-ops-explorer
+
+x-logging: &logging
+  logging:
+    driver: json-file
+    options: { max-size: "20m", max-file: "5" }
+
+services:
+  db:
+    image: postgres:17.12-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    container_name: edma-explorer-db
+    restart: unless-stopped
+    <<: *logging
+    shm_size: 256m
+    # Small-VM settings: Blockscout opens POOL_SIZE + POOL_SIZE_API (+ stats) connections; 100 leaves room.
+    command:
+      - postgres
+      - -c
+      - max_connections=100
+      - -c
+      - shared_buffers=${DB_SHARED_BUFFERS:-512MB}
+      - -c
+      - effective_cache_size=${DB_EFFECTIVE_CACHE_SIZE:-1536MB}
+      - -c
+      - work_mem=8MB
+      - -c
+      - client_connection_check_interval=60000
+    environment:
+      POSTGRES_DB: blockscout
+      POSTGRES_USER: blockscout
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD (see .env.example)}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      - ./scripts/db-init:/docker-entrypoint-initdb.d:ro
+    # NO ports: the database is reachable on the project network only.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U blockscout -d blockscout"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    deploy:
+      resources:
+        limits: { memory: "${DB_MEM_LIMIT:-2g}" }
+
+  redis:
+    image: redis:8.12.0-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
+    container_name: edma-explorer-redis
+    restart: unless-stopped
+    <<: *logging
+    # Rate-limit counters of the API (API_RATE_LIMIT_HAMMER_REDIS_URL): shared, survive a backend restart.
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    deploy:
+      resources:
+        limits: { memory: 128m }
+
+  backend:
+    image: ${BLOCKSCOUT_IMAGE:-ghcr.io/blockscout/blockscout-optimism:9.0.2@sha256:60fcde1399a7bb6f840cdc15e416e2905e20671d06c178de850fe874a3bd3ab4}
+    container_name: edma-explorer-backend
+    restart: unless-stopped
+    <<: *logging
+    stop_grace_period: 2m
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    command: sh -c 'bin/blockscout eval "Elixir.Explorer.ReleaseTasks.create_and_migrate()" && bin/blockscout start'
+    env_file: [./envs/blockscout.env]
+    environment:
+      # ── secrets (.env) ──
+      DATABASE_URL: postgresql://blockscout:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD}@db:5432/blockscout
+      SECRET_KEY_BASE: ${SECRET_KEY_BASE:?SECRET_KEY_BASE (64+ random bytes, see .env.example)}
+      RELEASE_COOKIE: ${RELEASE_COOKIE:?RELEASE_COOKIE (see .env.example)}
+      # ── the L2 (replica op-reth with debug + trace namespaces, see README §5) ──
+      CHAIN_ID: ${L2_CHAIN_ID:-7410}
+      ETHEREUM_JSONRPC_HTTP_URL: ${L2_RPC_HTTP_URL:?L2_RPC_HTTP_URL}
+      ETHEREUM_JSONRPC_TRACE_URL: ${L2_RPC_HTTP_URL:?L2_RPC_HTTP_URL}
+      ETHEREUM_JSONRPC_WS_URL: ${L2_RPC_WS_URL:?L2_RPC_WS_URL}
+      # ── the L1 side of the rollup (envs/blockscout.env has the fixed OP settings) ──
+      INDEXER_OPTIMISM_L1_RPC: ${L1_RPC_URL:?L1_RPC_URL}
+      INDEXER_OPTIMISM_L1_SYSTEM_CONFIG_CONTRACT: ${L1_SYSTEM_CONFIG:?L1_SYSTEM_CONFIG (SystemConfigProxy of the op-deployer state)}
+      INDEXER_OPTIMISM_L1_PORTAL_CONTRACT: ${L1_OPTIMISM_PORTAL:?L1_OPTIMISM_PORTAL}
+      INDEXER_OPTIMISM_L1_START_BLOCK: ${L1_START_BLOCK:?L1_START_BLOCK (rollup.json genesis.l1.number)}
+      INDEXER_OPTIMISM_L1_BATCH_INBOX: ${L1_BATCH_INBOX:?L1_BATCH_INBOX (rollup.json batch_inbox_address)}
+      INDEXER_OPTIMISM_L1_BATCH_SUBMITTER: ${L1_BATCH_SUBMITTER:?L1_BATCH_SUBMITTER (the batcher address)}
+      INDEXER_OPTIMISM_L1_DISPUTE_GAME_FACTORY_CONTRACT: ${L1_DISPUTE_GAME_FACTORY:-}
+      INDEXER_OPTIMISM_L2_HOLOCENE_TIMESTAMP: ${L2_HOLOCENE_TIMESTAMP:-0}
+      INDEXER_OPTIMISM_L2_ISTHMUS_TIMESTAMP: ${L2_ISTHMUS_TIMESTAMP:-0}
+      INDEXER_OPTIMISM_L2_JOVIAN_TIMESTAMP: ${L2_JOVIAN_TIMESTAMP:-0}
+      # Blobs (Sepolia launch: the batcher posts blobs). Empty in the rehearsal (calldata).
+      INDEXER_OPTIMISM_L1_BATCH_BLOCKSCOUT_BLOBS_API_URL: ${L1_BLOBS_API_URL:-}
+      INDEXER_BEACON_RPC_URL: ${L1_BEACON_URL:-}
+      INDEXER_BEACON_BLOB_FETCHER_REFERENCE_SLOT: ${L1_BEACON_REFERENCE_SLOT:-4400000}
+      INDEXER_BEACON_BLOB_FETCHER_REFERENCE_TIMESTAMP: ${L1_BEACON_REFERENCE_TIMESTAMP:-1708533600}
+      INDEXER_BEACON_BLOB_FETCHER_SLOT_DURATION: "12"
+      # ── optional microservices ──
+      MICROSERVICE_SIG_PROVIDER_ENABLED: ${SIG_PROVIDER_ENABLED:-false}
+      MICROSERVICE_SIG_PROVIDER_URL: http://sig-provider:8050/
+    volumes:
+      - backend-dets:/app/dets
+    networks: [default, chain]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:4000/api/health/liveness || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 180s
+    deploy:
+      resources:
+        limits: { memory: "${BACKEND_MEM_LIMIT:-2g}" }
+
+  # Contract verification (profile "verifier", README §4 and §7). v1.11.x runs compilers either in
+  # Docker on a DEDICATED host over SSH ("production" per upstream) or in-process ("native", local
+  # development only). This stack uses native and starts it only for EDMA's own verification sessions.
+  smart-contract-verifier:
+    profiles: ["verifier"]
+    image: ghcr.io/blockscout/smart-contract-verifier:v1.11.2@sha256:dccb08a56e47a7d7b9527ac81074465e0c00fa1b9321581344923a2e9ce2f396
+    platform: linux/amd64          # the only platform published
+    container_name: edma-explorer-verifier
+    restart: unless-stopped
+    <<: *logging
+    env_file: [./envs/smart-contract-verifier.env]
+    # Compilers are downloaded into /tmp on first use (the image runs as a non-root user, so a
+    # fresh named volume would be root-owned and unwritable; a re-download after restart is ~10 MB).
+    deploy:
+      resources:
+        limits: { memory: "${VERIFIER_MEM_LIMIT:-3g}" }   # solc viaIR of PoVRegistry: > 1 GiB (OOM at 1g in the trial)
+
+  explorer:
+    image: ${EXPLORER_IMAGE:-edma-explorer:local}
+    container_name: edma-explorer-ui
+    restart: unless-stopped
+    <<: *logging
+    read_only: true
+    tmpfs: [/etc/nginx/edma-runtime, /var/cache/nginx, /run]
+    volumes:
+      # config.json = the network (chain, API base, RPC, L1 explorer); deployments.json = the EDMA
+      # contracts. Both git-ignored, written per network (README §3); site.example/ has the shape.
+      - ./site/config.json:/usr/share/nginx/html/config.json:ro
+      - ./site/deployments.json:/usr/share/nginx/html/deployments.json:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+    deploy:
+      resources:
+        limits: { memory: 64m }
+
+  proxy:
+    image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+    container_name: edma-explorer-proxy
+    restart: unless-stopped
+    <<: *logging
+    depends_on: [backend, explorer]
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    volumes:
+      # nginx.conf (TLS + ACME, the launch) or nginx.local.conf (plain HTTP on loopback, the rehearsal).
+      - ./nginx/${PROXY_CONF:-nginx.conf}:/etc/nginx/nginx.conf:ro
+      - ./nginx/edma:/etc/nginx/edma:ro
+      - acme-state:/var/cache/nginx
+    ports:
+      - "${PROXY_BIND:-0.0.0.0}:${PROXY_HTTP_PORT:-80}:80"
+      - "${PROXY_BIND:-0.0.0.0}:${PROXY_HTTPS_PORT:-443}:443"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits: { memory: 128m }
+
+  # ── optional (profiles) ──────────────────────────────────────────────────────
+
+  stats:
+    profiles: ["stats", "blockscout-ui"]
+    image: ghcr.io/blockscout/stats:v2.20.0@sha256:5d1a96ce4a6930767fc3ba67c8ab2b45014ac86a0229b3747ef9efea62255b16
+    platform: linux/amd64          # the only platform published
+    container_name: edma-explorer-stats
+    restart: unless-stopped
+    <<: *logging
+    depends_on:
+      db: { condition: service_healthy }
+      backend: { condition: service_started }
+    env_file: [./envs/stats.env]
+    environment:
+      # Its own database "stats" in the same Postgres (created by scripts/db-init on first start).
+      STATS__DB_URL: postgres://blockscout:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD}@db:5432/stats
+      STATS__BLOCKSCOUT_DB_URL: postgresql://blockscout:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD}@db:5432/blockscout
+    deploy:
+      resources:
+        limits: { memory: 512m }
+
+  visualizer:
+    profiles: ["visualizer", "blockscout-ui"]
+    image: ghcr.io/blockscout/visualizer:v0.2.1@sha256:ffce88a765b0466824175cc8fed6e6b31d682310a96933b98451aefdfffecdc7
+    platform: linux/amd64
+    container_name: edma-explorer-visualizer
+    restart: unless-stopped
+    <<: *logging
+    environment:
+      VISUALIZER__SERVER__GRPC__ENABLED: "false"
+    deploy:
+      resources:
+        limits: { memory: 256m }
+
+  sig-provider:
+    profiles: ["sig-provider"]
+    image: ghcr.io/blockscout/sig-provider:v1.1.4@sha256:fd9e344b22022d25c853c447d7903b98ba118e1246218d6de6817c27d55b6f70
+    platform: linux/amd64
+    container_name: edma-explorer-sig-provider
+    restart: unless-stopped
+    <<: *logging
+    deploy:
+      resources:
+        limits: { memory: 256m }
+
+  blockscout-frontend:
+    profiles: ["blockscout-ui"]
+    image: ghcr.io/blockscout/frontend:v2.3.5@sha256:4b69f44148414b55c6b8550bc3270c63c9f99e923d54ef0b307e762af6bac90a
+    platform: linux/amd64
+    container_name: edma-explorer-blockscout-ui
+    restart: unless-stopped
+    <<: *logging
+    depends_on: [backend]
+    env_file: [./envs/blockscout-frontend.env]
+    environment:
+      NEXT_PUBLIC_APP_HOST: ${BLOCKSCOUT_UI_HOST:-blockscout.edma-testnet.example}
+      NEXT_PUBLIC_API_HOST: ${EXPLORER_HOST:-explorer.edma-testnet.example}
+      NEXT_PUBLIC_STATS_API_HOST: https://${EXPLORER_HOST:-explorer.edma-testnet.example}/stats-api
+      NEXT_PUBLIC_VISUALIZE_API_HOST: https://${EXPLORER_HOST:-explorer.edma-testnet.example}/visualizer-api
+      NEXT_PUBLIC_NETWORK_ID: ${L2_CHAIN_ID:-7410}
+      NEXT_PUBLIC_NETWORK_RPC_URL: ${PUBLIC_RPC_URL:-https://rpc.edma-testnet.example}
+      NEXT_PUBLIC_ROLLUP_PARENT_CHAIN: '{"baseUrl":"${L1_EXPLORER_URL:-https://sepolia.etherscan.io}"}'
+      NEXT_PUBLIC_ROLLUP_L2_WITHDRAWAL_URL: ${BRIDGE_UI_URL:-https://bridge.edma-testnet.example}
+    deploy:
+      resources:
+        limits: { memory: 512m }
+
+volumes:
+  db-data:
+  backend-dets:
+  acme-state:
+
+networks:
+  # The network the L2 replica op-reth (and, in the rehearsal, the L1) are reachable on:
+  # launch: edma-ops (ops/rpc); rehearsal: edma-testnet-rehearsal_default. Must exist already.
+  chain:
+    name: ${CHAIN_NETWORK:-edma-ops}
+    external: true

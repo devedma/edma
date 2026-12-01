@@ -59,4 +59,6 @@ bash "$RPC/test/run.sh" 2>&1 | grep -E "^(ok|not ok) |^# (tests|pass|fail) |^# \
 grep -q "^# fail 0" "$TMP/rpc.out"
 
 echo
+step "explorer stack (ops/explorer/test.sh)"; bash "$OPS/explorer/test.sh" 2>&1 | tail -1 | grep -q "ALL .* CHECKS PASSED"
+
 echo "ops/test.sh: ALL $n CHECKS PASSED"

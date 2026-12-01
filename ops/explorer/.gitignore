@@ -1,0 +1,6 @@
+# Secrets and per-network files: never committed.
+.env
+.env.*
+!.env.example
+site/
+verify/out/

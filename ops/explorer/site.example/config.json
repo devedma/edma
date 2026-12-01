@@ -1,0 +1,10 @@
+{
+  "chainName": "EDMA L2 Testnet",
+  "networkName": "Public testnet",
+  "chainId": 7410,
+  "apiBase": "/api",
+  "rpcUrl": "https://rpc.edma-testnet.example",
+  "l1ExplorerUrl": "https://sepolia.etherscan.io",
+  "l1Name": "Sepolia",
+  "deployments": "/deployments.json"
+}
