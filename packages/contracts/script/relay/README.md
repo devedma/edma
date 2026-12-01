@@ -1,7 +1,8 @@
 # L2 → L1 relayer
 
 `PoVExporter` on EDMA L2 sends a record to `PoVMirror` on Ethereum through the rollup's own
-messenger. On an OP Stack chain such a message is a *withdrawal*: nothing arrives on L1 until
+messenger (and EDSD leaves through the StandardBridge to `L1EDSD`, and `L2EDM.reportBurned` tells
+`L1EDMBurnLedger` how much EDM was burned). On an OP Stack chain such a message is a *withdrawal*: nothing arrives on L1 until
 somebody proves it against a proposed output root and, after the delays, finalizes it. This
 directory is that somebody.
 
@@ -10,10 +11,36 @@ directory is that somebody.
 | `relay.js` | the relayer (Node, ethers v6, no other dependency) |
 | `lib.js` | the pure parts: hashes, log parsing, proof construction, message decoding, ABI fragments |
 | `run.sh` | runs `relay.js` in a container on the devnet's Docker network |
-| `../../test/relay/` | unit tests of `lib.js` against a fixture captured from a real devnet run |
+| `../../test/relay/` | unit tests against fixtures captured from real runs: `relay.test.js` (devnet), `generations.test.js` (devnet and the op-contracts v9 rehearsal) |
 
-It supports `OptimismPortal2` (fault proofs: dispute games) only. A portal with the legacy
-`L2OutputOracle` is detected and refused.
+It supports `OptimismPortal2` (dispute games) only; a portal with the legacy `L2OutputOracle` is
+detected and refused. Two generations of it are supported, found out by calling the contracts:
+
+| | October 2024 (the ops-bedrock devnet) | op-contracts v9.0.0 (the testnet rehearsal, `testnet/`) |
+| --- | --- | --- |
+| how it is recognised | `portal.anchorStateRegistry()` reverts | the portal names an `AnchorStateRegistry` that answers `respectedGameType()` and `retirementTimestamp()` |
+| which games count | portal: respected type, `respectedGameTypeUpdatedAt`, `disputeGameBlacklist` | registry: `isGameRespected`, `isGameProper` (blacklist, retirement, pause) |
+| game kind (probed once per game type) | `l2BlockNumber()` answers: an output game; `rootClaim()` is the output root | `l2BlockNumber()` reverts, `l2SequenceNumber()` and `rootClaimByChainId(l2ChainId)` answer: a **super-root** game keyed by L2 **timestamp**; the block is `genesis.l2.number + (t − genesis.l2_time) / block_time` (from `--rollup-config`, else L2 blocks 0 and 1), checked against the block's own timestamp, and the output root compared is `rootClaimByChainId` |
+| game resolution | relayer resolves expired claims if nobody did | type 5 (`SuperPermissionedDisputeGame`) is resolved at creation: nothing to resolve, no clock (`maxClockDuration` is read only for an IN_PROGRESS game) |
+| errors | bare names (`ProposalNotValidated()`) or require strings | prefixed (`OptimismPortal_ProofNotOldEnough()` …); all are classified by `lib.classifyPortalError` |
+| prove right after a proposal | — | `OptimismPortal_InvalidProofTimestamp` (the game was created in the newest L1 block) means: wait one L1 block and prove; at finalize it means: prove again |
+
+### Sources of `--all-pending`
+
+| source | what is scanned on L2 | label |
+| --- | --- | --- |
+| `export` | `PoVExporter` RecordExported / StatusExported / AttestorsExported | `[export] record of 0x…` |
+| `edsd-bridge` | `L2StandardBridge` `ERC20BridgeInitiated` with `localToken` = EDSD | `[edsd-bridge] bridge withdrawal of 100 EDSD to 0x…` |
+| `edm-burn` | `L2EDM` `BurnReported` | `[edm-burn] EDM burn report: 312.5 EDM burned on L2 in total` |
+
+`--sources export,edsd-bridge` limits the scan (a source asked for by name whose address is not
+known is an error; otherwise it is skipped and said so). Addresses: `--edsd`, `--l1-edsd`,
+`--l2-edm`, or `--bridge <bridge-addresses.json of script/bridge>` (env `EDMA_BRIDGE_ADDRESSES`),
+else the deployment file (EDSD; the reserve's EDM when it answers `BURN_LEDGER()`). After relaying
+bridge messages the relayer checks on L1 that `L1EDMBurnLedger.burnedOnL2` reached the reported
+total and that `L1EDSD.totalSupply()` ≤ `L2StandardBridge.deposits(EDSD, L1EDSD)`. The mirror check
+compares the gate's status with `PoVMirror.storedStatusOf` (statusOf also reads REVOKED for a
+superseded record).
 
 ## Running it on the local devnet
 
@@ -64,7 +91,7 @@ Tests (no devnet needed), from `packages/contracts`:
 ../../scripts/docker-hardhat.sh --only "src test script" -- test test/relay/*.js
 ```
 
-(From the repository root the glob does not expand; name the file: `test/relay/relay.test.js`.)
+(From the repository root the glob does not expand; name the files: `test/relay/relay.test.js test/relay/generations.test.js`.)
 
 ## What it does, stage by stage
 
@@ -75,9 +102,9 @@ transactions reverts and the run is repeated).
 | stage | what happens | what it waits for |
 | --- | --- | --- |
 | 0 read | L2 receipt → `MessagePassed` (L2ToL1MessagePasser) and `SentMessage` (L2 messenger). Recomputes the withdrawal hash and checks it against the event; computes the storage slot `keccak256(abi.encode(hash, 0))`; decodes the `relayMessage` call and the mirror payload. Reads `finalizedWithdrawals`, `provenWithdrawals`, `successfulMessages`, `failedMessages`. | nothing |
-| 1 game | Finds the earliest dispute game of the portal's *respected game type* whose `l2BlockNumber` ≥ the withdrawal's L2 block, created after `respectedGameTypeUpdatedAt`, not blacklisted, not lost. It recomputes the output root of that block from the L2 node and skips a game whose root claim differs. | the **proposer** to propose a block at or after the withdrawal's block |
+| 1 game | Finds, by bisection over the factory's games, the earliest dispute game of the *respected game type* that covers the withdrawal's L2 block and that the portal would accept. Which L2 block a game covers: an output game's `l2BlockNumber()`; a super-root game's `l2SequenceNumber()` (an L2 **timestamp**) mapped to the block through `rollup.json` (`--rollup-config`, else L2 blocks 0 and 1) and checked against that block's own timestamp. Acceptance: on op-contracts v9 the `AnchorStateRegistry` (`isGameRespected`, `isGameProper`: blacklist, retirement, pause); on the October 2024 portal, created after `respectedGameTypeUpdatedAt` and not in `disputeGameBlacklist`; in both, not lost (`CHALLENGER_WINS`). It recomputes the output root of that block from the L2 node and skips a game whose claim differs (`rootClaim()`, or `rootClaimByChainId(l2ChainId)` for a super-root game). | the **proposer** to propose a block at or after the withdrawal's block |
 | 2 prove | `eth_getProof` on the message passer at the game's L2 block; output root proof = (0, block state root, message passer storage root, block hash). The storage proof is verified locally (same walk as the portal's `MerkleTrie`) before `proveWithdrawalTransaction` is simulated and sent. | nothing |
-| 3 wait | Polls `checkWithdrawal`. While the game is `IN_PROGRESS` and the root claim's challenge clock has run out, it sends `resolveClaim(i, 0)` for every unresolved claim (highest index first) and `resolve()`. It never makes a move in a game. | (a) the game's clock: `maxClockDuration` after the last move; (b) `proofMaturityDelaySeconds` after the prove transaction; (c) `disputeGameFinalityDelaySeconds` after `resolve()` |
+| 3 wait | Polls `checkWithdrawal`. While the game is `IN_PROGRESS` and the root claim's challenge clock has run out, it sends `resolveClaim(i, 0)` for every unresolved claim (highest index first) and `resolve()`. It never makes a move in a game. A type-5 game of op-contracts v9 is resolved at creation: nothing to send. | (a) the game's clock, if it has one: `maxClockDuration` after the last move (read only for an `IN_PROGRESS` game); (b) `proofMaturityDelaySeconds` after the prove transaction; (c) `disputeGameFinalityDelaySeconds` after the game's resolution |
 | 4 finalize | `finalizeWithdrawalTransactionExternalProof(tx, submitter)`, in L2 order (a record before its attestors). Gas is estimated **from `0x…01`** (the OP "estimation address"), which makes the portal and messenger revert if the inner call fails, so the estimate is what a *successful* relay needs; 25 % is added. Reads `RelayedMessage` / `FailedRelayedMessage` from the receipt. | nothing |
 | 5 replay | A message the L1 messenger holds as failed is replayed with `L1CrossDomainMessenger.relayMessage(...)` and more gas. If it would still fail, the inner revert is printed (decoded with the mirror's errors, from `debug_traceCall`) and the run ends with exit code 3. | nothing |
 | 6 verify | For every record seen: `PoVMirror.isKnown`, each of the 11 record fields against `PoVGate.getRecord` on L2, `recordHashOf` against `PoVGate.recordHash` and against a hash recomputed here from the L1 fields, the record version, the attestor list and its hash. | nothing |
@@ -140,39 +167,51 @@ estimate of 926,149–926,194); status 186,879 (limit 737,906, estimate 550,325)
 The relayer reads every parameter from the contracts and prints them in its third line; trust
 that line, not this section. What to expect:
 
-- **Who proposes.** With permissioned proofs (game type 1, `PermissionedDisputeGame`) only the
-  address with the proposer role can create a game: EDMA's `op-proposer`. Stage 1 waits for its
-  next proposal after the export (its `--proposal-interval`, typically of the order of an hour),
-  and the proposal covers an L2 block that is already safe/finalized on L1, so add the batcher's
-  delay. If the proposer is down, nothing can be proven.
-- **Delays.** The standard OP Stack values are `maxClockDuration` 3.5 days,
-  `disputeGameFinalityDelaySeconds` 3.5 days and `proofMaturityDelaySeconds` 7 days: an
-  unchallenged proposal resolves 3.5 days after it was made and can be used 3.5 days later, and
-  a proof must be 7 days old. Proving right after the proposal therefore gives **about 7 days**
-  from proposal to finalization. A testnet may be deployed with shorter values; whatever was put
-  into EDMA's Sepolia deployment is what the relayer prints.
+- **Who proposes.** With permissioned proofs only the address with the proposer role can create
+  a game: EDMA's `op-proposer`. On op-contracts v9.0.0 (what op-deployer v0.9.0 deploys, the
+  testnet's release) the respected game is **type 5**, `SuperPermissionedDisputeGame`, a
+  super-root game keyed by L2 timestamp (`testnet/README.md` §6.4); on the October 2024 contracts
+  it was type 1, `PermissionedDisputeGame`. Stage 1 waits for the proposer's next proposal after
+  the export (`--proposal-interval`, 3600 s at launch), and the proposal covers an L2 block that
+  is already safe/finalized on L1, so add the batcher's delay. If the proposer is down, nothing
+  can be proven.
+- **Delays.** A type-5 game resolves `DEFENDER_WINS` in the transaction that creates it: no game
+  clock. A withdrawal then waits `max(proofMaturityDelaySeconds, disputeGameFinalityDelaySeconds)`
+  after a proof sent right after the proposal; with the standard values of op-deployer v0.9.0
+  (7 days and 3.5 days) that is **7 days** (`testnet/README.md` §6.4). On the October 2024
+  contracts with a game clock (`maxClockDuration` 3.5 days) the result was also about 7 days
+  (3.5 days of clock + 3.5 days of finality delay, against 7 days of proof maturity). A testnet
+  may be deployed with shorter values; whatever was put into EDMA's Sepolia deployment is what
+  the relayer prints.
 - **Run it twice, not once.** Do not keep a process alive for a week. Run
   `--all-pending --no-wait` from a scheduler (hourly is plenty): the first run proves, later runs
   exit with code 3 until the delays are over, then one run finalizes. All state is on chain.
-- **Who resolves.** `op-challenger` resolves games when it runs. `resolveClaim` and `resolve` are
-  open to anyone also on the permissioned game, so the relayer does it if nobody else has.
-- **Challenged games.** If a proposal is challenged the relayer only resolves claims whose
-  clocks have expired; defending the proposal is the challenger's job. A game lost by the
-  proposer means: prove again against a later game (the next run does that) and wait again.
+- **Who resolves.** Nobody needs to on op-contracts v9 with type 5: the game is resolved at
+  creation, and `op-challenger` has nothing to resolve (it was not run in the rehearsal). On a
+  game type with a clock, `resolveClaim` and `resolve` are open to anyone, also on the
+  permissioned game, so the relayer does it if nobody else has.
+- **Invalid proposals.** A type-5 game has no claims and no moves: an invalid proposal is stopped
+  by the Guardian blacklisting it in the `AnchorStateRegistry` before the finality delay has
+  passed. A blacklisted or retired game fails `isGameProper`; the relayer stops on a withdrawal
+  proven against it and the next run proves again against another game (and waits again). On a
+  game type with moves the relayer only resolves claims whose clocks have expired; defending the
+  proposal is the challenger's job.
 - **L2 node.** `eth_getProof` is asked for the *game's* L2 block, which on Sepolia is minutes to
   hours old. The L2 RPC must still have that state: use an archive node (the devnet's op-geth is
   one).
 - **Key and cost.** `EDMA_L1_RELAYER_KEY` must hold Sepolia ETH. Devnet gas per message: prove
   ≈ 211 000–241 000, finalize 187 000–941 000 used (limits of 0.7–2.2 M needed, see above), plus
-  214 000 once per game if the relayer has to resolve it.
+  214 000 once per game if the relayer has to resolve it. On op-contracts v9 (rehearsal, no
+  resolve): prove ≈ 272 000–306 000, finalize 246 000–999 000 used, limits 1.0–2.5 M
+  (`testnet/README.md` §8.1).
 - **Addresses.** Pass `--deployment <addresses.json of the Sepolia deployment>` (same shape:
   `export.exporter`, `export.mirror`, `export.l1.messenger`, `blockNumber`) and the two RPC URLs.
-- **Contract version.** The ABI fragments in `lib.js` are those of the October 2024 contracts
-  (`OptimismPortal2` 3.11). `proveWithdrawalTransaction` and the finalize functions have kept
-  their signatures in later releases, but the views used around them
-  (`respectedGameTypeUpdatedAt`, `disputeGameBlacklist`, `numProofSubmitters`) moved partly to
-  the `AnchorStateRegistry` in 2025 releases. Check them against the release EDMA deploys on
-  Sepolia before the first run there; `--status` exercises every read without sending anything.
+- **Contract version.** Both the October 2024 contracts and op-contracts v9.0.0 (what op-deployer
+  v0.9.0 deploys; the rehearsal's release) are supported, see the table at the top. With v9 the
+  respected game is type 5, resolved at creation: nobody resolves anything, and a withdrawal waits
+  `max(proof maturity, finality delay)` after the proof (7 days with the standard values). A later
+  release (v10) is not covered; run `--status` first: it exercises every read without sending.
+- **Rollup config.** Give `--rollup-config <rollup.json>` on a chain whose L2 genesis is not block 0.
 - **RPC limits.** `--all-pending` scans the exporter's events in ranges of 5 000 L2 blocks from
   the deployment block; give `--from-block` to shorten it. The gas-per-call report needs
   `debug_traceTransaction`, which public Sepolia endpoints usually do not offer.
@@ -186,6 +225,11 @@ Exercised on the devnet on 1 Dec 2026 (`deployments/devnet/relay-output.txt` is 
 - the estimate from the estimation address through `finalizeWithdrawalTransactionExternalProof`:
   all seven finalizations used it (no fallback), and every message was relayed by its first
   finalize transaction (`RelayedMessage`, none failed).
+
+Exercised on the op-contracts v9 rehearsal chain (`testnet/`, 1 Dec 2026, no shim): a record
+with 1 and with 16 attestors, a status (revocation, carried by the keeper), an EDSD withdrawal
+to L1EDSD and an L2EDM burn report (keeper), all proven against type-5 super-root games and
+relayed by the first finalize. Gas against the floors is in `testnet/README.md`.
 
 These paths exist and are covered only by reading the code and, where noted, by a simulation:
 

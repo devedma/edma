@@ -1,0 +1,77 @@
+# The revocation keeper as a Compose service, to run next to a node.
+#
+# Local devnet (joins the running ops-bedrock network; nothing of the devnet is touched):
+#
+#   cd packages/contracts/script/keeper
+#   docker compose -p edma-keeper -f docker-compose.keeper.yml up -d
+#   curl -s http://127.0.0.1:9464/healthz
+#   docker compose -p edma-keeper -f docker-compose.keeper.yml logs -f keeper
+#   docker compose -p edma-keeper -f docker-compose.keeper.yml down        # the state volume stays
+#
+# Monitoring (ops/monitoring scrapes keeper:9464): OPT-IN, add the override that also joins the
+# external `edma-ops` network — `-f docker-compose.keeper.yml -f docker-compose.metrics-net.yml`.
+# Without it the keeper needs only the devnet's network.
+#
+# On a server next to an EDMA node: copy the `keeper` service into the node's compose file, put
+# it on the node's network, set the two RPC URLs to the node's services, mount the deployment's
+# addresses.json and give the key as a Docker secret (EDMA_KEEPER_KEY_FILE). Build an image that
+# contains script/keeper, script/relay and ethers v6 instead of mounting them, when there is one;
+# this file mounts the repository and the dependency volume because the devnet machine has both.
+name: edma-keeper
+
+services:
+  keeper:
+    image: node:22
+    init: true
+    restart: unless-stopped
+    command: ["node", "/script/keeper/keeper.js"]
+    environment:
+      NODE_PATH: /deps/node_modules
+      EDMA_L1_RPC_URL: ${EDMA_L1_RPC_URL:-http://l1:8545}
+      EDMA_L2_RPC_URL: ${EDMA_L2_RPC_URL:-http://l2:8545}
+      EDMA_ADDRESSES: /deployments/devnet/addresses.json
+      EDMA_KEEPER_STATE: /state/keeper-state.json
+      EDMA_KEEPER_HTTP_HOST: 0.0.0.0
+      EDMA_KEEPER_HTTP_PORT: "9464"
+      # safe (default) | finalized | latest | <confirmations>. See README.md, "Safety level".
+      EDMA_KEEPER_SAFETY: ${EDMA_KEEPER_SAFETY:-safe}
+      # Budget rails. The defaults are those of lib.js; set them for the network at hand.
+      EDMA_KEEPER_MAX_L1_GAS_PRICE_GWEI: ${EDMA_KEEPER_MAX_L1_GAS_PRICE_GWEI:-100}
+      EDMA_KEEPER_MAX_L1_SPEND_PER_DAY_ETH: ${EDMA_KEEPER_MAX_L1_SPEND_PER_DAY_ETH:-0.5}
+      EDMA_KEEPER_MIN_L1_BALANCE_ETH: ${EDMA_KEEPER_MIN_L1_BALANCE_ETH:-0.2}
+      # The key. On the local devnet (L1 chain 900) leave both unset: the keeper then uses
+      # account 18 of the public test mnemonic. Anywhere else, use the secret:
+      # EDMA_KEEPER_KEY_FILE: /run/secrets/keeper_key
+    volumes:
+      - edma-contracts-work:/deps:ro
+      - ../../script:/script:ro
+      - ../../../../deployments:/deployments:ro
+      - keeper-state:/state
+    ports:
+      - "127.0.0.1:9464:9464"
+    networks:
+      - devnet
+    healthcheck:
+      # /healthz answers 503 only when the keeper itself is failing (passes erroring or stopped);
+      # "degraded" (a budget rail, a low balance, L1 paused) is 200 with the reason in the body.
+      test: ["CMD", "node", "-e", "require('http').get('http://127.0.0.1:9464/healthz', r => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    # secrets:
+    #   - keeper_key
+
+volumes:
+  keeper-state:
+  edma-contracts-work:
+    external: true
+
+networks:
+  devnet:
+    name: ${EDMA_DEVNET_NETWORK:-ops-bedrock_default}
+    external: true
+
+# secrets:
+#   keeper_key:
+#     file: /etc/edma/keeper.key      # one line, 0x…, mode 0400, owned by the service user

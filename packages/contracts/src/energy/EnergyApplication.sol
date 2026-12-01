@@ -47,6 +47,8 @@ contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules
     bytes32 public constant OPERATOR_ROLE = keccak256("OPERATOR_ROLE");
     /// @inheritdoc IEnergyApplication
     bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
+    /// @inheritdoc IEnergyApplication
+    uint48 public constant MAX_DEFAULT_ADMIN_DELAY = 30 days;
 
     // ─── Constants ──────────────────────────────────────────────────────────────
     /// @inheritdoc IEnergyApplication
@@ -123,6 +125,10 @@ contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules
     /// @inheritdoc IEnergyApplication
     mapping(bytes32 registryId => bool) public registryAllowed;
     /// @inheritdoc IEnergyApplication
+    mapping(bytes32 registryId => uint8) public registryFormat;
+    /// @inheritdoc IEnergyApplication
+    mapping(bytes32 registryId => uint256) public registrySerialsUsed;
+    /// @inheritdoc IEnergyApplication
     mapping(bytes32 programmeType => bool) public energyProgrammeAllowed;
     /// @inheritdoc IEnergyApplication
     mapping(bytes32 metadataHash => bytes32 deviceId) public deviceOfMetadata;
@@ -142,7 +148,7 @@ contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules
     /// @param admin        receives DEFAULT_ADMIN_ROLE (non-zero: a zero admin is rejected by
     ///                     AccessControlDefaultAdminRules with AccessControlInvalidDefaultAdmin)
     /// @param adminDelay   seconds a handover of the admin role must wait before it can be
-    ///                     accepted; 0 is allowed
+    ///                     accepted; 0 is allowed, at most MAX_DEFAULT_ADMIN_DELAY (30 days)
     constructor(
         address gate_,
         address ledger_,
@@ -151,6 +157,7 @@ contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules
         address admin,
         uint48 adminDelay
     ) AccessControlDefaultAdminRules(adminDelay, admin) {
+        if (adminDelay > MAX_DEFAULT_ADMIN_DELAY) revert DefaultAdminDelayTooLong(adminDelay, MAX_DEFAULT_ADMIN_DELAY);
         if (gate_ == address(0) || ledger_ == address(0) || certificate_ == address(0)) revert ZeroAddress();
         if (appId_ == bytes32(0)) revert ZeroAppId();
 
@@ -199,6 +206,15 @@ contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules
     }
 
     /// @inheritdoc IEnergyApplication
+    function setRegistryFormat(bytes32 registryId, uint8 fieldCount) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        if (registryId == bytes32(0)) revert ZeroRegistryId();
+        // Keys and facts already written under the old format would not match the new one.
+        if (registrySerialsUsed[registryId] != 0) revert RegistryFormatLocked(registryId);
+        registryFormat[registryId] = fieldCount;
+        emit RegistryFormatSet(registryId, fieldCount);
+    }
+
+    /// @inheritdoc IEnergyApplication
     function setEnergyProgramme(bytes32 programmeType, bool allowed) external onlyRole(DEFAULT_ADMIN_ROLE) {
         if (programmeType == bytes32(0)) revert ZeroProgrammeType();
         energyProgrammeAllowed[programmeType] = allowed;
@@ -212,6 +228,14 @@ contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules
     function renounceRole(bytes32 role, address account) public override {
         if (role == DEFAULT_ADMIN_ROLE) revert DefaultAdminRequired();
         super.renounceRole(role, account);
+    }
+
+    /// @notice Schedule a new hand-over delay for the default admin. Reverts above
+    ///         MAX_DEFAULT_ADMIN_DELAY: with an absurd delay a hand-over could never complete
+    ///         and the role would be frozen with its holder.
+    function changeDefaultAdminDelay(uint48 newDelay) public override {
+        if (newDelay > MAX_DEFAULT_ADMIN_DELAY) revert DefaultAdminDelayTooLong(newDelay, MAX_DEFAULT_ADMIN_DELAY);
+        super.changeDefaultAdminDelay(newDelay);
     }
 
     /// @dev A hand-over of the default admin role must name a successor.
@@ -452,6 +476,7 @@ contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules
                 sourceConsumptionId: 0
             })
         );
+        registrySerialsUsed[registryId] += 1;
         _carbonIssues[tokenId] = CarbonIssue({
             projectId: projectId,
             vintage: vintage,
@@ -550,6 +575,7 @@ contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules
 
         // The certificate contract checks everything again and writes the serial.
         IEnergyCertificate(certificate).bindSerial(tokenId, registryId, serial, result.recordId);
+        registrySerialsUsed[registryId] += 1;
 
         emit CLESerialBound(tokenId, registryId, result.recordId, programmeType, serial);
         return (true, PoVTypes.Outcome.PASS);
@@ -659,8 +685,8 @@ contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules
     }
 
     /// @inheritdoc IEnergyApplication
-    function carbonFactOf(bytes32 registryId, string calldata serial) public pure returns (bytes32) {
-        return keccak256(abi.encode(registryId, keccak256(bytes(serial))));
+    function carbonFactOf(bytes32 registryId, string calldata serial) public view returns (bytes32) {
+        return keccak256(abi.encode(registryId, EnergySerial.keyHashFor(bytes(serial), registryFormat[registryId])));
     }
 
     /// @inheritdoc IEnergyApplication
@@ -674,8 +700,8 @@ contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules
     }
 
     /// @inheritdoc IEnergyApplication
-    function bindFactOf(bytes32 registryId, string calldata serial) public pure returns (bytes32) {
-        return keccak256(abi.encode(registryId, keccak256(bytes(serial))));
+    function bindFactOf(bytes32 registryId, string calldata serial) public view returns (bytes32) {
+        return keccak256(abi.encode(registryId, EnergySerial.keyHashFor(bytes(serial), registryFormat[registryId])));
     }
 
     // ─── Internal ───────────────────────────────────────────────────────────────
@@ -762,15 +788,19 @@ contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules
 
     /// @dev Caller errors about a registry serial, checked before anything is consumed or
     ///      verified: the registry is one the admin accepts, the serial is in canonical form
-    ///      (so case, whitespace or punctuation cannot make a second key for one serial) and no
-    ///      certificate of either family holds it. Overlapping serial RANGES are not detected
-    ///      here: that is the registry attestor's duty (see EnergySerial).
+    ///      (so case, whitespace or punctuation cannot make a second key for one serial), it fits
+    ///      the registry's format (`registryFormat`), and no certificate of either family holds
+    ///      its key (free format: under any hyphenation; fixed format: as spelled). Overlapping
+    ///      serial RANGES are not detected here: that is the registry attestor's duty (see
+    ///      EnergySerial).
     function _checkSerial(bytes32 registryId, string calldata serial) private view {
         if (!registryAllowed[registryId]) revert RegistryNotAllowed(registryId);
         uint256 length = bytes(serial).length;
         if (length == 0) revert EmptySerial();
         if (length > _maxSerialLength) revert SerialTooLong(length, _maxSerialLength);
         if (!EnergySerial.isCanonical(bytes(serial))) revert SerialNotCanonical();
+        uint8 format = registryFormat[registryId];
+        if (!EnergySerial.fitsFormat(bytes(serial), format)) revert SerialFormatMismatch(registryId, format);
         uint256 holder = IEnergyCertificate(certificate).tokenOfSerial(registryId, serial);
         if (holder != 0) revert SerialAlreadyUsed(registryId, serial, holder);
     }

@@ -6,6 +6,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.BurnReserveClient = void 0;
 const ethers_1 = require("ethers");
 const base_1 = require("./base");
+const deployment_1 = require("./deployment");
 const convert_1 = require("./convert");
 const decode_1 = require("./decode");
 const roles_1 = require("./roles");
@@ -32,6 +33,10 @@ class BurnReserveClient extends base_1.ContractClient {
     constructor(address, runner) {
         super("BurnReserve", address, runner);
         this.roles = new roles_1.RoleAdmin("BurnReserve", this.address, runner);
+    }
+    /** From the address file: `contracts.BurnReserve` (else `trade.burnReserve`). */
+    static fromDeployment(deployment, runner) {
+        return new BurnReserveClient((0, deployment_1.deploymentAddress)(deployment, ["contracts.BurnReserve", "trade.burnReserve"], "the burn reserve"), runner);
     }
     // ─── Reads ──────────────────────────────────────────────────────────────────
     /** The EDSD and EDM token contracts of the reserve (addresses read from the chain once). */
@@ -102,6 +107,7 @@ class BurnReserveClient extends base_1.ContractClient {
             "minEdmPerEdsd",
             "withdrawnInPeriod",
             "periodAllowance",
+            "minBuybackAmount",
             "paused",
         ];
         const { edsd } = await this.tokenContracts();
@@ -165,12 +171,24 @@ class BurnReserveClient extends base_1.ContractClient {
         return this.view("withdrawnInPeriod");
     }
     /**
-     * EDSD `openBuyback` would still accept now under the period limits (the other limits aside):
-     * `periodCap − withdrawnInPeriod`, and 0 when MAX_BUYBACKS_PER_PERIOD buybacks were already
-     * opened in the period.
+     * The most EDSD one `openBuyback` could take now as far as the period rules go:
+     * `periodCap − max(withdrawnInPeriod, edsdOutstanding)`; 0 when that is not positive, when it
+     * is below `minBuybackAmount` (nothing that small can be opened) and when
+     * MAX_BUYBACKS_PER_PERIOD buybacks were already opened in the period.
      */
     async periodAllowance() {
         return this.view("periodAllowance");
+    }
+    /**
+     * Number of buybacks opened in the last `periodLength` seconds, whatever their state now
+     * (counting stops at MAX_BUYBACKS_PER_PERIOD, where `openBuyback` reverts).
+     */
+    async openedInPeriod() {
+        return this.view("openedInPeriod");
+    }
+    /** Least EDSD one buyback may take out: ceil(periodCap / MAX_BUYBACKS_PER_PERIOD). */
+    async minBuybackAmount() {
+        return this.view("minBuybackAmount");
     }
     /** `BurnReserve.impliedPrice` as the chain computes it (see `impliedPrice` of evidence.ts for the local one). */
     async impliedPriceOnChain(edsdAmount, edmAmount) {
@@ -273,7 +291,7 @@ class BurnReserveClient extends base_1.ContractClient {
         const at = { blockTag: blockNumber };
         const { edsd } = await this.tokenContracts();
         const read = (m, ...a) => this.view(m, ...a, at);
-        const [paused, capReached, minEdmPerEdsd, maxBuybackAmount, overdue, open, maxOpen, maxPerPeriod, used, allowance, periodCap, periodLength, available, edsdPaused, isOperator,] = await Promise.all([
+        const [paused, capReached, minEdmPerEdsd, maxBuybackAmount, overdue, open, maxOpen, maxPerPeriod, used, allowance, minBuyback, outstanding, openedCount, periodCap, periodLength, available, edsdPaused, isOperator,] = await Promise.all([
             read("paused"),
             read("burnCapReached"),
             read("minEdmPerEdsd"),
@@ -284,6 +302,9 @@ class BurnReserveClient extends base_1.ContractClient {
             read("MAX_BUYBACKS_PER_PERIOD"),
             read("withdrawnInPeriod"),
             read("periodAllowance"),
+            read("minBuybackAmount"),
+            read("edsdOutstanding"),
+            read("openedInPeriod"),
             read("periodCap"),
             read("periodLength"),
             (0, base_1.callView)(edsd, "EDSD", "balanceOf", [this.address, at]),
@@ -314,6 +335,9 @@ class BurnReserveClient extends base_1.ContractClient {
         if (edsdAmount > maxBuybackAmount) {
             add("BuybackTooLarge", `${units(edsdAmount, 6)} EDSD is more than one buyback may take out (${units(maxBuybackAmount, 6)} EDSD)`);
         }
+        if (edsdAmount !== 0n && edsdAmount < minBuyback) {
+            add("BuybackTooSmall", `${units(edsdAmount, 6)} EDSD is less than the smallest buyback (${units(minBuyback, 6)} EDSD = period cap / ${maxPerPeriod})`);
+        }
         const overdueIds = Array.from(overdue);
         if (overdueIds.length > 0) {
             const lowest = overdueIds.reduce((a, b) => (b < a ? b : a));
@@ -322,20 +346,84 @@ class BurnReserveClient extends base_1.ContractClient {
         if (BigInt(open.length) >= maxOpen) {
             add("TooManyOpenBuybacks", `${maxOpen} buybacks are open already: close or cancel one first`);
         }
-        // periodAllowance is 0 with EDSD left under the cap exactly when the count limit is reached.
-        if (allowance === 0n && used < periodCap) {
+        // The three period rules, in the contract's order: the count, the sum, the EDSD outstanding.
+        if (openedCount >= maxPerPeriod) {
             add("TooManyBuybacksInPeriod", `${maxPerPeriod} buybacks were already opened in the last ${periodLength} seconds`);
         }
         else if (used + edsdAmount > periodCap) {
             add("PeriodCapExceeded", `${units(used, 6)} EDSD was already opened in the last ${periodLength} seconds; ${units(edsdAmount, 6)} more ` +
                 `would pass the period cap of ${units(periodCap, 6)} EDSD (still available: ${units(allowance, 6)} EDSD)`);
         }
+        else if (outstanding + edsdAmount > periodCap) {
+            add("OutstandingAboveCap", `${units(outstanding, 6)} EDSD is out in open buybacks; ${units(edsdAmount, 6)} more would pass the period ` +
+                `cap of ${units(periodCap, 6)} EDSD: close or cancel a buyback first`);
+        }
         if (edsdAmount > available) {
             add("InsufficientReserve", `the reserve holds ${units(available, 6)} EDSD, less than the ${units(edsdAmount, 6)} EDSD asked for`);
         }
         if (edsdPaused)
             add("EnforcedPause", "the EDSD token is paused: its transfer out of the reserve would revert");
-        return this.conclude("openBuyback", [edsdAmount, to, ref], from, blockNumber, problems, {});
+        // The period rule blocks: is it only because of buybacks that were opened and cancelled?
+        const extra = {};
+        const periodProblem = problems.find((p) => p.errorName === "TooManyBuybacksInPeriod" || p.errorName === "PeriodCapExceeded");
+        if (periodProblem) {
+            const shut = await this.cancelledInPeriod(blockNumber, edsdAmount, {
+                periodLength: BigInt(periodLength),
+                periodCap,
+                maxPerPeriod: BigInt(maxPerPeriod),
+            });
+            if (shut) {
+                extra.shutByCancelledBuybacks = shut;
+                periodProblem.reason =
+                    `the period allowance was used up by buybacks that were opened and then CANCELLED (${shut.count}: ids ` +
+                        `${shut.ids.join(", ")}, ${units(shut.edsd, 6)} EDSD): cancelling gives nothing back, so the reserve stays shut ` +
+                        `for openings until ${new Date(shut.reopensAt * 1000).toISOString()}, when enough of this period's buybacks have ` +
+                        `left it. ` + periodProblem.reason;
+            }
+        }
+        return this.conclude("openBuyback", [edsdAmount, to, ref], from, blockNumber, problems, extra);
+    }
+    /**
+     * The buybacks opened in the current period (the contract's `_periodUsage` walk: newest first,
+     * at most MAX_BUYBACKS_PER_PERIOD, while `openedAt + periodLength >= now`), read at
+     * `blockNumber`. Returns the cancelled ones and when the period rule would let `edsdAmount`
+     * pass, but only if the cancelled ones are what blocks it; otherwise null.
+     */
+    async cancelledInPeriod(blockNumber, edsdAmount, limits) {
+        const provider = this.runner.provider;
+        const block = await provider.getBlock(blockNumber);
+        if (!block)
+            return null;
+        const now = BigInt(block.timestamp);
+        const at = { blockTag: blockNumber };
+        const count = await this.view("buybackCount", at);
+        const inPeriod = [];
+        for (let id = count; id !== 0n && BigInt(inPeriod.length) < limits.maxPerPeriod; id--) {
+            const b = (0, convert_1.toBuyback)(await this.view("getBuyback", id, at));
+            if (BigInt(b.openedAt) + limits.periodLength < now)
+                break;
+            inPeriod.push({ id, b });
+        }
+        const passes = (list) => BigInt(list.length) < limits.maxPerPeriod &&
+            list.reduce((s, x) => s + x.b.edsdAmount, 0n) + edsdAmount <= limits.periodCap;
+        const cancelled = inPeriod.filter((x) => x.b.state === types_1.BuybackState.CANCELLED);
+        if (cancelled.length === 0 || !passes(inPeriod.filter((x) => x.b.state !== types_1.BuybackState.CANCELLED)))
+            return null;
+        // Oldest first: when does enough of the period leave it?
+        const oldestFirst = [...inPeriod].reverse();
+        let reopensAt = Number(now);
+        for (let k = 1; k <= oldestFirst.length; k++) {
+            if (passes(oldestFirst.slice(k))) {
+                reopensAt = Number(BigInt(oldestFirst[k - 1].b.openedAt) + limits.periodLength + 1n);
+                break;
+            }
+        }
+        return {
+            ids: cancelled.map((x) => x.id).reverse(),
+            count: cancelled.length,
+            edsd: cancelled.reduce((s, x) => s + x.b.edsdAmount, 0n),
+            reopensAt,
+        };
     }
     /**
      * Would `closeBuyback(id, edmAmount, purchaseRef)` pass right now, and if not, why? Same two

@@ -1,0 +1,31 @@
+{
+  "name": "EDMA",
+  "chain": "ETH",
+  "rpc": [
+    "https://rpc.REPLACE-WITH-MAINNET-DOMAIN.invalid",
+    "wss://ws.REPLACE-WITH-MAINNET-DOMAIN.invalid"
+  ],
+  "faucets": [],
+  "nativeCurrency": {
+    "name": "Ether",
+    "symbol": "ETH",
+    "decimals": 18
+  },
+  "features": [{ "name": "EIP155" }, { "name": "EIP1559" }],
+  "infoURL": "https://REPLACE-WITH-PROJECT-SITE.invalid",
+  "shortName": "edma",
+  "chainId": 7411,
+  "networkId": 7411,
+  "explorers": [
+    {
+      "name": "EDMA Explorer",
+      "url": "https://explorer.REPLACE-WITH-MAINNET-DOMAIN.invalid",
+      "standard": "EIP3091"
+    }
+  ],
+  "parent": {
+    "type": "L2",
+    "chain": "eip155-1",
+    "bridges": [{ "url": "https://bridge.REPLACE-WITH-MAINNET-DOMAIN.invalid" }]
+  }
+}

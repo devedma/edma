@@ -1,0 +1,97 @@
+# EDMA L2 testnet — Prometheus.
+# Targets are Docker service names on the shared network `edma-ops` (see ../compose.yaml and
+# ../README.md, "Wiring the chain"). Placeholders to change at launch are marked LAUNCH.
+global:
+  scrape_interval: 15s
+  scrape_timeout: 10s
+  evaluation_interval: 15s
+  external_labels:
+    chain: edma-testnet        # LAUNCH: keep; one Prometheus per chain
+    chain_id: "7410"
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+rule_files:
+  - /etc/prometheus/rules/thresholds.yml
+  - /etc/prometheus/rules/alerts.yml
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: alertmanager
+    static_configs:
+      - targets: ["alertmanager:9093"]
+
+  # Our own exporter: heads, batches, proposals, balances, EDMA contract health.
+  - job_name: edma-chain-exporter
+    static_configs:
+      - targets: ["chain-exporter:9465"]
+
+  # Revocation keeper (packages/contracts/script/keeper): /metrics on 9464.
+  - job_name: keeper
+    static_configs:
+      - targets: ["keeper:9464"]
+
+  # OP Stack services. Metrics flags: op-node/op-batcher/op-proposer --metrics.enabled
+  # --metrics.addr=0.0.0.0 --metrics.port=7300; op-reth --metrics=0.0.0.0:9001.
+  - job_name: op-node
+    static_configs:
+      - targets: ["op-node:7300"]
+        labels: { role: sequencer }
+      - targets: ["op-node-replica:7300"]
+        labels: { role: replica }
+  - job_name: op-reth
+    static_configs:
+      - targets: ["op-reth:9001"]
+        labels: { role: sequencer }
+      - targets: ["op-reth-replica:9001"]
+        labels: { role: replica }
+  - job_name: op-batcher
+    static_configs:
+      - targets: ["op-batcher:7300"]
+  - job_name: op-proposer
+    static_configs:
+      - targets: ["op-proposer:7300"]
+
+  # Host: disk, memory, CPU, clock (node_timex_*).
+  - job_name: node
+    static_configs:
+      - targets: ["node-exporter:9100"]
+
+  # Public endpoints, probed from the outside path (DNS + TLS + proxy), through blackbox.
+  - job_name: blackbox-public-rpc
+    metrics_path: /probe
+    params:
+      module: [eth_rpc_chain]
+    static_configs:
+      - targets:
+          - https://rpc.edma-testnet.example        # LAUNCH: public RPC URL
+    relabel_configs: &blackbox_relabel
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox:9115
+  # The proxy's /health answers 200 only while the replica's newest block is fresh.
+  - job_name: blackbox-public-rpc-health
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    static_configs:
+      - targets:
+          - https://rpc.edma-testnet.example/health # LAUNCH: public RPC URL + /health
+    relabel_configs: *blackbox_relabel
+  - job_name: blackbox-explorer
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    static_configs:
+      - targets:
+          - https://explorer.edma-testnet.example   # LAUNCH: explorer URL
+    relabel_configs: *blackbox_relabel

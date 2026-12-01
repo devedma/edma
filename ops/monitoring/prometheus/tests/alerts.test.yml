@@ -1,0 +1,257 @@
+# promtool test rules — run by ops/test.sh:
+#   promtool test rules /etc/prometheus/tests/alerts.test.yml
+rule_files:
+  - ../rules/thresholds.yml
+  - ../rules/alerts.yml
+evaluation_interval: 1m
+
+tests:
+  # ── Sequencer: fresh head → nothing; stale head for > 1 m → critical ──
+  - interval: 1m
+    input_series:
+      - series: 'edma_l2_head_age_seconds{type="unsafe",job="edma-chain-exporter"}'
+        values: '2x5 120x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SequencerStopped
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: SequencerStopped
+        exp_alerts:
+          - exp_labels: { severity: critical, component: sequencer, type: unsafe, job: edma-chain-exporter }
+            exp_annotations:
+              summary: "Sequencer stopped producing blocks"
+              description: "The newest L2 block is 2m 0s old (2 s block time)."
+              runbook_url: ops/runbooks/SequencerStopped.md
+
+  # ── Safe head: 1 h 6 m → warning only; 2 h 13 m → warning and critical ──
+  - interval: 1m
+    input_series:
+      - series: 'edma_l2_head_age_seconds{type="safe"}'
+        values: '4000x10 8000x10'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: SafeHeadNotAdvancing
+        exp_alerts:
+          - exp_labels: { severity: warning, component: batcher, type: safe }
+            exp_annotations:
+              summary: "L2 safe head is not advancing"
+              description: "The safe head is 1h 6m 40s old: batches are not reaching L1 or are not being derived."
+              runbook_url: ops/runbooks/SafeHeadNotAdvancing.md
+      - eval_time: 8m
+        alertname: SafeHeadSequencingWindowRisk
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: SafeHeadSequencingWindowRisk
+        exp_alerts:
+          - exp_labels: { severity: critical, component: batcher, type: safe }
+            exp_annotations:
+              summary: "Safe head lag threatens the sequencing window"
+              description: "The safe head is 2h 13m 20s old. Unbatched blocks are reorged out after the 12 h sequencing window."
+              runbook_url: ops/runbooks/SafeHeadSequencingWindowRisk.md
+
+  # ── Batcher: no batch for 1 h 10 m; balance 0.2 → warning, 0.05 → warning + critical ──
+  - interval: 1m
+    input_series:
+      - series: 'edma_batcher_last_batch_age_seconds'
+        values: '600x5 4200x10'
+      - series: 'edma_account_balance_ether{role="batcher",chain="l1",address="0xb"}'
+        values: '1x5 0.2x15 0.05x15'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: BatcherBehind
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: BatcherBehind
+        exp_alerts:
+          - exp_labels: { severity: warning, component: batcher }
+            exp_annotations:
+              summary: "No batch landed on L1 recently"
+              description: "The last batch transaction landed 1h 10m 0s ago (max channel duration 30 min)."
+              runbook_url: ops/runbooks/BatcherBehind.md
+      - eval_time: 18m
+        alertname: BatcherBalanceLow
+        exp_alerts:
+          - exp_labels: { severity: warning, component: batcher, role: batcher, chain: l1, address: "0xb" }
+            exp_annotations:
+              summary: "Batcher balance low"
+              description: "Batcher 0xb holds 0.2 ETH on L1."
+              runbook_url: ops/runbooks/BatcherBalanceLow.md
+      - eval_time: 18m
+        alertname: BatcherOutOfFunds
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: BatcherOutOfFunds
+        exp_alerts:
+          - exp_labels: { severity: critical, component: batcher, role: batcher, chain: l1, address: "0xb" }
+            exp_annotations:
+              summary: "Batcher nearly out of funds"
+              description: "Batcher 0xb holds 0.05 ETH on L1; batches stop when it is empty."
+              runbook_url: ops/runbooks/BatcherOutOfFunds.md
+
+  # ── Proposer: no game at all while the safe head passed block 3600 ──
+  - interval: 1m
+    input_series:
+      - series: 'edma_dispute_games_total'
+        values: '0x30'
+      - series: 'edma_l2_head_number{type="safe"}'
+        values: '100x5 4000x25'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ProposerBehind
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: ProposerBehind
+        exp_alerts:
+          - exp_labels: { severity: warning, component: proposer }
+            exp_annotations:
+              summary: "No recent proposal (dispute game)"
+              description: "The newest dispute game is 0s old, or none exists although the chain is past block 3600. Withdrawals and exports cannot be proven past it."
+              runbook_url: ops/runbooks/ProposerBehind.md
+
+  # ── Proposer: the newest game is 2 h 30 m old ──
+  - interval: 1m
+    input_series:
+      - series: 'edma_proposal_age_seconds'
+        values: '9000x20'
+      - series: 'edma_dispute_games_total'
+        values: '12x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ProposerBehind
+        exp_alerts:
+          - exp_labels: { severity: warning, component: proposer }
+            exp_annotations:
+              summary: "No recent proposal (dispute game)"
+              description: "The newest dispute game is 2h 30m 0s old, or none exists although the chain is past block 3600. Withdrawals and exports cannot be proven past it."
+              runbook_url: ops/runbooks/ProposerBehind.md
+
+  # ── Keeper: passes stop (last tick frozen at t=0 s → 10 minutes later it is 600 s old) ──
+  - interval: 1m
+    input_series:
+      - series: 'up{job="keeper",instance="keeper:9464"}'
+        values: '1x20'
+      - series: 'edma_keeper_status{job="keeper",instance="keeper:9464"}'
+        values: '0x20'
+      - series: 'edma_keeper_last_tick_timestamp_seconds{job="keeper",instance="keeper:9464"}'
+        values: '60x20'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: KeeperDown
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: KeeperDown
+        exp_alerts:
+          - exp_labels: { severity: critical, component: keeper, job: keeper, instance: "keeper:9464" }
+            exp_annotations:
+              summary: "Revocation keeper down or failing"
+              description: "The keeper is unreachable, reports `failing`, or has not completed a pass for 5 minutes: revocations are not travelling to L1."
+              runbook_url: ops/runbooks/KeeperDown.md
+
+  # ── EDMA protocol: pause, supply invariant, a healthy invariant stays silent ──
+  - interval: 1m
+    input_series:
+      - series: 'edma_contract_paused{contract="TradeSettlement",chain="l2"}'
+        values: '0x3 1x5'
+      - series: 'edma_contract_paused{contract="EDSD",chain="l2"}'
+        values: '0x8'
+      - series: 'edma_invariant_ok{invariant="l1edsd_supply_le_escrow"}'
+        values: '1x3 0x5'
+      - series: 'edma_invariant_ok{invariant="burn_ledger_le_l2_burned"}'
+        values: '1x8'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: EdmaContractPaused
+        exp_alerts:
+          - exp_labels: { severity: critical, component: contracts, contract: TradeSettlement, chain: l2 }
+            exp_annotations:
+              summary: "TradeSettlement is paused"
+              description: "TradeSettlement on l2 reports paused() = true."
+              runbook_url: ops/runbooks/EdmaContractPaused.md
+      - eval_time: 5m
+        alertname: EdmaBridgeSupplyInvariantViolated
+        exp_alerts:
+          - exp_labels: { severity: critical, component: bridge, invariant: l1edsd_supply_le_escrow }
+            exp_annotations:
+              summary: "L1EDSD supply exceeds the EDSD escrowed on L2"
+              description: "L1EDSD.totalSupply() > L2StandardBridge.deposits(EDSD, L1EDSD): unbacked EDSD exists on L1."
+              runbook_url: ops/runbooks/EdmaBridgeSupplyInvariantViolated.md
+      - eval_time: 5m
+        alertname: EdmaBurnLedgerInvariantViolated
+        exp_alerts: []
+
+  # ── L1 RPC: 20 % of the exporter's L1 requests fail ──
+  - interval: 1m
+    input_series:
+      - series: 'edma_rpc_requests_total{chain="l1"}'
+        values: '0+100x30'
+      - series: 'edma_rpc_errors_total{chain="l1"}'
+        values: '0+20x30'
+      - series: 'edma_rpc_up{chain="l1"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: L1RpcErrors
+        exp_alerts:
+          - exp_labels: { severity: warning, component: l1-provider, source: chain-exporter }
+            exp_annotations:
+              summary: "L1 RPC errors (chain-exporter)"
+              description: "Error ratio or count of L1 RPC calls seen by chain-exporter is above the threshold."
+              runbook_url: ops/runbooks/L1RpcErrors.md
+      - eval_time: 25m
+        alertname: L1RpcDown
+        exp_alerts: []
+
+  # ── Public RPC probe fails ──
+  - interval: 1m
+    input_series:
+      - series: 'probe_success{job="blackbox-public-rpc",instance="https://rpc.edma-testnet.example"}'
+        values: '1x2 0x6'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: PublicRpcDown
+        exp_alerts:
+          - exp_labels: { severity: critical, component: public-rpc, job: blackbox-public-rpc, instance: "https://rpc.edma-testnet.example" }
+            exp_annotations:
+              summary: "Public RPC down: https://rpc.edma-testnet.example"
+              description: "The external probe fails (DNS, TLS, proxy, replica, or wrong chain id)."
+              runbook_url: ops/runbooks/PublicRpcDown.md
+
+  # ── Disk 85 % used → DiskFilling only ──
+  - interval: 1m
+    input_series:
+      - series: 'node_filesystem_avail_bytes{fstype="ext4",mountpoint="/",device="/dev/sda1"}'
+        values: '150x30'
+      - series: 'node_filesystem_size_bytes{fstype="ext4",mountpoint="/",device="/dev/sda1"}'
+        values: '1000x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: DiskFilling
+        exp_alerts:
+          - exp_labels: { severity: warning, component: host, fstype: ext4, mountpoint: "/", device: /dev/sda1 }
+            exp_annotations:
+              summary: "Disk filling on /"
+              description: "/ is above the warning level or will be full within 24 h at the current rate."
+              runbook_url: ops/runbooks/DiskFilling.md
+      - eval_time: 20m
+        alertname: DiskAlmostFull
+        exp_alerts: []
+
+  # ── Clock: L1 head 40 s in our future; a 0.1 s NTP offset is fine ──
+  - interval: 1m
+    input_series:
+      - series: 'edma_chain_head_age_seconds{chain="l1"}'
+        values: '-40x20'
+      - series: 'node_timex_offset_seconds'
+        values: '0.1x20'
+      - series: 'node_timex_sync_status'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ClockSkew
+        exp_alerts:
+          - exp_labels: { severity: warning, component: host, chain: l1 }
+            exp_annotations:
+              summary: "Host clock skewed or not synchronised"
+              description: "NTP offset or sync status is bad, or chain heads are timestamped in our future. The sequencer stamps blocks with this clock."
+              runbook_url: ops/runbooks/ClockSkew.md

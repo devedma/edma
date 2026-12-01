@@ -340,12 +340,26 @@ describe("PoV export: review of 1 Dec 2026 (regressions)", function () {
         let expected;
         if (group.length > 0) expected = valid.length === 1 ? valid[0] : lowest(group);
         else expected = set.includes(4) ? ids[3] : ZERO32;
+        // Effective status (round 3, fail closed): a stored-VALID member of the top group reads
+        // REVOKED while another member is stored VALID; the older record reads REVOKED once any
+        // member of the top group is known (superseded).
+        const S = RecordStatus;
+        const topValid = (i) => (valid.includes(ids[i]) ? (valid.length === 1 ? S.VALID : S.REVOKED) : S.REVOKED);
+        const expectedStatus = [
+          set.includes(0) ? topValid(0) : S.NONE,
+          set.includes(1) ? topValid(1) : S.NONE,
+          set.includes(2) ? S.REVOKED : S.NONE,
+          set.includes(4) ? (group.length > 0 ? S.REVOKED : S.VALID) : S.NONE,
+        ];
 
         for (const order of permutations(set)) {
           await snap.restore();
           for (const index of order) await relayAsExporter(f, messages[index]);
           const label = `delivered ${order.join(",") || "nothing"}`;
           expect(await f.mirror.recordOf(APP_A, subject), label).to.equal(expected);
+          for (let i = 0; i < ids.length; i++) {
+            expect(await f.mirror.statusOf(ids[i]), `${label}: status of ${i}`).to.equal(expectedStatus[i]);
+          }
           expect(await modelRecordOf(f.mirror, ids), label).to.equal(expected);
           const d = await digest(f.mirror, APP_A, subject, records);
           const key = set.join(",");

@@ -1,0 +1,71 @@
+{
+  "chainId": 741,
+  "network": "edma_devnet",
+  "deployer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+  "blockNumber": 207,
+  "contracts": {
+    "PoVRegistry": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+    "OneClaimLedger": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
+    "PoVGate": "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0",
+    "EDSD": "0x0165878A594ca255338adfa4d48449f69242Eb8F",
+    "FeeRouter": "0xa513E6E4b8f2a923D98304ec87F64353C4D5C853",
+    "TradeSettlement": "0x68B1D87F95878fE05B998F19b66F4baba5De1aed",
+    "BurnReserve": "0x8A791620dd6260079BF849Dc5567aDC3F2FdC318",
+    "EDM": "0x2279B7A0a67DB372996a5FaB50D91eAA73d2eBe6",
+    "EnergyLedger": "0x998abeb3E57409262aE5b751f60747921B33613E",
+    "EnergyCertificate": "0x70e0bA845a1A0F2DA3359C97E0285013525FFC49",
+    "EnergyApplication": "0x4826533B4897376654Bb4d4AD88B7faFD0C98528",
+    "PoVExporter": "0xDC11f7E700A4c898AE5CAddB1082cFfa76512aDD"
+  },
+  "accounts": {
+    "admin": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+    "pendingAdmin": null,
+    "operator": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+    "redeemer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+    "guardian": "0x976EA74026E726554dB657fA54763abd0C3a0aa9",
+    "treasury": "0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc",
+    "applicationOwner": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+    "pendingApplicationOwner": null
+  },
+  "burn": {
+    "edm": "0x2279B7A0a67DB372996a5FaB50D91eAA73d2eBe6",
+    "edmIsMock": false,
+    "edmKind": "L2EDM",
+    "sink": "0x8aCd85898458400f7Db866d53FCFF6f0D49741FF",
+    "maxBuybackAmount": "10000000000",
+    "buybackWindow": 604800,
+    "periodCap": "10000000000",
+    "periodLength": 2592000,
+    "minEdmPerEdsd": "2000000000000000000"
+  },
+  "export": {
+    "exporter": "0xDC11f7E700A4c898AE5CAddB1082cFfa76512aDD",
+    "l2Messenger": "0x4200000000000000000000000000000000000007",
+    "mirror": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
+    "l1": {
+      "chainId": 900,
+      "messenger": "0x93ACc49FB6ea5E81726c99Af6C05C58ACA48f309",
+      "PoVMirror": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
+      "deployer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+      "deployTx": "0xd309ceb515824ba38ded364fdb3fcd22700d652061edc4e46fa6ed6eab7c5822"
+    }
+  },
+  "bridge": {
+    "l1ChainId": 900,
+    "l2ChainId": 741,
+    "l1StandardBridge": "0xE37a5595976d66102d0401cecf685713116d1023",
+    "l2StandardBridge": "0x4200000000000000000000000000000000000010",
+    "l1Messenger": "0x93ACc49FB6ea5E81726c99Af6C05C58ACA48f309",
+    "l2Messenger": "0x4200000000000000000000000000000000000007",
+    "L1EDSD": "0xDc64a140Aa3E981100a9becA4E685f962f0cF6C9",
+    "L1EDM": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+    "L2EDM": "0x2279B7A0a67DB372996a5FaB50D91eAA73d2eBe6",
+    "L1EDMBurnLedger": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512"
+  },
+  "trade": {
+    "appId": "0x3382fd8f01a01a5b280a5d39ffad3d4db8ebe5e72515978dc452f3ae774b221d"
+  },
+  "energy": {
+    "appId": "0xaa0a920d95f10b5f4579b9eca02b8c2ddd37b2c97ecf2b575f5368f25c6e6794"
+  }
+}

@@ -7,6 +7,8 @@
 // finalized and relayed there; none of that is done by these clients.
 
 import { ContractClient, type Runner } from "./base";
+import type { DeploymentFile } from "./types";
+import { deploymentAddress } from "./deployment";
 import { toRecord } from "./convert";
 import { findEvent } from "./decode";
 import { attestorsHashOf, recordHashOf } from "./evidence";
@@ -29,6 +31,14 @@ export class ExporterClient extends ContractClient {
 
   constructor(address: Hex, runner: Runner) {
     super("PoVExporter", address, runner);
+  }
+
+  /** From the address file: `contracts.PoVExporter` (else `export.exporter`); `runner` is on L2. */
+  static fromDeployment(deployment: DeploymentFile, runner: Runner): ExporterClient {
+    return new ExporterClient(
+      deploymentAddress(deployment, ["contracts.PoVExporter", "export.exporter"], "the PoV exporter"),
+      runner
+    );
   }
 
   // ─── Reads ──────────────────────────────────────────────────────────────────
@@ -154,7 +164,10 @@ export class ExporterClient extends ContractClient {
     return results;
   }
 
-  /** Deployer, once: fix the address of the mirror on L1. */
+  /**
+   * Network admin of the gate's registry, once: fix the address of the mirror on L1 (any other
+   * caller reverts `NotNetworkAdmin`). Nothing on L2 can check the address.
+   */
   async setMirror(mirror: Hex): Promise<TxResult> {
     return this.send("setMirror", mirror);
   }
@@ -215,11 +228,37 @@ export interface MirrorConfig {
   maxAttestations: number;
 }
 
+/** What `MirrorClient.statusDetail` returns. */
+export interface MirrorStatusDetail {
+  recordId: Hex;
+  /** the L1 block all three values were read at */
+  blockNumber: number;
+  /** `statusOf`: NONE, VALID, or REVOKED (also when superseded) */
+  status: RecordStatus;
+  /** `storedStatusOf`: as the relayed messages left it */
+  storedStatus: RecordStatus;
+  superseded: boolean;
+  /** the record's own revocation message was relayed */
+  revocationDelivered: boolean;
+  /** REVOKED only through the superseded rule; the revocation message has not arrived */
+  revokedBySupersession: boolean;
+  /** REVOKED only because the mirror fails closed on two stored-VALID records of one subject with the same top verifiedAt */
+  revokedAsAmbiguous: boolean;
+}
+
 export class MirrorClient extends ContractClient {
   private cachedConfig?: MirrorConfig;
 
   constructor(address: Hex, runner: Runner) {
     super("PoVMirror", address, runner);
+  }
+
+  /** From the address file: `export.mirror` (else `export.l1.PoVMirror`); `runner` is on L1. */
+  static fromDeployment(deployment: DeploymentFile, runner: Runner): MirrorClient {
+    return new MirrorClient(
+      deploymentAddress(deployment, ["export.mirror", "export.l1.PoVMirror"], "the L1 mirror (the deployment ran without the L1 step?)"),
+      runner
+    );
   }
 
   /** The L2 chain id and gate this mirror copies, and its other constants (cached). */
@@ -250,14 +289,76 @@ export class MirrorClient extends ContractClient {
     return this.cachedConfig;
   }
 
-  /** The mirrored record with its latest known status; all zero (status NONE) while not known on L1. */
+  /**
+   * The mirrored record with its status as `statusOf` reports it; all zero (status NONE) while
+   * not known on L1.
+   */
   async getRecord(recordId: Hex): Promise<Record> {
     return toRecord(await this.view("getRecord", recordId));
   }
 
-  /** NONE while the record is not known; otherwise VALID or REVOKED (as of the last message relayed). */
+  /**
+   * NONE while the record is not known; otherwise VALID or REVOKED. REVOKED when a revocation
+   * message was relayed for the record AND when the record is superseded: a record of the same
+   * (appId, subject) verified later is mirrored, which proves this one was revoked on L2 even
+   * if its own revocation never arrived.
+   */
   async statusOf(recordId: Hex): Promise<RecordStatus> {
     return Number(await this.view("statusOf", recordId));
+  }
+
+  /**
+   * The status as the relayed messages left it, without the superseded rule: VALID until a
+   * revocation message for this very record was relayed. For indexers and for comparing with
+   * the exporter; a consumer that pays out must use `statusOf` / `isValid`.
+   */
+  async storedStatusOf(recordId: Hex): Promise<RecordStatus> {
+    return Number(await this.view("storedStatusOf", recordId));
+  }
+
+  /**
+   * The reported and the stored status together, read at ONE L1 block:
+   *   `status`        what `statusOf` / `isValid` report (REVOKED also when superseded) — what a
+   *                   consumer that pays out must act on;
+   *   `storedStatus`  what the relayed messages left (`storedStatusOf`) — what tells whether the
+   *                   record's own revocation was DELIVERED (compare it with the exporter's
+   *                   `isStatusStale`, never `status`);
+   *   `superseded`    a later record of the same (appId, subject) is mirrored;
+   *   `revocationDelivered`  storedStatus is REVOKED;
+   *   `revokedBySupersession` status is REVOKED only because of the superseded rule (the
+   *                   revocation message itself has not arrived);
+   *   `revokedAsAmbiguous` status is REVOKED only because the mirror fails closed: another
+   *                   record of the subject with the same top `verifiedAt` is also stored VALID
+   *                   (at most one of them is VALID on L2). The only REVOKED that can turn
+   *                   VALID again, once the other revocations are delivered.
+   */
+  async statusDetail(recordId: Hex, blockTag?: number | string): Promise<MirrorStatusDetail> {
+    const provider = this.runner.provider;
+    if (!provider) throw new Error("the runner has no provider");
+    const blockNumber = blockTag === undefined ? await provider.getBlockNumber() : Number(blockTag);
+    const at = { blockTag: blockNumber };
+    const [status, storedStatus, superseded] = await Promise.all([
+      this.view("statusOf", recordId, at),
+      this.view("storedStatusOf", recordId, at),
+      this.view("isSuperseded", recordId, at),
+    ]);
+    const s = Number(status) as RecordStatus;
+    const stored = Number(storedStatus) as RecordStatus;
+    return {
+      recordId,
+      blockNumber,
+      status: s,
+      storedStatus: stored,
+      superseded: Boolean(superseded),
+      revocationDelivered: stored === 2,
+      revokedBySupersession: s === 2 && stored !== 2 && Boolean(superseded),
+      revokedAsAmbiguous: s === 2 && stored !== 2 && !superseded,
+    };
+  }
+
+  /** True when a later record of the same (appId, subject) is mirrored: `statusOf` is then REVOKED. */
+  async isSuperseded(recordId: Hex): Promise<boolean> {
+    return this.view("isSuperseded", recordId);
   }
 
   async isValid(recordId: Hex): Promise<boolean> {

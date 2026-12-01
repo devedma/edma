@@ -20,6 +20,8 @@ const MAX_BUYBACK = u(100_000); // one buyback
 const WINDOW = 7 * DAY; // deadline of a buyback
 const PERIOD_CAP = u(250_000); // all buybacks opened within PERIOD
 const PERIOD = 30 * DAY;
+// The smallest buyback follows from the cap: periodCap / MAX_BUYBACKS_PER_PERIOD = 3,906.25 EDSD.
+const MIN_BUYBACK = PERIOD_CAP / 64n;
 // The price bound: EDM may cost at most 0.25 EDSD, so every EDSD must buy at least 4 EDM.
 const MIN_EDM_PER_EDSD = e(4);
 const BURN_CAP = e(400_000_000);
@@ -97,6 +99,9 @@ describe("BurnReserve limits (review F1, F2, F3, F8)", function () {
       expect(await r.EDSD_UNIT()).to.equal(1_000_000n);
       expect(await r.withdrawnInPeriod()).to.equal(0n);
       expect(await r.periodAllowance()).to.equal(PERIOD_CAP);
+      expect(await r.minBuybackAmount()).to.equal(MIN_BUYBACK);
+      expect(MIN_BUYBACK * 64n).to.equal(PERIOD_CAP);
+      expect(await r.MAX_DEFAULT_ADMIN_DELAY()).to.equal(BigInt(30 * DAY));
       await expect(r.deploymentTransaction()).to.emit(r, "PeriodLimitSet").withArgs(0n, 0n, PERIOD_CAP, PERIOD);
     });
 
@@ -138,6 +143,10 @@ describe("BurnReserve limits (review F1, F2, F3, F8)", function () {
         .to.emit(r, "PeriodLimitSet").withArgs(PERIOD_CAP, PERIOD, MAX_BUYBACK, WINDOW);
       expect(await r.periodCap()).to.equal(MAX_BUYBACK);
       expect(await r.periodLength()).to.equal(BigInt(WINDOW));
+      // The smallest buyback follows the cap, rounded up.
+      expect(await r.minBuybackAmount()).to.equal(MAX_BUYBACK / 64n);
+      await admin.setPeriodLimit(MAX_BUYBACK + 1n, WINDOW);
+      expect(await r.minBuybackAmount()).to.equal(MAX_BUYBACK / 64n + 1n);
     });
 
     it("setMaxBuybackAmount can never pass the period cap; setBuybackWindow can never pass the period", async function () {
@@ -214,8 +223,16 @@ describe("BurnReserve limits (review F1, F2, F3, F8)", function () {
     it("the bound is exact for dust and odd amounts (rounding never favours the operator)", async function () {
       const f = await loadFixture(deploy);
       await f.reserve.connect(f.admin).setMinEdmPerEdsd(3_333_333_333_333_333_333n); // 3.33… EDM per EDSD
+      // Dust cannot be a buyback (it is below minBuybackAmount), but the bound is defined for
+      // every amount and never rounds in the operator's favour.
+      for (const dust of [1n, 2n, 7n, 999_999n, u(1) + 1n]) {
+        const need = minEdm(dust, 3_333_333_333_333_333_333n);
+        expect(await f.reserve.minEdmFor(dust)).to.equal(need);
+        expect(need * 1_000_000n >= dust * 3_333_333_333_333_333_333n).to.equal(true);
+        await expect(open(f, dust)).to.be.revertedWithCustomError(f.reserve, "BuybackTooSmall").withArgs(dust, MIN_BUYBACK);
+      }
       let bid = 0n;
-      for (const amount of [1n, 2n, 7n, 999_999n, u(1) + 1n, u(12_345) + 678n]) {
+      for (const amount of [MIN_BUYBACK, MIN_BUYBACK + 1n, MIN_BUYBACK + 7n, u(4000) + 999_999n, u(12_345) + 678n, u(99_999) + 1n]) {
         await open(f, amount);
         bid += 1n;
         const need = minEdm(amount, 3_333_333_333_333_333_333n);
@@ -229,14 +246,14 @@ describe("BurnReserve limits (review F1, F2, F3, F8)", function () {
 
     it("the bound in force AT THE CLOSE applies: the admin can tighten or loosen it for open buybacks, the operator cannot", async function () {
       const f = await loadFixture(deploy);
-      await open(f, u(1000));
-      await open(f, u(1000));
+      await open(f, u(4000));
+      await open(f, u(4000));
       await f.reserve.connect(f.admin).setMinEdmPerEdsd(e(8)); // EDM got cheaper: ask for more
-      await expect(close(f, 1, e(4000)))
-        .to.be.revertedWithCustomError(f.reserve, "PriceAboveBound").withArgs(e(4000), e(8000));
-      await close(f, 1, e(8000));
+      await expect(close(f, 1, e(16_000)))
+        .to.be.revertedWithCustomError(f.reserve, "PriceAboveBound").withArgs(e(16_000), e(32_000));
+      await close(f, 1, e(32_000));
       await f.reserve.connect(f.admin).setMinEdmPerEdsd(e(2)); // EDM got dearer: the admin lets it close
-      await close(f, 2, e(2000));
+      await close(f, 2, e(8000));
       await expect(f.reserve.connect(f.operator).setMinEdmPerEdsd(1n))
         .to.be.revertedWithCustomError(f.reserve, "AccessControlUnauthorizedAccount");
     });
@@ -284,7 +301,7 @@ describe("BurnReserve limits (review F1, F2, F3, F8)", function () {
       await expect(open(f, MAX_BUYBACK, f.thief)).to.be.revertedWithCustomError(f.reserve, "BuybackOverdue").withArgs(1n);
       await expect(close(f, 1, 1n, f.thief)).to.be.revertedWithCustomError(f.reserve, "PriceAboveBound");
       await expect(open(f, MAX_BUYBACK, f.thief)).to.be.revertedWithCustomError(f.reserve, "BuybackOverdue").withArgs(1n);
-      await expect(open(f, 1n, f.operator)).to.be.revertedWithCustomError(f.reserve, "BuybackOverdue").withArgs(1n);
+      await expect(open(f, MIN_BUYBACK, f.operator)).to.be.revertedWithCustomError(f.reserve, "BuybackOverdue").withArgs(1n);
       expect(await f.edsd.balanceOf(f.thief.address)).to.equal(MAX_BUYBACK); // one buyback, and it is visibly overdue
       expect(await f.reserve.edsdOverdue()).to.equal(MAX_BUYBACK);
     });
@@ -303,8 +320,34 @@ describe("BurnReserve limits (review F1, F2, F3, F8)", function () {
       await open(f, u(50_000));
       expect(await f.reserve.withdrawnInPeriod()).to.equal(PERIOD_CAP);
       expect(await f.reserve.periodAllowance()).to.equal(0n);
-      await expect(open(f, 1n))
-        .to.be.revertedWithCustomError(f.reserve, "PeriodCapExceeded").withArgs(PERIOD_CAP, 1n, PERIOD_CAP);
+      await expect(open(f, MIN_BUYBACK))
+        .to.be.revertedWithCustomError(f.reserve, "PeriodCapExceeded").withArgs(PERIOD_CAP, MIN_BUYBACK, PERIOD_CAP);
+      // (anything smaller is not a buyback at all)
+      await expect(open(f, 1n)).to.be.revertedWithCustomError(f.reserve, "BuybackTooSmall").withArgs(1n, MIN_BUYBACK);
+    });
+
+    it("periodAllowance is exact: what is left of the cap, and 0 when that is less than the smallest buyback", async function () {
+      const f = await loadFixture(deploy);
+      await open(f, MAX_BUYBACK);
+      await open(f, MAX_BUYBACK);
+      await open(f, u(50_000) - MIN_BUYBACK); // exactly one minimum buyback is left
+      expect(await f.reserve.periodAllowance()).to.equal(MIN_BUYBACK);
+      await cancel(f, 3);
+      await open(f, MIN_BUYBACK);
+      expect(await f.reserve.withdrawnInPeriod()).to.equal(PERIOD_CAP);
+      expect(await f.reserve.periodAllowance()).to.equal(0n);
+      // A new period; this time 1 unit less than a minimum buyback is left: nothing can use it.
+      for (const bid of [1, 2, 4]) await cancel(f, bid);
+      await time.increase(PERIOD + 1);
+      expect(await f.reserve.periodAllowance()).to.equal(PERIOD_CAP);
+      await open(f, MAX_BUYBACK);
+      await open(f, MAX_BUYBACK);
+      await open(f, u(50_000) - MIN_BUYBACK + 1n);
+      expect(await f.reserve.withdrawnInPeriod()).to.equal(PERIOD_CAP - MIN_BUYBACK + 1n);
+      expect(await f.reserve.periodAllowance()).to.equal(0n);
+      await expect(open(f, MIN_BUYBACK - 1n))
+        .to.be.revertedWithCustomError(f.reserve, "BuybackTooSmall").withArgs(MIN_BUYBACK - 1n, MIN_BUYBACK);
+      await expect(open(f, MIN_BUYBACK)).to.be.revertedWithCustomError(f.reserve, "PeriodCapExceeded");
     });
 
     it("closing or cancelling gives nothing back within the period", async function () {
@@ -317,9 +360,9 @@ describe("BurnReserve limits (review F1, F2, F3, F8)", function () {
       await cancel(f, 3);
       expect(await f.reserve.edsdOutstanding()).to.equal(0n);
       expect(await f.reserve.withdrawnInPeriod()).to.equal(PERIOD_CAP); // unchanged
-      await expect(open(f, 1n)).to.be.revertedWithCustomError(f.reserve, "PeriodCapExceeded");
+      await expect(open(f, MIN_BUYBACK)).to.be.revertedWithCustomError(f.reserve, "PeriodCapExceeded");
       await time.increase(PERIOD / 2);
-      await expect(open(f, 1n)).to.be.revertedWithCustomError(f.reserve, "PeriodCapExceeded");
+      await expect(open(f, MIN_BUYBACK)).to.be.revertedWithCustomError(f.reserve, "PeriodCapExceeded");
     });
 
     it("the period rolls: a buyback stops counting one second after it is `periodLength` old, not before", async function () {
@@ -336,8 +379,8 @@ describe("BurnReserve limits (review F1, F2, F3, F8)", function () {
       // Exactly `periodLength` after the first: it still counts. (The explicit gas limit skips
       // the gas estimate, so the refused transaction is really mined, at exactly that second.)
       await time.setNextBlockTimestamp(t1 + PERIOD);
-      await expect(f.reserve.connect(f.operator).openBuyback(1n, f.operator.address, REF, { gasLimit: 1_000_000 }))
-        .to.be.revertedWithCustomError(f.reserve, "PeriodCapExceeded").withArgs(PERIOD_CAP, 1n, PERIOD_CAP);
+      await expect(f.reserve.connect(f.operator).openBuyback(MIN_BUYBACK, f.operator.address, REF, { gasLimit: 1_000_000 }))
+        .to.be.revertedWithCustomError(f.reserve, "PeriodCapExceeded").withArgs(PERIOD_CAP, MIN_BUYBACK, PERIOD_CAP);
       expect(await time.latest()).to.equal(t1 + PERIOD);
       // One second later the first has left the window, and only the first.
       await time.setNextBlockTimestamp(t1 + PERIOD + 1);
@@ -345,7 +388,7 @@ describe("BurnReserve limits (review F1, F2, F3, F8)", function () {
       expect(Number((await f.reserve.getBuyback(4)).openedAt)).to.equal(t1 + PERIOD + 1);
       expect(await f.reserve.withdrawnInPeriod()).to.equal(PERIOD_CAP); // 2, 3 and 4
       expect(await f.reserve.periodAllowance()).to.equal(0n);
-      await expect(open(f, 1n)).to.be.revertedWithCustomError(f.reserve, "PeriodCapExceeded");
+      await expect(open(f, MIN_BUYBACK)).to.be.revertedWithCustomError(f.reserve, "PeriodCapExceeded");
       await cancel(f, 4);
       // After the second and third have aged out too, only the fourth counts.
       await time.increaseTo(t2 + PERIOD + 60);
@@ -369,19 +412,19 @@ describe("BurnReserve limits (review F1, F2, F3, F8)", function () {
         await cancel(f, bid, f.thief); // the EDSD is back …
         await expect(open(f, amount, f.thief)) // … and cannot leave again
           .to.be.revertedWithCustomError(f.reserve, "PeriodCapExceeded");
-        await expect(open(f, 1n, f.thief)).to.be.revertedWithCustomError(f.reserve, "PeriodCapExceeded");
+        await expect(open(f, MIN_BUYBACK, f.thief)).to.be.revertedWithCustomError(f.reserve, "PeriodCapExceeded");
       }
       expect(await f.edsd.balanceOf(f.thief.address)).to.equal(0n);
       expect(await f.reserve.edsdOutstanding()).to.equal(0n);
       // Nothing can be taken again before the first opens are a whole period old.
       await time.increase(PERIOD - WINDOW - 600);
-      await expect(open(f, 1n, f.thief)).to.be.revertedWithCustomError(f.reserve, "PeriodCapExceeded");
+      await expect(open(f, MIN_BUYBACK, f.thief)).to.be.revertedWithCustomError(f.reserve, "PeriodCapExceeded");
       // Not rolling means going overdue instead, which locks every operator out.
       await time.increase(1300);
       await open(f, MAX_BUYBACK, f.thief);
       const last = await f.reserve.buybackCount();
       await time.increase(WINDOW + 1);
-      await expect(open(f, 1n, f.operator)).to.be.revertedWithCustomError(f.reserve, "BuybackOverdue").withArgs(last);
+      await expect(open(f, MIN_BUYBACK, f.operator)).to.be.revertedWithCustomError(f.reserve, "BuybackOverdue").withArgs(last);
     });
 
     it("a new period limit looks back: buybacks already opened count against it", async function () {
@@ -389,25 +432,45 @@ describe("BurnReserve limits (review F1, F2, F3, F8)", function () {
       await open(f, MAX_BUYBACK);
       await cancel(f, 1);
       await f.reserve.connect(f.admin).setPeriodLimit(MAX_BUYBACK, PERIOD);
-      await expect(open(f, 1n)).to.be.revertedWithCustomError(f.reserve, "PeriodCapExceeded").withArgs(MAX_BUYBACK, 1n, MAX_BUYBACK);
+      const min = MAX_BUYBACK / 64n; // the smallest buyback under the new cap
+      expect(await f.reserve.minBuybackAmount()).to.equal(min);
+      await expect(open(f, min)).to.be.revertedWithCustomError(f.reserve, "PeriodCapExceeded").withArgs(MAX_BUYBACK, min, MAX_BUYBACK);
       expect(await f.reserve.periodAllowance()).to.equal(0n);
       await f.reserve.connect(f.admin).setPeriodLimit(MAX_BUYBACK * 2n, PERIOD);
       await open(f, MAX_BUYBACK);
     });
 
-    it("at most MAX_BUYBACKS_PER_PERIOD buybacks are opened within one period, however small", async function () {
+    it("at most MAX_BUYBACKS_PER_PERIOD buybacks are opened within one period — and since none is smaller than periodCap / 64, the count is reached only together with the cap (no dust lock-out)", async function () {
       this.timeout(120000);
       const f = await loadFixture(deploy);
-      for (let i = 1; i <= 64; i++) {
-        await open(f, 1n);
+      // "However small" is over: one base unit, one EDSD, one unit below the minimum are refused.
+      for (const dust of [1n, u(1), MIN_BUYBACK - 1n]) {
+        await expect(open(f, dust)).to.be.revertedWithCustomError(f.reserve, "BuybackTooSmall").withArgs(dust, MIN_BUYBACK);
+      }
+      expect(await f.reserve.buybackCount()).to.equal(0n);
+      // 63 buybacks of the smallest size, each cancelled at once: the reserve is still open for
+      // exactly what the cap leaves.
+      for (let i = 1; i <= 63; i++) {
+        await open(f, MIN_BUYBACK);
         await cancel(f, i);
       }
-      expect(await f.reserve.withdrawnInPeriod()).to.equal(64n);
+      expect(await f.reserve.withdrawnInPeriod()).to.equal(63n * MIN_BUYBACK);
+      expect(await f.reserve.periodAllowance()).to.equal(MIN_BUYBACK);
+      await open(f, MIN_BUYBACK); // the 64th uses up count and cap together
+      await cancel(f, 64);
+      expect(await f.reserve.withdrawnInPeriod()).to.equal(PERIOD_CAP);
       expect(await f.reserve.periodAllowance()).to.equal(0n);
-      await expect(open(f, 1n)).to.be.revertedWithCustomError(f.reserve, "TooManyBuybacksInPeriod").withArgs(64n);
+      await expect(open(f, MIN_BUYBACK)).to.be.revertedWithCustomError(f.reserve, "TooManyBuybacksInPeriod").withArgs(64n);
+      // The count binds on its own only when the admin RAISES the cap after such a run: the sum
+      // would allow more, the count does not.
+      await f.reserve.connect(f.admin).setPeriodLimit(PERIOD_CAP * 2n, PERIOD);
+      expect(await f.reserve.minBuybackAmount()).to.equal(MIN_BUYBACK * 2n);
+      expect(await f.reserve.periodAllowance()).to.equal(0n);
+      await expect(open(f, MAX_BUYBACK)).to.be.revertedWithCustomError(f.reserve, "TooManyBuybacksInPeriod").withArgs(64n);
+      await f.reserve.connect(f.admin).setPeriodLimit(PERIOD_CAP, PERIOD);
       await time.increase(PERIOD + 1);
-      await open(f, 1n);
-      expect(await f.reserve.withdrawnInPeriod()).to.equal(1n);
+      await open(f, MIN_BUYBACK);
+      expect(await f.reserve.withdrawnInPeriod()).to.equal(MIN_BUYBACK);
     });
   });
 
@@ -428,12 +491,12 @@ describe("BurnReserve limits (review F1, F2, F3, F8)", function () {
       const end = t0 + Math.floor(3.5 * PERIOD);
       const held = [];
       while ((await time.latest()) < end) {
-        for (const amount of [MAX_BUYBACK, u(50_000), u(1_000), 1n]) {
+        for (const amount of [MAX_BUYBACK, u(50_000), u(10_000), MIN_BUYBACK]) {
           for (;;) {
             const allowance = await r.periodAllowance();
             const tx = open(f, amount, f.thief);
             if (amount > allowance) {
-              await expect(tx).to.be.reverted; // PeriodCapExceeded (or TooManyOpenBuybacks / TooManyBuybacksInPeriod)
+              await expect(tx).to.be.reverted; // PeriodCapExceeded / OutstandingAboveCap (or TooManyOpenBuybacks / TooManyBuybacksInPeriod)
               break;
             }
             if ((await r.openBuybacks()).length >= 8) {
@@ -491,7 +554,7 @@ describe("BurnReserve limits (review F1, F2, F3, F8)", function () {
       const r = f.reserve;
       // Take everything the limits allow and disappear.
       for (const amount of [MAX_BUYBACK, MAX_BUYBACK, u(50_000)]) await open(f, amount, f.thief);
-      for (const amount of [MAX_BUYBACK, u(1), 1n]) {
+      for (const amount of [MAX_BUYBACK, u(50_000), MIN_BUYBACK]) {
         await expect(open(f, amount, f.thief)).to.be.revertedWithCustomError(r, "PeriodCapExceeded");
       }
       expect(await f.edsd.balanceOf(f.thief.address)).to.equal(PERIOD_CAP);
@@ -503,7 +566,7 @@ describe("BurnReserve limits (review F1, F2, F3, F8)", function () {
       for (const wait of [0, PERIOD, 10 * PERIOD]) {
         if (wait > 0) await time.increase(wait);
         for (const who of [f.thief, f.operator]) {
-          await expect(open(f, 1n, who)).to.be.revertedWithCustomError(r, "BuybackOverdue").withArgs(1n);
+          await expect(open(f, MIN_BUYBACK, who)).to.be.revertedWithCustomError(r, "BuybackOverdue").withArgs(1n);
         }
       }
       expect(await f.edsd.balanceOf(f.thief.address)).to.equal(PERIOD_CAP); // 2.5% of the reserve, not all of it
@@ -512,10 +575,10 @@ describe("BurnReserve limits (review F1, F2, F3, F8)", function () {
       // The reserve reopens only when that EDSD is brought back (or covered at the bound) by an operator.
       await f.mintFree(f.operator, PERIOD_CAP);
       for (const bid of [1, 2, 3]) await cancel(f, bid, f.operator);
-      await open(f, 1n, f.operator);
+      await open(f, MIN_BUYBACK, f.operator);
     });
 
-    it("outstanding <= periodCap holds because the deadline can never be longer than the period", async function () {
+    it("outstanding <= periodCap, limits unchanged: with the deadline equal to the period the cap and the overdue lock hand over without a gap", async function () {
       const f = await loadFixture(deploy);
       // deadline == period, the loosest setting allowed
       await f.reserve.connect(f.admin).setPeriodLimit(PERIOD_CAP, WINDOW);
@@ -526,46 +589,77 @@ describe("BurnReserve limits (review F1, F2, F3, F8)", function () {
       await open(f, u(50_000), f.thief);
       // At exactly t1 + WINDOW the first is still on time AND still inside the period: no room.
       await time.setNextBlockTimestamp(t1 + WINDOW);
-      await expect(open(f, 1n, f.thief)).to.be.revertedWithCustomError(f.reserve, "PeriodCapExceeded");
+      await expect(open(f, MIN_BUYBACK, f.thief)).to.be.revertedWithCustomError(f.reserve, "PeriodCapExceeded");
       // One second later it has left the period, but it is overdue: still nothing.
       await time.setNextBlockTimestamp(t1 + WINDOW + 1);
-      await expect(open(f, 1n, f.thief)).to.be.revertedWithCustomError(f.reserve, "BuybackOverdue").withArgs(1n);
+      await expect(open(f, MIN_BUYBACK, f.thief)).to.be.revertedWithCustomError(f.reserve, "BuybackOverdue").withArgs(1n);
       expect(await f.reserve.edsdOutstanding()).to.equal(PERIOD_CAP);
+    });
+
+    it("outstanding <= periodCap, limits CHANGED: when the admin shortens window and period under open buybacks, openBuyback itself refuses what would put more than the cap out (OutstandingAboveCap)", async function () {
+      const f = await loadFixture(deploy);
+      const r = f.reserve;
+      for (const amount of [MAX_BUYBACK, MAX_BUYBACK, u(50_000)]) await open(f, amount, f.thief); // due in 7 days
+      await r.connect(f.admin).setBuybackWindow(HOUR);
+      await r.connect(f.admin).setPeriodLimit(PERIOD_CAP, HOUR);
+      await time.increase(HOUR + 1);
+      // The three buybacks have left the (now one-hour) period and are not overdue …
+      expect(await r.withdrawnInPeriod()).to.equal(0n);
+      expect(await r.overdueBuybacks()).to.deep.equal([]);
+      // … but their EDSD is still out: no room, and the allowance says so.
+      expect(await r.periodAllowance()).to.equal(0n);
+      for (const amount of [MIN_BUYBACK, u(50_000), MAX_BUYBACK]) {
+        await expect(open(f, amount, f.thief))
+          .to.be.revertedWithCustomError(r, "OutstandingAboveCap").withArgs(PERIOD_CAP, amount, PERIOD_CAP);
+      }
+      // Only EDSD that came back makes room, and only that much.
+      await cancel(f, 3, f.thief);
+      expect(await r.periodAllowance()).to.equal(u(50_000));
+      await expect(open(f, u(50_000) + 1n, f.thief))
+        .to.be.revertedWithCustomError(r, "OutstandingAboveCap").withArgs(u(200_000), u(50_000) + 1n, PERIOD_CAP);
+      await open(f, u(50_000), f.thief);
+      expect(await r.edsdOutstanding()).to.equal(PERIOD_CAP);
+      // Lowering the cap below what is out returns nothing; it only stops every open.
+      await r.connect(f.admin).setMaxBuybackAmount(u(100_000));
+      await r.connect(f.admin).setPeriodLimit(u(100_000), HOUR);
+      expect(await r.edsdOutstanding()).to.equal(PERIOD_CAP);
+      expect(await r.periodAllowance()).to.equal(0n);
+      await expect(open(f, u(50_000), f.thief)).to.be.revertedWithCustomError(r, "OutstandingAboveCap");
     });
   });
 
   // ─────────────────────────────────────────────────────────────────────────────
   describe("the close that reaches BURN_CAP covers only what it burns", function () {
-    /// 1 EDM of burn capacity is left; the operator holds one open buyback of 1,000 EDSD.
+    /// 1 EDM of burn capacity is left; the operator holds one open buyback of 4,000 EDSD.
     async function oneEdmLeft() {
       const f = await deploy();
       await f.mintEdm(f.reserveAddr, BURN_CAP - e(1));
       await f.reserve.connect(f.stranger).burnStray();
       expect(await f.reserve.remainingBurnCapacity()).to.equal(e(1));
-      await open(f, u(1000));
+      await open(f, u(4000));
       return f;
     }
 
     it("the EDSD is covered pro rata and the rest is pulled back in the same call", async function () {
       const f = await loadFixture(oneEdmLeft);
       const r = f.reserve;
-      // 1,000 EDSD bought 4,000 EDM (the bound); only 1 EDM still fits under the cap.
-      expect(await r.connect(f.operator).closeBuyback.staticCall(1, e(4000), PURCHASE)).to.equal(e(1));
-      const tx = await close(f, 1, e(4000));
-      const covered = u(1000) / 4000n; // 0.25 EDSD for the 1 EDM burned
+      // 4,000 EDSD bought 16,000 EDM (the bound); only 1 EDM still fits under the cap.
+      expect(await r.connect(f.operator).closeBuyback.staticCall(1, e(16_000), PURCHASE)).to.equal(e(1));
+      const tx = await close(f, 1, e(16_000));
+      const covered = u(4000) / 16_000n; // 0.25 EDSD for the 1 EDM burned
       await expect(tx).to.emit(r, "BuybackClosed")
-        .withArgs(1n, f.operator.address, covered, e(4000), e(1), e("0.25"), PURCHASE, false, false);
-      await expect(tx).to.emit(r, "SupplyFloorReached").withArgs(1n, e(1), e(3999), BURN_CAP);
-      await expect(tx).to.emit(r, "BuybackRemainderReturned").withArgs(1n, f.operator.address, u(1000) - covered);
+        .withArgs(1n, f.operator.address, covered, e(16_000), e(1), e("0.25"), PURCHASE, false, false);
+      await expect(tx).to.emit(r, "SupplyFloorReached").withArgs(1n, e(1), e(15_999), BURN_CAP);
+      await expect(tx).to.emit(r, "BuybackRemainderReturned").withArgs(1n, f.operator.address, u(4000) - covered);
       await expect(tx).to.changeTokenBalance(f.edm, f.operator, -e(1));
-      await expect(tx).to.changeTokenBalances(f.edsd, [f.operator, r], [-(u(1000) - covered), u(1000) - covered]);
+      await expect(tx).to.changeTokenBalances(f.edsd, [f.operator, r], [-(u(4000) - covered), u(4000) - covered]);
       const b = await r.getBuyback(1);
       expect(Number(b.state)).to.equal(State.CLOSED);
-      expect([b.edsdAmount, b.edsdCovered, b.edmBought, b.edmBurned]).to.deep.equal([u(1000), covered, e(4000), e(1)]);
+      expect([b.edsdAmount, b.edsdCovered, b.edmBought, b.edmBurned]).to.deep.equal([u(4000), covered, e(16_000), e(1)]);
       expect(await r.totalEdsdCovered()).to.equal(covered);
-      expect(await r.totalEdsdReturned()).to.equal(u(1000) - covered);
+      expect(await r.totalEdsdReturned()).to.equal(u(4000) - covered);
       expect(await r.edsdOutstanding()).to.equal(0n);
-      expect(await r.totalEdsdWithdrawn()).to.equal(u(1000));
+      expect(await r.totalEdsdWithdrawn()).to.equal(u(4000));
       expect(await r.burnCapReached()).to.equal(true);
       // the operator kept nothing it did not pay for: 0.25 EDSD for 1 EDM is the bound price
       expect(await f.edsd.balanceOf(f.operator.address)).to.equal(covered);
@@ -573,8 +667,8 @@ describe("BurnReserve limits (review F1, F2, F3, F8)", function () {
 
     it("without the EDSD to return, the cap-reaching close reverts and nothing is burned", async function () {
       const f = await loadFixture(oneEdmLeft);
-      await f.edsd.connect(f.operator).transfer(f.stranger.address, u(1000)); // spent
-      await expect(close(f, 1, e(4000))).to.be.reverted;
+      await f.edsd.connect(f.operator).transfer(f.stranger.address, u(4000)); // spent
+      await expect(close(f, 1, e(16_000))).to.be.reverted;
       expect(await f.reserve.remainingBurnCapacity()).to.equal(e(1));
       expect(Number((await f.reserve.getBuyback(1)).state)).to.equal(State.OPEN);
     });
@@ -582,19 +676,19 @@ describe("BurnReserve limits (review F1, F2, F3, F8)", function () {
     it("the price bound applies to the cap-reaching close too", async function () {
       const f = await loadFixture(oneEdmLeft);
       await expect(close(f, 1, e(1)))
-        .to.be.revertedWithCustomError(f.reserve, "PriceAboveBound").withArgs(e(1), e(4000));
-      await expect(close(f, 1, e(3999))).to.be.revertedWithCustomError(f.reserve, "PriceAboveBound");
+        .to.be.revertedWithCustomError(f.reserve, "PriceAboveBound").withArgs(e(1), e(16_000));
+      await expect(close(f, 1, e(15_999))).to.be.revertedWithCustomError(f.reserve, "PriceAboveBound");
     });
 
     it("a close that fits exactly returns nothing", async function () {
       const f = await deploy();
-      await f.mintEdm(f.reserveAddr, BURN_CAP - e(4000));
+      await f.mintEdm(f.reserveAddr, BURN_CAP - e(16_000));
       await f.reserve.connect(f.stranger).burnStray();
-      await open(f, u(1000));
-      const tx = await close(f, 1, e(4000));
+      await open(f, u(4000));
+      const tx = await close(f, 1, e(16_000));
       await expect(tx).to.not.emit(f.reserve, "BuybackRemainderReturned");
-      await expect(tx).to.emit(f.reserve, "SupplyFloorReached").withArgs(1n, e(4000), 0n, BURN_CAP);
-      expect((await f.reserve.getBuyback(1)).edsdCovered).to.equal(u(1000));
+      await expect(tx).to.emit(f.reserve, "SupplyFloorReached").withArgs(1n, e(16_000), 0n, BURN_CAP);
+      expect((await f.reserve.getBuyback(1)).edsdCovered).to.equal(u(4000));
       expect(await f.reserve.totalEdsdReturned()).to.equal(0n);
     });
   });
@@ -604,82 +698,82 @@ describe("BurnReserve limits (review F1, F2, F3, F8)", function () {
     it("open and cancel revert, close and burnStray work, and the deadline keeps running", async function () {
       const f = await loadFixture(deploy);
       const r = f.reserve;
-      await open(f, u(1000)); // 1
-      await open(f, u(2000)); // 2
+      await open(f, u(4000)); // 1
+      await open(f, u(8000)); // 2
       const due = Number((await r.getBuyback(1)).dueAt);
       await f.edsd.connect(f.guardian).pause();
 
       // EDSD cannot move: nothing leaves, nothing comes back.
-      await expect(open(f, u(1))).to.be.revertedWithCustomError(f.edsd, "EnforcedPause");
+      await expect(open(f, u(4000))).to.be.revertedWithCustomError(f.edsd, "EnforcedPause");
       await expect(cancel(f, 1)).to.be.revertedWithCustomError(f.edsd, "EnforcedPause");
       expect(Number((await r.getBuyback(1)).state)).to.equal(State.OPEN);
       expect(await r.totalEdsdReturned()).to.equal(0n);
       expect(await r.buybackCount()).to.equal(2n);
       // EDM still moves: a buyback can be closed, stray EDM burned.
-      await close(f, 2, minEdm(u(2000)));
+      await close(f, 2, minEdm(u(8000)));
       await f.mintEdm(f.reserveAddr, e(3));
       await r.connect(f.stranger).burnStray();
-      expect(await r.totalEdmBurned()).to.equal(minEdm(u(2000)) + e(3));
+      expect(await r.totalEdmBurned()).to.equal(minEdm(u(8000)) + e(3));
 
       // The clock does not stop: the buyback that cannot be cancelled becomes overdue on time.
       await time.increaseTo(due);
       expect(await r.isOverdue(1)).to.equal(false);
       await time.increaseTo(due + 1);
       expect(await r.isOverdue(1)).to.equal(true);
-      expect(await r.edsdOverdue()).to.equal(u(1000));
+      expect(await r.edsdOverdue()).to.equal(u(4000));
       await expect(cancel(f, 1)).to.be.revertedWithCustomError(f.edsd, "EnforcedPause");
     });
 
     it("being overdue through an EDSD pause costs the operator nothing: after the unpause it cancels (flagged late) and buybacks resume", async function () {
       const f = await loadFixture(deploy);
       const r = f.reserve;
-      await open(f, u(1000));
+      await open(f, u(4000));
       await f.edsd.connect(f.guardian).pause();
       await time.increase(WINDOW + DAY);
       expect(await r.isOverdue(1)).to.equal(true);
       // While paused, "overdue" blocks only what the pause blocks anyway.
-      await expect(open(f, u(1))).to.be.revertedWithCustomError(r, "BuybackOverdue").withArgs(1n);
+      await expect(open(f, u(4000))).to.be.revertedWithCustomError(r, "BuybackOverdue").withArgs(1n);
 
       await f.edsd.connect(f.admin).unpause();
       const before = await f.edsd.balanceOf(f.operator.address);
       await expect(cancel(f, 1))
-        .to.emit(r, "BuybackCancelled").withArgs(1n, f.operator.address, u(1000), REASON, true); // late = true, nothing else
-      expect(before - (await f.edsd.balanceOf(f.operator.address))).to.equal(u(1000)); // exactly what it took: no penalty
+        .to.emit(r, "BuybackCancelled").withArgs(1n, f.operator.address, u(4000), REASON, true); // late = true, nothing else
+      expect(before - (await f.edsd.balanceOf(f.operator.address))).to.equal(u(4000)); // exactly what it took: no penalty
       expect(await r.edsdOutstanding()).to.equal(0n);
       expect(await r.overdueBuybacks()).to.deep.equal([]);
-      await open(f, u(1)); // and the reserve works again
+      await open(f, u(4000)); // and the reserve works again
     });
 
     it("a late close during the pause is accepted at the same price bound", async function () {
       const f = await loadFixture(deploy);
-      await open(f, u(1000));
+      await open(f, u(4000));
       await f.edsd.connect(f.guardian).pause();
       await time.increase(WINDOW + 1);
-      await expect(close(f, 1, minEdm(u(1000)) - 1n)).to.be.revertedWithCustomError(f.reserve, "PriceAboveBound");
-      await expect(close(f, 1, minEdm(u(1000))))
+      await expect(close(f, 1, minEdm(u(4000)) - 1n)).to.be.revertedWithCustomError(f.reserve, "PriceAboveBound");
+      await expect(close(f, 1, minEdm(u(4000))))
         .to.emit(f.reserve, "BuybackClosed")
-        .withArgs(1n, f.operator.address, u(1000), e(4000), e(4000), e("0.25"), PURCHASE, false, true);
+        .withArgs(1n, f.operator.address, u(4000), e(16_000), e(16_000), e("0.25"), PURCHASE, false, true);
     });
 
     it("both paused: the reserve's own pause is reported first; unpausing one does not lift the other", async function () {
       const f = await loadFixture(deploy);
-      await open(f, u(1000));
+      await open(f, u(4000));
       await f.reserve.connect(f.guardian).pause();
       await f.edsd.connect(f.guardian).pause();
-      await expect(open(f, u(1))).to.be.revertedWithCustomError(f.reserve, "EnforcedPause");
+      await expect(open(f, u(4000))).to.be.revertedWithCustomError(f.reserve, "EnforcedPause");
       await expect(cancel(f, 1)).to.be.revertedWithCustomError(f.edsd, "EnforcedPause");
       await f.reserve.connect(f.admin).unpause();
-      await expect(open(f, u(1))).to.be.revertedWithCustomError(f.edsd, "EnforcedPause");
+      await expect(open(f, u(4000))).to.be.revertedWithCustomError(f.edsd, "EnforcedPause");
       await f.edsd.connect(f.admin).unpause();
       await f.reserve.connect(f.guardian).pause();
-      await expect(open(f, u(1))).to.be.revertedWithCustomError(f.reserve, "EnforcedPause");
+      await expect(open(f, u(4000))).to.be.revertedWithCustomError(f.reserve, "EnforcedPause");
       await cancel(f, 1); // the reserve's own pause never blocks a return
     });
 
     it("after the cap, with EDSD paused: the sweep and the cancel wait for the unpause; nothing is lost", async function () {
       const f = await loadFixture(deploy);
       const r = f.reserve;
-      await open(f, u(1000));
+      await open(f, u(4000));
       await f.mintEdm(f.reserveAddr, BURN_CAP);
       await r.connect(f.stranger).burnStray(); // the cap is reached
       await f.edsd.connect(f.guardian).pause();
@@ -690,19 +784,19 @@ describe("BurnReserve limits (review F1, F2, F3, F8)", function () {
       await f.edsd.connect(f.admin).unpause();
       await cancel(f, 1);
       await r.connect(f.admin).sweepAfterCap(f.treasury.address);
-      expect(await f.edsd.balanceOf(f.treasury.address)).to.equal(held + u(1000));
+      expect(await f.edsd.balanceOf(f.treasury.address)).to.equal(held + u(4000));
     });
 
     it("the cap-reaching close that has EDSD to return waits for the unpause too", async function () {
       const f = await loadFixture(deploy);
       await f.mintEdm(f.reserveAddr, BURN_CAP - e(1));
       await f.reserve.connect(f.stranger).burnStray();
-      await open(f, u(1000));
+      await open(f, u(4000));
       await f.edsd.connect(f.guardian).pause();
-      await expect(close(f, 1, e(4000))).to.be.revertedWithCustomError(f.edsd, "EnforcedPause");
+      await expect(close(f, 1, e(16_000))).to.be.revertedWithCustomError(f.edsd, "EnforcedPause");
       expect(await f.reserve.burnCapReached()).to.equal(false);
       await f.edsd.connect(f.admin).unpause();
-      await close(f, 1, e(4000));
+      await close(f, 1, e(16_000));
       expect(await f.reserve.burnCapReached()).to.equal(true);
     });
   });

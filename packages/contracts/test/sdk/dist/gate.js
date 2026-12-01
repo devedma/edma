@@ -7,6 +7,7 @@ exports.GateClient = void 0;
 exports.simulateVerifyAs = simulateVerifyAs;
 const ethers_1 = require("ethers");
 const base_1 = require("./base");
+const deployment_1 = require("./deployment");
 const convert_1 = require("./convert");
 const decode_1 = require("./decode");
 const evidence_1 = require("./evidence");
@@ -49,6 +50,10 @@ async function simulateVerifyAs(gate, consumer, claim, attestations, blockTag) {
 class GateClient extends base_1.ContractClient {
     constructor(address, runner) {
         super("PoVGate", address, runner);
+    }
+    /** From the address file: `contracts.PoVGate`. */
+    static fromDeployment(deployment, runner) {
+        return new GateClient((0, deployment_1.deploymentAddress)(deployment, ["contracts.PoVGate"], "the PoV gate"), runner);
     }
     // ─── Reads ──────────────────────────────────────────────────────────────────
     /** True while `verify` is stopped for every application. */

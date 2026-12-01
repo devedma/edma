@@ -32,7 +32,11 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 ///       (openedAt + periodLength >= now), plus the new one, may not exceed `periodCap()`.
 ///       A buyback counts from the moment it is opened until it is `periodLength` old, whether
 ///       it is still open, closed or cancelled: cancelling and reopening does not reset anything.
-///       At most MAX_BUYBACKS_PER_PERIOD buybacks can be opened within one period.
+///       At most MAX_BUYBACKS_PER_PERIOD buybacks can be opened within one period, and one
+///       buyback is at least `minBuybackAmount()` = ceil(periodCap / MAX_BUYBACKS_PER_PERIOD)
+///       (`BuybackTooSmall`): the count limit is thus reached only together with the cap itself,
+///       never with dust. Independently of the period, the new buyback plus `edsdOutstanding()`
+///       may not exceed `periodCap()` (`OutstandingAboveCap`).
 ///   L-6 Price bound. `closeBuyback` reverts with `PriceAboveBound` unless the declared EDM is at
 ///       least `minEdmFor(edsdAmount)` = ceil(edsdAmount × minEdmPerEdsd / 1e6), using the bound
 ///       in force at the close. While the bound is unset (zero, as deployed) `openBuyback`
@@ -42,7 +46,9 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 ///       in the same call.
 ///
 /// Worst case for a compromised operator, with unchanged limits:
-///   - `edsdOutstanding()` never exceeds `periodCap()`: that is the most it can keep by simply
+///   - `edsdOutstanding()` never exceeds the `periodCap()` in force when the latest buyback was
+///     opened (checked at every open, so also after the admin changed the limits; a cap lowered
+///     below what is already out stops new opens, it returns nothing): that is the most it can keep by simply
 ///     not coming back, and it can do so once (the overdue buyback then blocks every open);
 ///   - in any `periodLength()` seconds it can take out at most `periodCap()` EDSD, and each EDSD
 ///     it does not return costs it at least `minEdmPerEdsd()` / 1e6 EDM burned: its gain is the
@@ -179,6 +185,8 @@ interface IBurnReserve {
     error TooManyOpenBuybacks(uint256 limit);
     /// @dev `openBuyback` asked for more than `maxBuybackAmount()`.
     error BuybackTooLarge(uint256 edsdAmount, uint256 max);
+    /// @dev `openBuyback` asked for less than `minBuybackAmount()`.
+    error BuybackTooSmall(uint256 edsdAmount, uint256 min);
     /// @dev `openBuyback` is blocked: buyback `id` (the lowest overdue id) is past its deadline.
     error BuybackOverdue(uint256 id);
     error InvalidBuybackWindow(uint256 window, uint256 min, uint256 max);
@@ -192,6 +200,10 @@ interface IBurnReserve {
     /// @dev `openBuyback`: `used` EDSD was already opened in the current period; `requested` more
     ///      would pass `cap`.
     error PeriodCapExceeded(uint256 used, uint256 requested, uint256 cap);
+    /// @dev `openBuyback`: `outstanding` EDSD is out in OPEN buybacks; `requested` more would
+    ///      pass `cap` (possible only after the admin shortened the period or lowered the cap
+    ///      while buybacks were open; otherwise PeriodCapExceeded comes first).
+    error OutstandingAboveCap(uint256 outstanding, uint256 requested, uint256 cap);
     /// @dev `openBuyback`: MAX_BUYBACKS_PER_PERIOD buybacks were already opened in the current period.
     error TooManyBuybacksInPeriod(uint256 limit);
     /// @dev `closeBuyback`: the declared EDM is below the price bound for this buyback's EDSD.
@@ -217,10 +229,13 @@ interface IBurnReserve {
     ///      (ZeroAmount); the recipient is zero (ZeroAddress), this contract or the EDSD token
     ///      (InvalidRecipient); the reference is zero (ZeroReference); the cap is reached
     ///      (BurnCapReached); no price bound is set (PriceBoundNotSet); the amount exceeds
-    ///      `maxBuybackAmount()` (BuybackTooLarge); any buyback is overdue (BuybackOverdue);
+    ///      `maxBuybackAmount()` (BuybackTooLarge) or is below `minBuybackAmount()`
+    ///      (BuybackTooSmall); any buyback is overdue (BuybackOverdue);
     ///      MAX_OPEN_BUYBACKS are open (TooManyOpenBuybacks); MAX_BUYBACKS_PER_PERIOD were opened
     ///      in the current period (TooManyBuybacksInPeriod); the period cap would be exceeded
-    ///      (PeriodCapExceeded); the reserve holds less than the amount (InsufficientReserve);
+    ///      (PeriodCapExceeded); the EDSD of the OPEN buybacks plus the amount would exceed the
+    ///      period cap (OutstandingAboveCap); the reserve holds less than the amount
+    ///      (InsufficientReserve);
     ///      and last, the EDSD transfer itself (e.g. EDSD is paused).
     ///      Records `dueAt = block.timestamp + buybackWindow()`.
     /// @param to  the off-ramp wallet that will redeem the EDSD
@@ -344,9 +359,30 @@ interface IBurnReserve {
     ///         MAX_BUYBACKS_PER_PERIOD of them.)
     function withdrawnInPeriod() external view returns (uint256);
 
-    /// @notice EDSD `openBuyback` would still accept now under the period cap (other limits
-    ///         aside): periodCap − withdrawnInPeriod, or 0.
+    /// @notice Number of buybacks opened in the last `periodLength()` seconds, whatever their
+    ///         state now; counting stops at MAX_BUYBACKS_PER_PERIOD (the value at which
+    ///         `openBuyback` reverts with `TooManyBuybacksInPeriod`).
+    function openedInPeriod() external view returns (uint256);
+
+    /// @notice The most EDSD one `openBuyback` could take now as far as the period rules go:
+    ///         periodCap − max(withdrawnInPeriod, edsdOutstanding). It is 0 when that difference
+    ///         is zero or negative, when it is below `minBuybackAmount()` (nothing that small can
+    ///         be opened), and when MAX_BUYBACKS_PER_PERIOD buybacks were already opened in the
+    ///         current period. That last case is rare since buybacks have a minimum size: 64
+    ///         buybacks of at least periodCap / 64 each use up the cap anyway, so the count binds
+    ///         before the sum only for buybacks opened under a SMALLER cap that the admin raised
+    ///         since, or when the admin lengthened the period so that more than 64 earlier
+    ///         buybacks fall into it. A non-zero answer is exact for these rules: an
+    ///         `openBuyback` of any amount from `minBuybackAmount()` up to it passes them. The
+    ///         other conditions are not looked at here: `maxBuybackAmount()`, the pause, the
+    ///         price bound being set, an overdue buyback, MAX_OPEN_BUYBACKS, the burn cap and the
+    ///         reserve's EDSD balance.
     function periodAllowance() external view returns (uint256);
+
+    /// @notice Least EDSD one buyback may take out: ceil(periodCap / MAX_BUYBACKS_PER_PERIOD).
+    ///         It follows `periodCap` (the deployment requires nothing of `maxBuybackAmount`
+    ///         against it; an admin who sets `maxBuybackAmount` below it closes the reserve).
+    function minBuybackAmount() external view returns (uint256);
 
     /// @notice Least EDM a close must declare for `edsdAmount` EDSD under the current bound:
     ///         ceil(edsdAmount × minEdmPerEdsd / 1e6).

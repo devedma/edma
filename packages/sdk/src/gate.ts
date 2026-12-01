@@ -4,6 +4,8 @@
 
 import { ethers } from "ethers";
 import { ContractClient, wrapError, type Runner } from "./base";
+import type { DeploymentFile } from "./types";
+import { deploymentAddress } from "./deployment";
 import { toRecord } from "./convert";
 import { describeOutcome, findEvent } from "./decode";
 import { attestorsHashOf, recordHashOf } from "./evidence";
@@ -81,6 +83,11 @@ export async function simulateVerifyAs(
 export class GateClient extends ContractClient {
   constructor(address: Hex, runner: Runner) {
     super("PoVGate", address, runner);
+  }
+
+  /** From the address file: `contracts.PoVGate`. */
+  static fromDeployment(deployment: DeploymentFile, runner: Runner): GateClient {
+    return new GateClient(deploymentAddress(deployment, ["contracts.PoVGate"], "the PoV gate"), runner);
   }
 
   // ─── Reads ──────────────────────────────────────────────────────────────────

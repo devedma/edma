@@ -465,8 +465,10 @@ export interface BurnTotals {
   minEdmPerEdsd: bigint;
   /** EDSD of the buybacks opened in the last `periodLength` seconds, whatever their state now */
   withdrawnInPeriod: bigint;
-  /** EDSD `openBuyback` would still accept now under the period limits */
+  /** the most EDSD one `openBuyback` could take now under the period rules (0: none) */
   periodAllowance: bigint;
+  /** least EDSD one buyback may take out: ceil(periodCap / MAX_BUYBACKS_PER_PERIOD) */
+  minBuybackAmount: bigint;
   paused: boolean;
 }
 
@@ -501,6 +503,26 @@ export interface BuybackPreflight {
   edmToBurn?: bigint;
   /** closeBuyback only: EDSD that would be pulled back (non-zero only for the close that reaches the cap) */
   edsdToReturn?: bigint;
+  /**
+   * openBuyback only, present when the period rule (`TooManyBuybacksInPeriod` or
+   * `PeriodCapExceeded`) blocks the call ONLY because of buybacks that were opened in the
+   * current period and then cancelled: cancelling gives nothing back, so an operator can shut
+   * the reserve for a period this way (a known and accepted limit of BurnReserve). Without these
+   * cancelled buybacks the period rule would pass.
+   */
+  shutByCancelledBuybacks?: CancelledInPeriod;
+}
+
+/** The cancelled buybacks that use up a period's allowance (see `BuybackPreflight.shutByCancelledBuybacks`). */
+export interface CancelledInPeriod {
+  /** ids of the buybacks opened in the current period and cancelled since */
+  ids: bigint[];
+  /** how many */
+  count: number;
+  /** the EDSD they still count for against the period cap */
+  edsd: bigint;
+  /** unix time from which enough of the period's buybacks have left it for this opening to pass the period rule */
+  reopensAt: number;
 }
 
 // ─── Energy ────────────────────────────────────────────────────────────────────
@@ -757,4 +779,33 @@ export interface DeploymentFile {
     treasury: Hex;
     burnReserve: Hex;
   };
+  /** the burn reserve's token and settings (`burn.edm`, `burn.edmKind`, …) */
+  burn?: { edm?: Hex; edmKind?: string; [key: string]: unknown };
+  /** the energy application's ids */
+  energy?: { appId?: Hex; [key: string]: unknown };
+  /** L1 export: `export.exporter` on L2, `export.mirror` / `export.l1.PoVMirror` on L1 */
+  export?: { exporter?: Hex; mirror?: Hex | null; l1?: { chainId?: number; messenger?: Hex; PoVMirror?: Hex } | null; [key: string]: unknown };
+  /**
+   * The bridge tokens (null or absent when the deployment has none). Written by
+   * script/lib/bridge.js `bridgeSection`; read by `bridgeAddressesFromDeployment`.
+   */
+  bridge?: DeploymentBridgeSection | null;
+}
+
+/** The `bridge` section of the address file (only the keys the SDK reads are typed). */
+export interface DeploymentBridgeSection {
+  l1ChainId?: number | string;
+  l2ChainId?: number | string;
+  l1StandardBridge?: Hex;
+  l2StandardBridge?: Hex;
+  l1Messenger?: Hex;
+  l2Messenger?: Hex;
+  L1EDSD?: Hex | null;
+  L1EDM?: Hex | null;
+  L2EDM?: Hex | null;
+  L1EDMBurnLedger?: Hex | null;
+  edsd?: { l2Token?: Hex; l1Token?: Hex; [key: string]: unknown } | null;
+  edm?: { l1Token?: Hex; l2Token?: Hex; ledger?: Hex | null; [key: string]: unknown } | null;
+  gasLimits?: { bridgeMessage?: number; burnReport?: number; [key: string]: unknown };
+  [key: string]: unknown;
 }

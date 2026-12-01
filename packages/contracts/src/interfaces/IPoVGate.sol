@@ -84,16 +84,22 @@ interface IPoVGate {
     ///              so an attestation made for another consumer fails here.
     ///           b. attestor admitted for this application         → FAIL_SIG         E_ATTESTOR_UNKNOWN
     ///           b2. if the schema uses a shared fact type: attestor approved by the network admin
-    ///               for that fact type (`IPoVRegistry.isFactTypeAttestor`)
+    ///               for that fact type (the `networkApproved` answer of
+    ///               `IPoVRegistry.attestorContext`, i.e. the flag set by `setFactTypeAttestor`;
+    ///               that the fact type itself is registered was settled by check 1b)
     ///                                                             → FAIL_SIG         E_ATTESTOR_NOT_NETWORK_APPROVED
     ///           c. attestor active here and not network-suspended → FAIL_REVOKED     E_ATTESTOR_NOT_ACTIVE
     ///           d. attestor holds `role` in this application      → FAIL_SIG         E_ROLE_NOT_ASSIGNED
     ///           e. issuedAt <= block.timestamp                    → FAIL_STALE       E_NOT_YET_VALID
     ///           f. block.timestamp <= expiresAt                   → FAIL_STALE       E_EXPIRED_ATTESTATION
     ///           g. block.timestamp <= issuedAt + maxAgeSeconds    → FAIL_STALE       E_STALE_ATTESTATION
-    ///           g2. issuedAt >= the start of the attestor's current active period
-    ///               (`IPoVRegistry.activeSince`): nothing signed before admission or during a
-    ///               suspension counts afterwards                  → FAIL_STALE       E_SIGNED_WHILE_INACTIVE
+    ///           g2. issuedAt >= the start of the attestor's current active period (the
+    ///               `activeSince_` answer of `IPoVRegistry.attestorContext`: the latest of the
+    ///               key's admission in the application, the last lift of a network-wide
+    ///               suspension and, under a shared fact type, the network's last approval of the
+    ///               key for it): nothing DATED before that counts afterwards. `issuedAt` is the
+    ///               signer's own statement; see the residual documented at
+    ///               `IPoVRegistry.setNetworkSuspended`           → FAIL_STALE       E_SIGNED_WHILE_INACTIVE
     ///           h. attestor not already seen in this claim        → FAIL_CONFLICT    E_DUPLICATE_ATTESTOR
     ///           i. organisation not already seen in this claim    → FAIL_CONFLICT    E_SAME_ORG_DUPLICATE
     ///        4. every required role covered by a distinct attestation → FAIL_INCOMPLETE E_QUORUM_MISSING

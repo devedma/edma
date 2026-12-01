@@ -1,0 +1,115 @@
+# EDMA L2 testnet — monitoring stack (Prometheus, Alertmanager, Grafana, blackbox, node-exporter,
+# EDMA chain exporter). Compose project `edma-ops-monitoring`.
+#
+#   docker compose -p edma-ops-monitoring -f ops/monitoring/compose.yaml up -d --build
+#
+# Every port is published on 127.0.0.1 only (reach Grafana through an SSH tunnel). The stack joins
+# the Docker network `${EDMA_OPS_NETWORK}` (default `edma-ops`), which the sequencer stack, the
+# replica and the keeper also join, so that targets are reached by service name (see README.md).
+# Images: tag AND digest of the multi-arch index, read with `docker buildx imagetools inspect`
+# on 2026-12-01.
+name: edma-ops-monitoring
+
+services:
+  prometheus:
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION:-30d}
+      - --storage.tsdb.retention.size=${PROMETHEUS_RETENTION_SIZE:-20GB}
+      - --web.listen-address=0.0.0.0:9090
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/rules:/etc/prometheus/rules:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    networks: [ops]
+
+  alertmanager:
+    image: prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --cluster.listen-address=
+    volumes:
+      - ./alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ./alertmanager/templates:/etc/alertmanager/templates:ro
+      # LAUNCH: the two webhook URL files (alertmanager/secrets/README.md).
+      - ${ALERTMANAGER_SECRETS_DIR:-./alertmanager/secrets}:/etc/alertmanager/secrets:ro
+      - alertmanager-data:/alertmanager
+    ports:
+      - "127.0.0.1:${ALERTMANAGER_PORT:-9093}:9093"
+    networks: [ops]
+
+  grafana:
+    image: grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      # LAUNCH: one line, a generated password; the file is git-ignored.
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/edma/grafana_admin_password
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_SERVER_ROOT_URL: ${GRAFANA_ROOT_URL:-http://127.0.0.1:3001/}
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - ${GRAFANA_ADMIN_PASSWORD_FILE:-./grafana/secrets/admin_password}:/run/edma/grafana_admin_password:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3001}:3000"
+    networks: [ops]
+
+  blackbox:
+    image: prom/blackbox-exporter:v0.29.1@sha256:ea1c7aa3ef3f307cd03e85f34abb604478ccb90b567fc690da0cd9776da76b13
+    restart: unless-stopped
+    command: ["--config.file=/etc/blackbox/blackbox.yml"]
+    volumes:
+      - ./blackbox/blackbox.yml:/etc/blackbox/blackbox.yml:ro
+    networks: [ops]
+
+  # Host metrics: disk, memory, CPU, NTP state (node_timex_*). Reads the host's /proc, /sys and /.
+  node-exporter:
+    image: prom/node-exporter:v1.13.1@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe
+    restart: unless-stopped
+    command:
+      - --path.rootfs=/host
+      - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run|var/lib/docker/.+)($|/)
+    pid: host
+    volumes:
+      # node-exporter's docs add ",rslave" (to see mounts made later); Docker Desktop refuses it.
+      - /:/host:ro
+    networks: [ops]
+
+  chain-exporter:
+    build: ./chain-exporter
+    image: edma-chain-exporter:local
+    restart: unless-stopped
+    env_file:
+      # LAUNCH: copy chain-exporter.env.example to chain-exporter.env and fill it in.
+      - path: ${CHAIN_EXPORTER_ENV_FILE:-./chain-exporter.env}
+        required: false
+    environment:
+      EDMA_EXPORTER_PORT: "9465"
+    volumes:
+      # LAUNCH: the directory holding addresses.json (+ bridge-addresses.json, l1.json).
+      - ${EDMA_DEPLOYMENT_DIR:-../../deployments/devnet}:/deployments:ro
+    networks: [ops]
+
+volumes:
+  prometheus-data:
+  alertmanager-data:
+  grafana-data:
+
+networks:
+  ops:
+    name: ${EDMA_OPS_NETWORK:-edma-ops}
+    external: ${EDMA_OPS_NETWORK_EXTERNAL:-false}

@@ -15,10 +15,11 @@ exports.latestBlockTimestamp = latestBlockTimestamp;
 exports.chainIdOf = chainIdOf;
 const ethers_1 = require("ethers");
 const abis_1 = require("./abis");
+const opstack_1 = require("./opstack");
 const decode_1 = require("./decode");
-/** An ethers Contract for one of the EDMA contracts, by its Solidity name. */
+/** An ethers Contract for one of the EDMA contracts (or an OP Stack one of `OP_STACK_ABIS`), by name. */
 function contractOf(name, address, runner) {
-    const abi = abis_1.ABIS[name];
+    const abi = abis_1.ABIS[name] ?? opstack_1.OP_STACK_ABIS[name];
     if (!abi)
         throw new Error(`unknown contract "${name}"`);
     return new ethers_1.ethers.Contract(ethers_1.ethers.getAddress(address), abi, runner);

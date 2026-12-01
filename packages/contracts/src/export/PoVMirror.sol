@@ -246,7 +246,7 @@ contract PoVMirror is IPoVMirror {
             attestorsHash: f.attestorsHash,
             consumer: f.consumer,
             verifiedAt: f.verifiedAt,
-            status: meta.status
+            status: _effectiveStatus(meta.status, f)
         });
     }
 
@@ -283,7 +283,21 @@ contract PoVMirror is IPoVMirror {
     /// @inheritdoc IPoVMirror
     function statusOf(bytes32 recordId) public view returns (PoVTypes.RecordStatus) {
         Meta storage meta = _meta[recordId];
+        if (meta.receivedAt == 0) return PoVTypes.RecordStatus.NONE;
+        return _effectiveStatus(meta.status, _fields[recordId]);
+    }
+
+    /// @inheritdoc IPoVMirror
+    function storedStatusOf(bytes32 recordId) external view returns (PoVTypes.RecordStatus) {
+        Meta storage meta = _meta[recordId];
         return meta.receivedAt == 0 ? PoVTypes.RecordStatus.NONE : meta.status;
+    }
+
+    /// @inheritdoc IPoVMirror
+    function isSuperseded(bytes32 recordId) external view returns (bool) {
+        if (_meta[recordId].receivedAt == 0) return false;
+        Fields storage f = _fields[recordId];
+        return f.verifiedAt < _top[f.appId][f.subject].topAt;
     }
 
     /// @inheritdoc IPoVMirror
@@ -326,6 +340,32 @@ contract PoVMirror is IPoVMirror {
     }
 
     // ─── Internals ──────────────────────────────────────────────────────────────
+    /// @dev The status the views report for a mirrored record whose stored status is `stored`.
+    ///      A record stored as VALID is reported REVOKED when
+    ///        - its subject has a mirrored record verified LATER (superseded): on L2 a subject
+    ///          gets a new record only after the previous one was revoked, so the later record
+    ///          proves the revocation even if its message never arrived; or
+    ///        - it is in its subject's top group (`verifiedAt == topAt`) together with at least
+    ///          one OTHER record stored as VALID (`top.valid > 1`): on L2 at most one of them is
+    ///          VALID, and the mirror cannot tell which (records of one L2 block carry the same
+    ///          `verifiedAt`), so it fails closed for all of them until the missing revocation
+    ///          arrives; then `top.valid` drops to 1 and the survivor reads VALID again.
+    ///      Both conditions depend only on the set of delivered messages. Nothing is written:
+    ///      the stored status changes only through a status message.
+    function _effectiveStatus(
+        PoVTypes.RecordStatus stored,
+        Fields storage f
+    ) private view returns (PoVTypes.RecordStatus) {
+        if (stored == PoVTypes.RecordStatus.VALID) {
+            SubjectTop storage top = _top[f.appId][f.subject];
+            uint64 topAt = top.topAt;
+            if (f.verifiedAt < topAt || (f.verifiedAt == topAt && top.valid > 1)) {
+                return PoVTypes.RecordStatus.REVOKED;
+            }
+        }
+        return stored;
+    }
+
     function _checkMessage(PoVTypes.RecordStatus status, uint64 nonce) private pure {
         if (status == PoVTypes.RecordStatus.NONE) revert InvalidStatus();
         if (nonce == 0) revert InvalidNonce();

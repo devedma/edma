@@ -66,6 +66,10 @@ contract TradeSettlement is ITradeSettlement, PermanentAdmin, Pausable, Reentran
     /// @inheritdoc ITradeSettlement
     uint256 public constant MAX_MILESTONES = 32;
     uint256 private constant BPS = 10_000;
+    /// @dev The OP Stack predeploy range on L2 (L2StandardBridge, L2CrossDomainMessenger,
+    ///      L2ToL1MessagePasser, fee vaults, …): 0x4200…0000 to 0x4200…07ff.
+    uint160 private constant PREDEPLOY_FIRST = uint160(0x4200000000000000000000000000000000000000);
+    uint160 private constant PREDEPLOY_LAST = PREDEPLOY_FIRST + 0x7ff;
 
     // ─── Immutables ─────────────────────────────────────────────────────────────
     /// @inheritdoc ITradeSettlement
@@ -200,6 +204,14 @@ contract TradeSettlement is ITradeSettlement, PermanentAdmin, Pausable, Reentran
         // A supplier that is also a fee recipient would "pay" fees to itself (EDSD refuses that
         // at release, so the order could never settle).
         if (supplier == treasury || supplier == burnReserve) revert SupplierIsFeeRecipient(supplier);
+        // A system contract cannot be a supplier: released EDSD would sit in it for good (the
+        // L2StandardBridge, for one, holds tokens only against its `deposits` accounting and has
+        // no function that sends its own balance). EDSD itself refuses a lock for itself, and this
+        // contract has no function that moves EDSD.
+        uint160 s = uint160(supplier);
+        if ((s >= PREDEPLOY_FIRST && s <= PREDEPLOY_LAST) || supplier == edsd || supplier == address(this)) {
+            revert SupplierNotAllowed(supplier);
+        }
         if (totalValue == 0) revert ZeroTotalValue();
         if (totalValue > type(uint160).max) revert TotalValueTooLarge(totalValue);
         uint256 n = milestones.length;
@@ -213,7 +225,13 @@ contract TradeSettlement is ITradeSettlement, PermanentAdmin, Pausable, Reentran
             if (m.weightBps == 0) revert ZeroWeight(m.milestoneId);
             MilestoneData storage ms = _milestones[orderId][m.milestoneId];
             if (ms.status != MilestoneStatus.NONE) revert DuplicateMilestone(m.milestoneId);
-            if (!IPoVRegistry(registry).getSchema(appId, m.schemaId).active) revert SchemaNotActive(m.schemaId);
+            PoVTypes.Schema memory schema = IPoVRegistry(registry).getSchema(appId, m.schemaId);
+            if (!schema.active) revert SchemaNotActive(m.schemaId);
+            // Money is released only on shared ("global") facts: there the network, not the
+            // application owner, decides which keys may attest and which purposes exist, and a
+            // fact spent here is spent for every application. That protection must not depend
+            // on which schema the operator picks for a milestone.
+            if (!schema.globalFact) revert SchemaNotGlobal(m.schemaId);
 
             sumBps += m.weightBps;
             // The last milestone takes the remainder, so the tranches sum to the total exactly.
@@ -324,7 +342,7 @@ contract TradeSettlement is ITradeSettlement, PermanentAdmin, Pausable, Reentran
             }
         }
 
-        IEDSD(edsd).reclaim(subjectOf(orderId, milestoneId), refundRef);
+        _reclaimUnlessReclaimed(subjectOf(orderId, milestoneId), refundRef);
 
         emit MilestoneCancelled(orderId, milestoneId, amount, refundRef);
         if (completed) emit OrderCompleted(orderId);
@@ -351,7 +369,7 @@ contract TradeSettlement is ITradeSettlement, PermanentAdmin, Pausable, Reentran
                 MilestoneData storage ms = _milestones[orderId][milestoneId];
                 if (ms.status != MilestoneStatus.PENDING) continue;
                 ms.status = MilestoneStatus.CANCELLED;
-                IEDSD(edsd).reclaim(subjectOf(orderId, milestoneId), refundRef);
+                _reclaimUnlessReclaimed(subjectOf(orderId, milestoneId), refundRef);
                 emit MilestoneCancelled(orderId, milestoneId, ms.amount, refundRef);
             }
         }
@@ -417,6 +435,14 @@ contract TradeSettlement is ITradeSettlement, PermanentAdmin, Pausable, Reentran
         // The claim is built here, from stored data. The submitter chooses only the two hashes,
         // and the attestors signed those too.
         bytes32 subject = subjectOf(orderId, milestoneId);
+
+        // The tranche must still exist. EDSD's admin can burn the lock of a retired controller
+        // (`reclaimFor`) without this contract knowing; such a milestone can never be paid, so it
+        // is rejected before the gate is asked (no fact is spent) and the operator cancels it.
+        if (IEDSD(edsd).getLock(address(this), subject).state == IEDSD.LockState.RECLAIMED) {
+            emit SettlementRejected(orderId, milestoneId, PoVTypes.Outcome.FAIL_PENDING_FUNDS, "E_LOCK_RECLAIMED");
+            return (false, PoVTypes.Outcome.FAIL_PENDING_FUNDS, bytes32(0));
+        }
         PoVTypes.Result memory result = IPoVGate(gate).verify(
             PoVTypes.Claim({
                 appId: appId,
@@ -570,6 +596,16 @@ contract TradeSettlement is ITradeSettlement, PermanentAdmin, Pausable, Reentran
 
         emit MilestoneSettled(orderId, milestoneId, receiptId, recordId, supplier, gross, fee, net);
         if (completed) emit OrderCompleted(orderId);
+    }
+
+    /// @dev Burn the EDSD lock `lockId` of this contract, unless EDSD's admin already burned it
+    ///      with `reclaimFor` (this contract had lost CONTROLLER_ROLE): then there is nothing left
+    ///      to burn and the milestone is only marked CANCELLED. This read keeps such a milestone,
+    ///      and with it its order, from being impossible to close. Any other state than LOCKED or
+    ///      RECLAIMED still reverts in EDSD (`LockNotLocked`).
+    function _reclaimUnlessReclaimed(bytes32 lockId, bytes32 refundRef) private {
+        if (IEDSD(edsd).getLock(address(this), lockId).state == IEDSD.LockState.RECLAIMED) return;
+        IEDSD(edsd).reclaim(lockId, refundRef);
     }
 
     /// @dev Release the EDSD lock `lockId`, sending the two fee shares to their recipients.

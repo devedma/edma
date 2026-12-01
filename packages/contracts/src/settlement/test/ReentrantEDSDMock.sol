@@ -3,6 +3,7 @@ pragma solidity 0.8.24;
 
 import {PoVTypes} from "../../libraries/PoVTypes.sol";
 import {ITradeSettlement} from "../../interfaces/ITradeSettlement.sol";
+import {IEDSD} from "../../interfaces/IEDSD.sol";
 
 /// @title ReentrantEDSDMock — test-only stand-in for EDSD that calls back into TradeSettlement
 /// @notice Implements only what TradeSettlement calls. During `release` it tries to re-enter the
@@ -32,6 +33,18 @@ contract ReentrantEDSDMock {
     }
 
     function reclaim(bytes32, bytes32) external {}
+
+    /// @dev TradeSettlement reads the lock state before `settle` asks the gate and before it
+    ///      reclaims. This mock reports every minted lock as LOCKED.
+    function getLock(address controller, bytes32 lockId) external view returns (IEDSD.Lock memory) {
+        uint256 amount = lockAmount[lockId];
+        return IEDSD.Lock({
+            controller: amount == 0 ? address(0) : controller,
+            holder: address(0),
+            amount: amount,
+            state: amount == 0 ? IEDSD.LockState.NONE : IEDSD.LockState.LOCKED
+        });
+    }
 
     function release(bytes32 lockId, address[] calldata, uint256[] calldata feeAmounts) external returns (uint256 net) {
         releases += 1;

@@ -35,7 +35,7 @@ import {PoVTypes} from "../libraries/PoVTypes.sol";
 ///                                             keccak256(bytes(serial)), tCO2Amount, beneficiary,
 ///                                             programmeType))
 ///             schemaId = carbonSchemaId()
-///             factHash = keccak256(abi.encode(registryId, keccak256(bytes(serial))))
+///             factHash = keccak256(abi.encode(registryId, keccak256(S)))
 ///           The programme type IS part of the subject: the attestors sign it, and a submitter
 ///           (a front-runner reusing genuine attestations included) cannot change it.
 ///
@@ -44,7 +44,17 @@ import {PoVTypes} from "../libraries/PoVTypes.sol";
 ///             subject  = keccak256(abi.encode("CLE_BIND", tokenId, registryId,
 ///                                             keccak256(bytes(serial)), programmeType))
 ///             schemaId = serialBindSchemaId()
-///             factHash = keccak256(abi.encode(registryId, keccak256(bytes(serial))))
+///             factHash = keccak256(abi.encode(registryId, keccak256(S)))
+///           S is the serial without its hyphens for a registry of format 0 (free, the default)
+///           or 1, and the serial as spelled, hyphens included, for format n >= 2
+///           (`setRegistryFormat`).
+///           Serial in subject and fact. The SUBJECT carries the serial as submitted
+///           (`keccak256(bytes(serial))`): the attestors sign one spelling, and that spelling
+///           is what the certificate stores. The FACT, like the certificate's `serialKey`,
+///           ignores the hyphens (EnergySerial.keyHash), so two spellings of one serial are one
+///           fact for the gate and one key for the certificate contract: the second spelling
+///           reverts with `SerialAlreadyUsed` before the gate is asked, and would be
+///           FAIL_DUPLICATE / E_FACT_ALREADY_CLAIMED at the gate under the same purpose.
 ///           `programmeType` is the label the certificate carries (read from the certificate
 ///           contract, never supplied by the submitter), so the registry attestor confirms it.
 ///           The fact hash is the same as a carbon claim's for the same serial, but the schema
@@ -66,8 +76,15 @@ import {PoVTypes} from "../libraries/PoVTypes.sol";
 ///         Registry serials. A serial is accepted, in `submitCarbonClaim` and in `bindSerial`,
 ///         only when (a) its `registryId` is on the admin's allow-list (`setRegistryAllowed`),
 ///         so one registry cannot appear under two ids, and (b) the serial is in canonical form:
-///         ASCII `0-9`, `A-Z` and `-` only, 1..MAX_SERIAL_LENGTH bytes. Lower case, whitespace
-///         and any other byte revert (`SerialNotCanonical`).
+///         ASCII `0-9`, `A-Z` and `-` only, 1..MAX_SERIAL_LENGTH bytes, a hyphen only between
+///         two alphanumeric characters. Lower case, whitespace, any other byte and a leading,
+///         trailing or doubled hyphen revert (`SerialNotCanonical`), and (c) the serial fits the
+///         registry's format (`setRegistryFormat`; `SerialFormatMismatch` otherwise). In the
+///         default FREE format hyphens do not take part in the identity of a serial: a serial
+///         already held under another hyphenation reverts with `SerialAlreadyUsed` (see
+///         EnergySerial for the conversion rule submitters and attestors must share), and two
+///         serials that differ only in where a hyphen stands are one serial. In a fixed format
+///         of n >= 2 fields the serial is keyed WITH its hyphens and must have exactly n - 1.
 ///         KNOWN LIMIT: a serial that names a RANGE of units is one opaque string here. Two
 ///         different strings whose ranges overlap are two different keys; refusing the second is
 ///         a duty of the registry attestor, off-chain.
@@ -219,6 +236,7 @@ interface IEnergyApplication {
     event DeviceRetired(bytes32 indexed deviceId, uint64 validUntil);
     event DeviceMaxPowerSet(bytes32 indexed deviceId, uint64 maxPowerWatts);
     event RegistryAllowedSet(bytes32 indexed registryId, bool allowed);
+    event RegistryFormatSet(bytes32 indexed registryId, uint8 fieldCount);
     event EnergyProgrammeSet(bytes32 indexed programmeType, bool allowed);
     event MeterSchemaSet(bytes32 indexed schemaId);
     event CarbonSchemaSet(bytes32 indexed schemaId);
@@ -302,6 +320,9 @@ interface IEnergyApplication {
     error LedgerUnitMismatch(uint256 ledgerKWhPerUnit);
     /// @dev The default admin role cannot be renounced or handed to the zero address.
     error DefaultAdminRequired();
+    /// @dev A hand-over delay of the default admin above MAX_DEFAULT_ADMIN_DELAY (at construction
+    ///      or in `changeDefaultAdminDelay`).
+    error DefaultAdminDelayTooLong(uint48 delay, uint48 max);
     error DeviceExists(bytes32 deviceId);
     error DeviceNotFound(bytes32 deviceId);
     /// @dev The device is retired: it cannot be retired again or reconfigured.
@@ -343,8 +364,16 @@ interface IEnergyApplication {
     error RegistryNotAllowed(bytes32 registryId);
     error ProgrammeNotAllowed(bytes32 programmeType);
     error SerialTooLong(uint256 length, uint256 max);
-    /// @dev The serial has a byte outside `0-9`, `A-Z`, `-`.
+    /// @dev The serial has a byte outside `0-9`, `A-Z`, `-`, or a hyphen that is leading,
+    ///      trailing or doubled.
     error SerialNotCanonical();
+    /// @dev The canonical serial does not fit its registry's format (`registryFormat`): format 1
+    ///      allows no hyphen, format n >= 2 exactly n - 1 hyphens. Same layout as
+    ///      IEnergyCertificate.SerialFormatMismatch.
+    error SerialFormatMismatch(bytes32 registryId, uint8 fieldCount);
+    /// @dev `setRegistryFormat` after a serial of that registry was used
+    ///      (`registrySerialsUsed(registryId) != 0`).
+    error RegistryFormatLocked(bytes32 registryId);
     /// @dev `tokenId` is the certificate that holds the serial. Same layout as
     ///      IEnergyCertificate.SerialAlreadyUsed.
     error SerialAlreadyUsed(bytes32 registryId, string serial, uint256 tokenId);
@@ -382,6 +411,22 @@ interface IEnergyApplication {
     ///      spellings of the same registry. Taking an id off the list stops new serials of that
     ///      registry; certificates that already carry one keep it.
     function setRegistryAllowed(bytes32 registryId, bool allowed) external;
+
+    /// @notice Set the serial format of a registry. DEFAULT_ADMIN_ROLE.
+    ///           0  FREE (the default, and the behaviour of every registry never set): any
+    ///              canonical serial; the key and fact are computed with the hyphens removed, so
+    ///              `AB-1-23` and `AB-12-3` are ONE serial (documented limit of this format).
+    ///           1  no hyphen allowed at all; key = the serial.
+    ///           n >= 2  exactly n - 1 hyphens (n non-empty fields); the key and fact are computed
+    ///              over the serial WITH its hyphens: `AB-1-23` and `AB-12-3` are two serials, and
+    ///              a spelling with another number of hyphens reverts `SerialFormatMismatch`.
+    ///         Independent of the allow-list (set both: `setRegistryAllowed(id, true)` and
+    ///         `setRegistryFormat(id, n)`). Emits RegistryFormatSet.
+    /// @dev Reverts on a zero id (`ZeroRegistryId`), and with `RegistryFormatLocked` once a
+    ///      serial of the registry was used (`registrySerialsUsed(registryId) != 0`): keys and
+    ///      facts already written under one format would not match another. Set the format
+    ///      BEFORE the registry's first serial. The certificate contract reads this value.
+    function setRegistryFormat(bytes32 registryId, uint8 fieldCount) external;
 
     /// @notice Put a programme type on, or take it off, the list of ENERGY programmes a CLE may
     ///         be labelled with in `mintCLE`. DEFAULT_ADMIN_ROLE.
@@ -534,6 +579,8 @@ interface IEnergyApplication {
     // ─── Views ──────────────────────────────────────────────────────────────────
     /// @notice keccak256("OPERATOR_ROLE"): registers, retires and configures devices.
     function OPERATOR_ROLE() external view returns (bytes32);
+    /// @notice Longest delay of a default-admin hand-over (30 days).
+    function MAX_DEFAULT_ADMIN_DELAY() external view returns (uint48);
     /// @notice keccak256("PAUSER_ROLE"): may pause, not unpause.
     function PAUSER_ROLE() external view returns (bytes32);
     function KWH_PER_ETT() external view returns (uint256);
@@ -567,6 +614,12 @@ interface IEnergyApplication {
     function serialBindSchemaId() external view returns (bytes32);
     /// @notice Whether serials of this registry id are accepted.
     function registryAllowed(bytes32 registryId) external view returns (bool);
+    /// @notice The serial format of this registry id (see `setRegistryFormat`): 0 free (default),
+    ///         1 no hyphen, n >= 2 exactly n fields.
+    function registryFormat(bytes32 registryId) external view returns (uint8);
+    /// @notice Number of serials of this registry ever used here (GRO issued + CLE bound). The
+    ///         format can be changed only while it is zero.
+    function registrySerialsUsed(bytes32 registryId) external view returns (uint256);
     /// @notice Whether a CLE may be labelled with this programme type (zero is always accepted
     ///         by `mintCLE` and reads false here).
     function energyProgrammeAllowed(bytes32 programmeType) external view returns (bool);
@@ -609,7 +662,8 @@ interface IEnergyApplication {
     ) external pure returns (bytes32);
     /// @notice PoV fact hash of a meter window (device + window, without the reading).
     function meterFactOf(bytes32 deviceId, uint64 windowStart, uint64 windowEnd) external pure returns (bytes32);
-    /// @notice PoV subject of a carbon claim (the programme type is part of it).
+    /// @notice PoV subject of a carbon claim (the serial as spelled, hyphens included, and the
+    ///         programme type are part of it).
     function carbonSubjectOf(
         bytes32 projectId,
         uint32 vintage,
@@ -619,14 +673,19 @@ interface IEnergyApplication {
         address beneficiary,
         bytes32 programmeType
     ) external pure returns (bytes32);
-    /// @notice PoV fact hash of a carbon claim (registry + serial).
-    function carbonFactOf(bytes32 registryId, string calldata serial) external pure returns (bytes32);
-    /// @notice PoV subject of a serial binding: the token, the serial and the programme type
-    ///         the token is labelled with.
+    /// @notice PoV fact hash of a carbon claim: keccak256(abi.encode(registryId, keccak256(S))),
+    ///         S being the serial with its hyphens removed for a registry of format 0 (free,
+    ///         default) or 1, and the serial as spelled, hyphens included, for format n >= 2.
+    ///         Equal to `IEnergyCertificate.serialKey(registryId, serial)`.
+    /// @dev `view` (it was `pure` before per-registry formats): it reads `registryFormat`.
+    function carbonFactOf(bytes32 registryId, string calldata serial) external view returns (bytes32);
+    /// @notice PoV subject of a serial binding: the token, the serial (as spelled, hyphens
+    ///         included) and the programme type the token is labelled with.
     function bindSubjectOf(uint256 tokenId, bytes32 registryId, string calldata serial, bytes32 programmeType)
         external
         pure
         returns (bytes32);
-    /// @notice PoV fact hash of a serial binding (registry + serial; equal to `carbonFactOf`).
-    function bindFactOf(bytes32 registryId, string calldata serial) external pure returns (bytes32);
+    /// @notice PoV fact hash of a serial binding; equal to `carbonFactOf` (same format rule).
+    /// @dev `view` (it was `pure` before per-registry formats).
+    function bindFactOf(bytes32 registryId, string calldata serial) external view returns (bytes32);
 }

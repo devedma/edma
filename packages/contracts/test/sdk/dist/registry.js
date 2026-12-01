@@ -6,10 +6,15 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.RegistryClient = void 0;
 const ethers_1 = require("ethers");
 const base_1 = require("./base");
+const deployment_1 = require("./deployment");
 const convert_1 = require("./convert");
 class RegistryClient extends base_1.ContractClient {
     constructor(address, runner) {
         super("PoVRegistry", address, runner);
+    }
+    /** From the address file: `contracts.PoVRegistry`. */
+    static fromDeployment(deployment, runner) {
+        return new RegistryClient((0, deployment_1.deploymentAddress)(deployment, ["contracts.PoVRegistry"], "the PoV registry"), runner);
     }
     // ─── Reads ──────────────────────────────────────────────────────────────────
     async networkAdmin() {
@@ -64,12 +69,40 @@ class RegistryClient extends base_1.ContractClient {
     }
     /**
      * Start of the attestor's current active period in the application (unix seconds): the later
-     * of its admission / last reinstatement there and the last lifting of a network-wide
-     * suspension. The gate refuses an attestation issued before it (FAIL_STALE,
-     * E_SIGNED_WHILE_INACTIVE). 0 for a key that is not admitted.
+     * of its admission there (a suspended key cannot be reinstated, so this never moves) and the
+     * last lifting of a network-wide suspension. The gate refuses an attestation issued before it
+     * (FAIL_STALE, E_SIGNED_WHILE_INACTIVE). 0 for a key that is not admitted. For a claim under
+     * a global schema the gate uses the later of this and `approvedSince(factType, attestor)`:
+     * see `earliestIssuedAt`.
      */
     async activeSince(appId, attestor) {
         return Number(await this.view("activeSince", appId, attestor));
+    }
+    /**
+     * The moment (unix seconds) the network admin last approved `attestor` for the shared fact
+     * type — the last change from not approved to approved; 0 if it never did. It keeps its value
+     * while the approval is withdrawn (`isFactTypeAttestor` says whether the key is approved now).
+     * Under a global schema of the fact type an attestation issued before it is refused
+     * (FAIL_STALE, E_SIGNED_WHILE_INACTIVE).
+     */
+    async approvedSince(factType, attestor) {
+        return Number(await this.view("approvedSince", factType, attestor));
+    }
+    /** The last time (unix seconds) a network-wide suspension of the key was lifted; 0 if none ever was. */
+    async networkSuspensionLiftedAt(attestor) {
+        return Number(await this.view("networkSuspensionLiftedAt", attestor));
+    }
+    /**
+     * The earliest `issuedAt` the gate accepts from `attestor` for a claim of `appId`: its
+     * `activeSince` there and, when `sharedFactType` is given (the fact type of a global schema),
+     * the later of that and `approvedSince(sharedFactType, attestor)`. 0 for a key that is not
+     * admitted in the application.
+     */
+    async earliestIssuedAt(appId, attestor, sharedFactType) {
+        const since = await this.activeSince(appId, attestor);
+        if (since === 0 || sharedFactType === undefined || sharedFactType === ethers_1.ethers.ZeroHash)
+            return since;
+        return Math.max(since, await this.approvedSince(sharedFactType, attestor));
     }
     /** Largest `minAttestations`, and largest number of required roles, a schema may have (16). */
     async maxAttestations() {
@@ -222,7 +255,11 @@ class RegistryClient extends base_1.ContractClient {
     async admitAttestor(appId, attestor, orgId, roles) {
         return this.send("admitAttestor", appId, attestor, orgId, roles);
     }
-    /** Application owner: suspend, reinstate (ACTIVE) or revoke (final) an attestor. */
+    /**
+     * Application owner: suspend or revoke (final) an attestor. One-way: a SUSPENDED key cannot be
+     * set back to ACTIVE (`ReinstatementNotAllowed`) — to bring the organisation back, admit a NEW
+     * key with `admitAttestor`. Repeating the current status is allowed and changes nothing.
+     */
     async setAttestorStatus(appId, attestor, status, reason) {
         return this.send("setAttestorStatus", appId, attestor, status, reason);
     }

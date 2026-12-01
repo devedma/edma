@@ -88,17 +88,21 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
       expect(new Date(d.deployedAt).getTime()).to.equal((await ethers.provider.getBlock(d.blockNumber)).timestamp * 1000);
       expect(Object.keys(d)).to.deep.equal([
         "chainId", "network", "deployer", "deployedAt", "blockNumber", "contracts", "accounts", "config", "roles",
-        "fees", "trade", "energy", "burn", "export",
+        "fees", "trade", "energy", "burn", "export", "bridge",
       ]);
+      // no L1, no bridge: the fallback mock EDM, said so in the file
+      expect(d.bridge).to.equal(null);
+      expect(d.burn).to.include({ edmKind: "MockBridgedEDM", edmIsMock: true });
       expect(d.accounts).to.deep.equal({
         admin: deployer.address, pendingAdmin: null, operator: deployer.address, redeemer: deployer.address, guardian: guardian.address,
         treasury: treasury.address, applicationOwner: deployer.address, pendingApplicationOwner: null,
       });
       expect(d.config).to.deep.equal({
-        adminDelay: 0, maxBuybackAmount: "50000000000", buybackWindow: 604800, demoAttestors: true, allowEoaAdmin: false,
+        adminDelay: 0, maxBuybackAmount: "10000000000", buybackWindow: 604800, demoAttestors: true, allowEoaAdmin: false,
+        deployerRetires: false, allowExporterWithoutMirror: false,
       });
       expect(d.fees).to.deep.equal({ milestone: { rateBps: 50, cumulativeCapBps: 150 } });
-      expect(d.burn).to.include({ periodCap: "50000000000", periodLength: 2592000, minEdmPerEdsd: "2000000000000000000" });
+      expect(d.burn).to.include({ periodCap: "10000000000", periodLength: 2592000, minEdmPerEdsd: "2000000000000000000" });
       expect(d.trade.purposes).to.deep.equal(common.PURPOSES);
       expect(d.trade.factPurposes.map((p) => `${p.factTypeName}/${p.purposeName}`)).to.deep.equal([
         "BILL_OF_LADING/ON_BOARD", "BILL_OF_LADING/CUSTOMS", "BILL_OF_LADING/ARRIVAL_QA", "BILL_OF_LADING/DELIVERY",
@@ -245,15 +249,18 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
       const c = f.deployment.contracts;
       expect(await f.reserve.edsd()).to.equal(c.EDSD);
       expect(await f.reserve.edm()).to.equal(c.EDM);
-      expect(await f.reserve.maxBuybackAmount()).to.equal(ethers.parseUnits("50000", 6));
+      expect(await f.reserve.maxBuybackAmount()).to.equal(ethers.parseUnits("10000", 6));
+      expect(await f.reserve.minBuybackAmount()).to.equal(ethers.parseUnits("156.25", 6)); // periodCap / 64
       expect(await f.reserve.buybackWindow()).to.equal(7n * 24n * 3600n);
-      expect(await f.reserve.periodCap()).to.equal(ethers.parseUnits("50000", 6));
+      expect(await f.reserve.periodCap()).to.equal(ethers.parseUnits("10000", 6));
       expect(await f.reserve.periodLength()).to.equal(30n * 24n * 3600n);
-      expect(await f.reserve.periodAllowance()).to.equal(ethers.parseUnits("50000", 6));
+      expect(await f.reserve.periodAllowance()).to.equal(ethers.parseUnits("10000", 6));
       // the price bound is set, so a buyback is not refused with PriceBoundNotSet
       expect(await f.reserve.minEdmPerEdsd()).to.equal(ethers.parseUnits("2", 18));
       expect(await f.reserve.minEdmFor(ethers.parseUnits("250", 6))).to.equal(ethers.parseUnits("500", 18));
       await expect(f.reserve.openBuyback(1n, f.signers[15].address, ethers.id("ref")))
+        .to.be.revertedWithCustomError(f.reserve, "BuybackTooSmall").withArgs(1n, ethers.parseUnits("156.25", 6));
+      await expect(f.reserve.openBuyback(await f.reserve.minBuybackAmount(), f.signers[15].address, ethers.id("ref")))
         .to.be.revertedWithCustomError(f.reserve, "InsufficientReserve");
       expect(await f.reserve.sink()).to.equal(f.deployment.burn.sink);
       expect(await ethers.provider.getCode(f.deployment.burn.sink)).to.not.equal("0x");
@@ -545,7 +552,7 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
         [async (f) => f.feeRouter.setGlobalFee(await f.feeRouter.FEE_MILESTONE(), 75, 150), /FeeRouter: milestone fee terms are 50 bps with a 150 bps cumulative cap/],
         [async (f) => f.reserve.setMinEdmPerEdsd(1n), /BurnReserve\.minEdmPerEdsd \(price bound\)/],
         [async (f) => f.reserve.setPeriodLimit(ethers.parseUnits("60000", 6), 30 * 24 * 3600), /BurnReserve\.periodCap/],
-        [async (f) => f.reserve.setPeriodLimit(ethers.parseUnits("50000", 6), 60 * 24 * 3600), /BurnReserve\.periodLength/],
+        [async (f) => f.reserve.setPeriodLimit(ethers.parseUnits("10000", 6), 60 * 24 * 3600), /BurnReserve\.periodLength/],
         [async (f) => f.feeRouter.beginDefaultAdminTransfer(f.signers[15].address), /FeeRouter\.pendingDefaultAdmin == none/],
         [async (f) => f.registry.transferNetworkAdmin(f.signers[15].address), /PoVRegistry\.pendingNetworkAdmin == none/],
         [async (f) => f.settlement.grantRole(await f.settlement.PAUSER_ROLE(), f.signers[0].address), /TradeSettlement: admin does not hold PAUSER_ROLE/],
@@ -617,12 +624,24 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
     it("a final admin: the deployer wires, then starts the handover of every admin power; the admin accepts", async function () {
       const s = await ethers.getSigners();
       const finalAdmin = s[14];
-      const { deployment, checks } = await lib.deployAll(hre, { log: quiet, admin: finalAdmin.address, adminDelay: 3600 });
+      const [operator, redeemer] = [s[15], s[16]];
+      // A hand-over needs an operator and a redeemer of their own (round 2, L-5): see the
+      // regression tests in test/review2/04-deploy-leftover-powers.test.js.
+      await expect(lib.deployAll(hre, { log: quiet, admin: finalAdmin.address, adminDelay: 3600 }))
+        .to.be.rejectedWith(/REFUSED \(2\)[\s\S]*OPERATOR_ADDRESS is required[\s\S]*REDEEMER_ADDRESS is required/);
+      const { deployment, checks } = await lib.deployAll(hre, {
+        log: quiet, admin: finalAdmin.address, adminDelay: 3600, operator: operator.address, redeemer: redeemer.address,
+      });
       const f = await instances(deployment);
       expect(checks.filter((c) => !c.ok)).to.deep.equal([]);
       expect(deployment.accounts).to.include({
         admin: s[0].address, pendingAdmin: finalAdmin.address, applicationOwner: s[0].address, pendingApplicationOwner: finalAdmin.address,
+        operator: operator.address, redeemer: redeemer.address,
       });
+      expect(deployment.config.deployerRetires).to.equal(true);
+      expect(deployment.roles.EDSD.REDEEMER_ROLE).to.deep.equal([redeemer.address]);
+      // every hand-over the deployer started is listed as pending: 5 admins, the network admin, 2 applications
+      expect(checks.pendingHandovers).to.have.lengthOf(8);
       const five = [f.edsd, f.feeRouter, f.settlement, f.reserve, f.energyApp];
       for (const contract of five) {
         expect(await contract.defaultAdmin()).to.equal(s[0].address); // until accepted
@@ -658,8 +677,10 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
       const after = await lib.verifyWiring(hre, accepted, { log: quiet });
       expect(after.filter((c) => !c.ok)).to.deep.equal([]);
       // a guardian that is the final admin is refused
-      await expect(lib.deployAll(hre, { log: quiet, admin: finalAdmin.address, guardian: finalAdmin.address }))
-        .to.be.rejectedWith(/guardian must be a different account/);
+      expect(after.pendingHandovers).to.deep.equal([]);
+      await expect(lib.deployAll(hre, {
+        log: quiet, admin: finalAdmin.address, guardian: finalAdmin.address, operator: operator.address, redeemer: redeemer.address,
+      })).to.be.rejectedWith(/guardian must be a different account/);
     });
 
     it("a given EDM token is used instead of the mock", async function () {
@@ -713,6 +734,8 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
     const SAFE = {
       chainId: 7410, adminDelay: 172800n, admin: "0x00000000000000000000000000000000000000A1", adminHasCode: true, allowEoaAdmin: false,
       demoAttestors: false, edmGiven: true, minEdmPerEdsdGiven: true,
+      deployer: "0x00000000000000000000000000000000000000D1", operator: "0x00000000000000000000000000000000000000B1",
+      redeemer: "0x00000000000000000000000000000000000000C1", mirrorDeployed: true, allowExporterWithoutMirror: false,
     };
     /// `hre` whose provider reports another chain id; everything else is the in-process network.
     const hreOnChain = (chainId) => {
@@ -728,12 +751,15 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
     };
 
     it("publicNetworkRefusals: nothing on local chains, one reason per broken rail elsewhere", function () {
-      const unsafe = { ...SAFE, adminDelay: 0n, adminHasCode: false, demoAttestors: true, edmGiven: false, minEdmPerEdsdGiven: false };
+      const unsafe = {
+        ...SAFE, adminDelay: 0n, adminHasCode: false, demoAttestors: true, edmGiven: false, minEdmPerEdsdGiven: false,
+        operator: null, redeemer: null, mirrorDeployed: false,
+      };
       for (const chainId of [741, 31337]) expect(lib.publicNetworkRefusals({ ...unsafe, chainId })).to.deep.equal([]);
       for (const chainId of [7410, 7411, 1, 11155111]) {
         expect(lib.publicNetworkRefusals({ ...SAFE, chainId }), String(chainId)).to.deep.equal([]);
         const all = lib.publicNetworkRefusals({ ...unsafe, chainId });
-        expect(all.length, String(chainId)).to.equal(5);
+        expect(all.length, String(chainId)).to.equal(8);
       }
       const one = (change) => lib.publicNetworkRefusals({ ...SAFE, ...change });
       expect(one({ adminDelay: 0n })).to.have.lengthOf(1);
@@ -742,8 +768,25 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
       expect(one({ adminHasCode: false })[0]).to.match(/is an externally owned account .* ALLOW_EOA_ADMIN=1/);
       expect(one({ adminHasCode: false, allowEoaAdmin: true })).to.deep.equal([]);
       expect(one({ demoAttestors: true })[0]).to.match(/demo attestors are public development keys/);
-      expect(one({ edmGiven: false })[0]).to.match(/EDM_ADDRESS is required: a mock EDM token .* never deployed on a public network/);
+      expect(one({ edmGiven: false })[0]).to.match(/EDM_ADDRESS is required .*, or L1_STANDARD_BRIDGE with L1_EDM_ADDRESS .*: a mock EDM token \(MockBridgedEDM\) is never deployed on a public network/);
       expect(one({ minEdmPerEdsdGiven: false })[0]).to.match(/BURN_MIN_EDM_PER_EDSD is required/);
+      // the operating keys (round 2, L-5) and the exporter without a mirror (I-3)
+      expect(one({ operator: null })).to.have.lengthOf(1);
+      expect(one({ operator: null })[0]).to.match(/OPERATOR_ADDRESS is required on chain 7410/);
+      expect(one({ redeemer: undefined })[0]).to.match(/REDEEMER_ADDRESS is required on chain 7410/);
+      expect(one({ operator: SAFE.deployer })[0]).to.match(/OPERATOR_ADDRESS is the deployer/);
+      expect(one({ redeemer: SAFE.deployer.toLowerCase() })[0]).to.match(/REDEEMER_ADDRESS is the deployer/);
+      expect(one({ redeemer: SAFE.operator })).to.deep.equal([]); // one account may be both; neither may be the deployer
+      expect(one({ admin: SAFE.deployer })[0]).to.match(/would stay the admin of every contract/);
+      expect(one({ mirrorDeployed: false })[0]).to.match(/the L1 step is missing .* ALLOW_EXPORTER_WITHOUT_MIRROR=1/);
+      expect(one({ mirrorDeployed: false, allowExporterWithoutMirror: true })).to.deep.equal([]);
+      // operatingKeyRefusals: the same rule on a local chain, but only when the admin is handed over
+      const local = { chainId: 31337, deployer: SAFE.deployer, operator: null, redeemer: null };
+      expect(lib.operatingKeyRefusals({ ...local, admin: SAFE.deployer })).to.deep.equal([]);
+      expect(lib.operatingKeyRefusals({ ...local, admin: SAFE.admin })).to.have.lengthOf(2);
+      expect(lib.operatingKeyRefusals({ ...local, admin: SAFE.admin })[0]).to.match(/OPERATOR_ADDRESS is required when the admin is handed over/);
+      expect(lib.operatingKeyRefusals({ ...local, admin: SAFE.admin, operator: SAFE.operator, redeemer: SAFE.redeemer })).to.deep.equal([]);
+      expect(lib.operatingKeyRefusals({ ...local, chainId: 7410, admin: SAFE.deployer })).to.have.lengthOf(2);
       // ALLOW_EOA_ADMIN excuses only the EOA admin
       expect(one({ adminHasCode: false, allowEoaAdmin: true, adminDelay: 0n })).to.have.lengthOf(1);
     });
@@ -751,13 +794,17 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
     it("deployAll on chains 7410 and 7411 refuses what the devnet does, naming every rail, and sends nothing", async function () {
       for (const chainId of [7410, 7411]) {
         const block = await ethers.provider.getBlockNumber();
-        // no options at all: four refusals (the demo attestors are off by default there)
+        // no options at all: eight refusals (the demo attestors are off by default there)
         const bare = await lib.deployAll(hreOnChain(chainId), { log: quiet }).then(() => null, (e) => e);
-        expect(bare.message).to.match(new RegExp(`deployment on chain ${chainId} REFUSED \\(4\\)`));
+        expect(bare.message).to.match(new RegExp(`deployment on chain ${chainId} REFUSED \\(8\\)`));
         expect(bare.message).to.not.match(/demo attestors/);
         const error = await lib.deployAll(hreOnChain(chainId), { log: quiet, demoAttestors: true }).then(() => null, (e) => e);
         expect(error, String(chainId)).to.be.instanceOf(Error);
-        expect(error.message).to.match(new RegExp(`deployment on chain ${chainId} REFUSED \\(5\\)`));
+        expect(error.message).to.match(new RegExp(`deployment on chain ${chainId} REFUSED \\(9\\)`));
+        expect(error.message).to.match(/would stay the admin of every contract/);
+        expect(error.message).to.match(/OPERATOR_ADDRESS is required/);
+        expect(error.message).to.match(/REDEEMER_ADDRESS is required/);
+        expect(error.message).to.match(/the L1 step is missing/);
         expect(error.message).to.match(/ADMIN_DELAY is 0/);
         expect(error.message).to.match(/is an externally owned account/);
         expect(error.message).to.match(/demo attestors/);
@@ -774,6 +821,7 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
       const safe = {
         log: quiet, admin: await multisig.getAddress(), adminDelay: 172800, edm: await edm.getAddress(),
         minEdmPerEdsd: ethers.parseUnits("2", 18), demoAttestors: false,
+        operator: s[15].address, redeemer: s[16].address, allowExporterWithoutMirror: true,
       };
       const fake = hreOnChain(7410);
       const block = await ethers.provider.getBlockNumber();
@@ -788,11 +836,18 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
       await refused({ adminDelay: 0 }, /ADMIN_DELAY is 0/);
       await refused({ adminDelay: undefined }, /ADMIN_DELAY is 0/);
       await refused({ admin: s[14].address }, new RegExp(`the admin ${s[14].address} is an externally owned account`));
-      await refused({ admin: undefined }, new RegExp(`the admin ${s[0].address} is an externally owned account`)); // the deployer itself
+      // the deployer itself: an EOA, and it would stay admin
+      await refused({ admin: undefined }, new RegExp(`would stay the admin[\\s\\S]*the admin ${s[0].address} is an externally owned account`), 2);
+      await refused({ admin: undefined, allowEoaAdmin: true }, /the deployer .* would stay the admin of every contract/);
       await refused({ demoAttestors: true }, /demo attestors are public development keys: refusing to admit them on chain 7410/);
       await refused({ edm: undefined }, /EDM_ADDRESS is required/);
       await refused({ minEdmPerEdsd: undefined }, /BURN_MIN_EDM_PER_EDSD is required/);
       await refused({ adminDelay: 0, edm: undefined }, /ADMIN_DELAY is 0[\s\S]*EDM_ADDRESS is required/, 2);
+      await refused({ operator: undefined }, /OPERATOR_ADDRESS is required on chain 7410/);
+      await refused({ redeemer: undefined }, /REDEEMER_ADDRESS is required on chain 7410/);
+      await refused({ operator: s[0].address }, /OPERATOR_ADDRESS is the deployer/);
+      await refused({ redeemer: s[0].address }, /REDEEMER_ADDRESS is the deployer/);
+      await refused({ allowExporterWithoutMirror: undefined }, /the L1 step is missing/);
       expect(await ethers.provider.getBlockNumber()).to.equal(block);
     });
 
@@ -803,8 +858,10 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
       const fake = hreOnChain(7410);
       const { deployment, checks } = await lib.deployAll(fake, {
         log: quiet, admin: await multisig.getAddress(), adminDelay: 172800, edm: await edm.getAddress(), minEdmPerEdsd: ethers.parseUnits("2.5", 18),
+        operator: s[15].address, redeemer: s[16].address, allowExporterWithoutMirror: true,
       });
       expect(checks.filter((c) => !c.ok)).to.deep.equal([]);
+      expect(deployment.config).to.include({ deployerRetires: true, allowExporterWithoutMirror: true });
       expect(deployment.chainId).to.equal(7410);
       expect(deployment.config).to.include({ adminDelay: 172800, demoAttestors: false, allowEoaAdmin: false });
       expect(deployment.accounts.pendingAdmin).to.equal(await multisig.getAddress());
@@ -821,9 +878,19 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
       // ALLOW_EOA_ADMIN=1: a single-key admin is accepted only when said so explicitly
       const eoa = await lib.deployAll(fake, {
         log: quiet, allowEoaAdmin: true, adminDelay: 172800, edm: await edm.getAddress(), minEdmPerEdsd: ethers.parseUnits("2.5", 18),
+        operator: s[15].address, redeemer: s[16].address, allowExporterWithoutMirror: true,
+      }).then(() => null, (e) => e);
+      // … but never the deployer itself: its key must end the run with no power of its own
+      // (round 2, L-5), so a deployer that would STAY admin is refused before anything is sent.
+      expect(eoa).to.be.instanceOf(Error);
+      expect(eoa.message).to.match(/REFUSED \(1\)[\s\S]*the deployer .* would stay the admin of every contract/);
+      // With a final admin that is a single key, said so explicitly, it goes through.
+      const eoaAdmin = await lib.deployAll(fake, {
+        log: quiet, admin: s[14].address, allowEoaAdmin: true, adminDelay: 172800, edm: await edm.getAddress(),
+        minEdmPerEdsd: ethers.parseUnits("2.5", 18), operator: s[15].address, redeemer: s[16].address, allowExporterWithoutMirror: true,
       });
-      expect(eoa.deployment.config.allowEoaAdmin).to.equal(true);
-      expect(eoa.deployment.accounts).to.include({ admin: s[0].address, pendingAdmin: null });
+      expect(eoaAdmin.deployment.config.allowEoaAdmin).to.equal(true);
+      expect(eoaAdmin.deployment.accounts).to.include({ admin: s[0].address, pendingAdmin: s[14].address });
     });
 
     it("hardhat.config.js has the two public networks, configured from the environment only", function () {
@@ -849,12 +916,12 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
 
     it("parses addresses, the admin delay and the BurnReserve bounds", function () {
       const o = lib.optionsFromEnv(hre, {
-        TREASURY_ADDRESS: A, GUARDIAN_ADDRESS: A, OPERATOR_ADDRESS: A, APP_OWNER_ADDRESS: A, EDM_ADDRESS: A, EDMA_L2_MESSENGER: A,
+        TREASURY_ADDRESS: A, GUARDIAN_ADDRESS: A, OPERATOR_ADDRESS: A, REDEEMER_ADDRESS: A, APP_OWNER_ADDRESS: A, EDM_ADDRESS: A, EDMA_L2_MESSENGER: A,
         ADMIN_DELAY: "86400", BURN_MAX_BUYBACK_EDSD: "2500.5", BURN_BUYBACK_WINDOW_SECONDS: "7200", EDMA_DEMO_ATTESTORS: "false",
       });
       const a = ethers.getAddress(A);
       expect(o).to.deep.equal({
-        treasury: a, guardian: a, operator: a, appOwner: a, edm: a, l2Messenger: a,
+        treasury: a, guardian: a, operator: a, redeemer: a, appOwner: a, edm: a, l2Messenger: a,
         adminDelay: 86400n, maxBuybackAmount: 2_500_500_000n, buybackWindow: 7200n, demoAttestors: false,
       });
     });
@@ -872,6 +939,10 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
       expect(lib.optionsFromEnv(hre, { ALLOW_EOA_ADMIN: "", ADMIN_DELAY: "" })).to.deep.equal({});
       expect(() => lib.optionsFromEnv(hre, { ALLOW_EOA_ADMIN: "true" })).to.throw(/ALLOW_EOA_ADMIN must be 1/);
       expect(() => lib.optionsFromEnv(hre, { ALLOW_EOA_ADMIN: "0" })).to.throw(/ALLOW_EOA_ADMIN must be 1/);
+      expect(lib.optionsFromEnv(hre, { ALLOW_EXPORTER_WITHOUT_MIRROR: "1" })).to.deep.equal({ allowExporterWithoutMirror: true });
+      expect(lib.optionsFromEnv(hre, { ALLOW_EXPORTER_WITHOUT_MIRROR: "" })).to.deep.equal({});
+      expect(() => lib.optionsFromEnv(hre, { ALLOW_EXPORTER_WITHOUT_MIRROR: "yes" })).to.throw(/ALLOW_EXPORTER_WITHOUT_MIRROR must be 1/);
+      expect(() => lib.optionsFromEnv(hre, { REDEEMER_ADDRESS: "0x12" })).to.throw(/REDEEMER_ADDRESS is not a valid address/);
       expect(() => lib.optionsFromEnv(hre, { ADMIN_ADDRESS: "0x12" })).to.throw(/ADMIN_ADDRESS is not a valid address/);
       expect(() => lib.optionsFromEnv(hre, { BURN_PERIOD_CAP_EDSD: "lots" })).to.throw(/BURN_PERIOD_CAP_EDSD/);
       expect(() => lib.optionsFromEnv(hre, { BURN_PERIOD_SECONDS: "30d" })).to.throw(/BURN_PERIOD_SECONDS/);
@@ -908,5 +979,6 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
     expect(wrapper.verifyWiring).to.equal(lib.verifyWiring);
     expect(wrapper.optionsFromEnv).to.equal(lib.optionsFromEnv);
     expect(lib.publicNetworkRefusals).to.be.a("function");
+    expect(lib.operatingKeyRefusals).to.be.a("function");
   });
 });

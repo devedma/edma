@@ -10,6 +10,17 @@
 //                application with its three schemas
 //   export       PoVExporter on L2; PoVMirror on L1 when EDMA_L1_RPC_URL and EDMA_L1_MESSENGER
 //                are set (exporter ↔ mirror wired), otherwise the mirror stays unset
+//   bridges      with L1_STANDARD_BRIDGE (and the L1 variables): EDM on L2 is an L2EDM bridged
+//                from the L1 EDM through the rollup's StandardBridge (a stand-in L1 EDM is
+//                deployed on the devnet), with L1EDMBurnLedger on L1, both deployed BEFORE
+//                BurnReserve so the reserve burns it for real; and L1EDSD, EDSD's token on L1,
+//                deployed after EDSD. Recorded in the `bridge` section of addresses.json and read
+//                back from both chains. Without L1_STANDARD_BRIDGE (and without EDM_ADDRESS) the
+//                EDM is the fallback MockBridgedEDM (no L1 at all; refused on a public network).
+//
+// Order: PoV core → EDSD, FeeRouter → [StandInL1EDM, L1EDMBurnLedger (L1), L2EDM] → BurnReserve
+// → trade application → energy application → PoVExporter, PoVMirror (L1) → [L1EDSD (L1)] →
+// hand-overs → renunciations → verification of everything, both chains.
 //
 // As the network admin it also registers the purposes of every shared fact type (before the
 // schemas that use them), sets the reserve's price bound, and allows the registries and energy
@@ -26,7 +37,11 @@
 //   # variables are taken from the caller's environment, so the key never appears on a command line:
 //   EDMA_TESTNET_RPC_URL=… EDMA_TESTNET_DEPLOYER_KEY=… ADMIN_ADDRESS=<multisig> ADMIN_DELAY=172800 \
 //   TREASURY_ADDRESS=… GUARDIAN_ADDRESS=… OPERATOR_ADDRESS=… EDM_ADDRESS=… BURN_MIN_EDM_PER_EDSD=… \
+//   EDMA_L1_RPC_URL=… EDMA_L1_MESSENGER=… REDEEMER_ADDRESS=… \
 //       scripts/docker-hardhat.sh --out <dir> -- run script/Deploy.s.js --network edma_testnet
+//   # (the wrapper passes every variable listed below through from the caller's environment,
+//   #  REDEEMER_ADDRESS, ALLOW_EXPORTER_WITHOUT_MIRROR and the L1_EDSD_* included; EDMA_OUT_DIR
+//   #  is set by its --out. --env NAME=VALUE also works.)
 //
 // SAFETY RAILS. On any chain other than the local devnet (741) and the in-process Hardhat network
 // the deployment is refused, before anything is sent, when:
@@ -34,8 +49,20 @@
 //   · the admin (ADMIN_ADDRESS, or the deployer without it) has no code, i.e. is a single key —
 //     unless ALLOW_EOA_ADMIN=1 is set explicitly;
 //   · the demo attestors would be admitted (EDMA_DEMO_ATTESTORS=true);
-//   · EDM_ADDRESS is not given (a mock EDM is never deployed there);
-//   · BURN_MIN_EDM_PER_EDSD is not given (a price bound has no default there).
+//   · neither EDM_ADDRESS nor L1_STANDARD_BRIDGE is given (a mock EDM is never deployed there);
+//   · with L1_STANDARD_BRIDGE: L1_EDM_ADDRESS, L2_EDM_NAME/SYMBOL, EDM_BURN_LEDGER, L1_EDSD_NAME/SYMBOL
+//     missing; the L1EDSD admin without code on L1 (unless ALLOW_EOA_ADMIN=1) or equal to the L1
+//     deployer; the L1EDSD guardian missing or equal to its admin; a zero L1EDSD delay; the bridge's
+//     messengers not those of EDMA_L1_MESSENGER / the exporter; L1 and L2 not both public;
+//   · BURN_MIN_EDM_PER_EDSD is not given (a price bound has no default there);
+//   · OPERATOR_ADDRESS or REDEEMER_ADDRESS is not given, or either is the deployer: the deployer's
+//     key must end the run with no operating role (this rule also applies on a local chain
+//     whenever ADMIN_ADDRESS is not the deployer);
+//   · the L1 step is missing (no EDMA_L1_RPC_URL / EDMA_L1_MESSENGER), which would leave the
+//     exporter's one-time setMirror unused — unless ALLOW_EXPORTER_WITHOUT_MIRROR=1 is set.
+// On such a run (public network, or any hand-over) the deployer, as its last step, renounces
+// every role it still holds, and the verification asserts that it holds no role on any contract
+// and is neither network admin nor application owner, the pending hand-overs excepted and listed.
 //
 // Environment (all optional on the devnet):
 //   ADMIN_ADDRESS                the final admin (a multisig). The deployer wires everything, then
@@ -47,18 +74,25 @@
 //   TREASURY_ADDRESS             treasury half of the fees (default: signer #5)
 //   GUARDIAN_ADDRESS             pause-only key: registry guardian and PAUSER_ROLE on EDSD,
 //                                TradeSettlement, BurnReserve, EnergyApplication (default: signer #6)
-//   OPERATOR_ADDRESS             operator of TradeSettlement / EnergyApplication / BurnReserve and
-//                                EDSD redeemer (default: the deployer)
+//   OPERATOR_ADDRESS             operator of TradeSettlement / EnergyApplication / BurnReserve
+//                                (default: the deployer; required, and not the deployer, on a
+//                                public network and whenever ADMIN_ADDRESS is not the deployer)
+//   REDEEMER_ADDRESS             holder of EDSD's REDEEMER_ROLE (default: the operator; required,
+//                                and not the deployer, in the same cases as OPERATOR_ADDRESS)
+//   ALLOW_EXPORTER_WITHOUT_MIRROR  1: accept, on a public network, a run without the L1 step
+//                                (PoVExporter.setMirror then stays with the network admin)
 //   APP_OWNER_ADDRESS            start the two-step transfer of both PoV applications to this account
 //                                (default: ADMIN_ADDRESS)
 //   ADMIN_DELAY                  seconds a handover of any default admin must wait (default 0;
 //                                0 is refused on a public network)
-//   EDM_ADDRESS                  the EDM token on this chain; without it MockBridgedEDM is deployed
-//                                (never on a public network)
-//   BURN_MAX_BUYBACK_EDSD        most EDSD one buyback may take out (default 50000)
+//   EDM_ADDRESS                  an EDM token that already exists on this chain (excludes the L2EDM
+//                                options below); without it and without L1_STANDARD_BRIDGE
+//                                MockBridgedEDM is deployed (never on a public network)
+//   BURN_MAX_BUYBACK_EDSD        most EDSD one buyback may take out (default 10000)
 //   BURN_BUYBACK_WINDOW_SECONDS  time a buyback has to be closed (default 604800 = 7 days)
 //   BURN_PERIOD_CAP_EDSD         most EDSD all buybacks opened within one period may take out
-//                                (default 50000, or BURN_MAX_BUYBACK_EDSD when that is larger)
+//                                (default 10000, or BURN_MAX_BUYBACK_EDSD when that is larger). The
+//                                smallest buyback the reserve accepts is this cap / 64.
 //   BURN_PERIOD_SECONDS          length of that period (default 2592000 = 30 days)
 //   BURN_MIN_EDM_PER_EDSD        price bound: least EDM per EDSD a buyback may be closed at, e.g. 2.5
 //                                (default 2 on local chains; required on a public network)
@@ -69,6 +103,23 @@
 //   EDMA_L1_RPC_URL, EDMA_L1_MESSENGER   deploy PoVMirror on that L1 against that L1CrossDomainMessenger
 //   EDMA_L1_DEPLOYER_KEY         key for the L1 deployment (default: the first key of this network)
 //   EDMA_L2_MESSENGER            L2 messenger (default: the predeploy 0x4200…0007)
+//   L1_STANDARD_BRIDGE           the rollup's L1StandardBridge PROXY: deploy the bridge tokens (needs
+//                                EDMA_L1_RPC_URL and EDMA_L1_MESSENGER, the bridge's own messenger)
+//   L2_STANDARD_BRIDGE           default: the predeploy 0x4200…0010
+//   L1_EDM_ADDRESS               EDM on L1 (required on a public network; without it, on the
+//                                devnet, a StandInL1EDM is deployed with its supply to the L1 deployer)
+//   L2_EDM_NAME, L2_EDM_SYMBOL   of L2EDM (default: the L1 token's; required on a public network)
+//   EDM_BURN_LEDGER              1 / 0: deploy L1EDMBurnLedger and name it in L2EDM (default 1 on
+//                                local chains; required on a public network — fixed for ever)
+//   L1_EDSD_NAME, L1_EDSD_SYMBOL of L1EDSD (default "Bridged EDSD (EDMA L2)" / bEDSD on local chains
+//                                only; required on a public network)
+//   L1_EDSD_ADMIN_ADDRESS        default admin of L1EDSD on L1 (default: ADMIN_ADDRESS, or the L1
+//                                deployer when the deployer stays admin). Public network: must have
+//                                code on L1 (or ALLOW_EOA_ADMIN=1) and not be the L1 deployer
+//   L1_EDSD_GUARDIAN_ADDRESS     PAUSER_ROLE of L1EDSD (default: GUARDIAN_ADDRESS; never the admin)
+//   L1_EDSD_ADMIN_DELAY          seconds (default ADMIN_DELAY; 0 refused on a public network)
+//                                (the three L1_EDSD_* above are passed through by the wrapper
+//                                like the other variables)
 //   EDMA_DEMO_ATTESTORS          true/false: admit the public demo attestor keys and approve them for
 //                                their shared fact types (default: true on local chains only;
 //                                refused elsewhere)
@@ -102,9 +153,13 @@ async function main() {
   const mirror = deployment.export.mirror
     ? `PoVMirror ${deployment.export.mirror} on L1 chain ${deployment.export.l1.chainId}, wired`
     : "PoVMirror not deployed (mirror unset)";
+  const b = deployment.bridge;
+  const bridges = b
+    ? `bridges: L1EDSD ${b.L1EDSD}${b.L2EDM ? `, L2EDM ${b.L2EDM} (from ${b.L1EDM}${b.edm && b.edm.l1TokenIsStandIn ? ", a stand-in" : ""}), L1EDMBurnLedger ${b.L1EDMBurnLedger || "none"}` : ""} on L1 chain ${b.l1ChainId}`
+    : `no bridge tokens (EDM: ${deployment.burn.edmKind})`;
   console.log(
     `\nDeployment complete: ${Object.keys(deployment.contracts).length} contracts on chain ${deployment.chainId} ` +
-      `at block ${deployment.blockNumber}; ${mirror}; wiring verified (${checks.length} checks).`
+      `at block ${deployment.blockNumber}; ${mirror}; ${bridges}; wiring verified (${checks.length} checks).`
   );
 }
 

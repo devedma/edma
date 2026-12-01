@@ -1,0 +1,314 @@
+# EDMA bridge tokens: EDSD to Ethereum, EDM to EDMA L2
+
+Both tokens cross through the rollup's own (canonical) OP Stack `StandardBridge`. Nothing here
+is a bridge: these are the two token contracts the standard bridge needs, one small L1 ledger,
+the scripts that deploy them, and a proof on the local devnet's real bridge contracts.
+
+| Contract | Chain | What it is |
+|---|---|---|
+| `src/bridge/L1EDSD.sol` | Ethereum | EDSD on Ethereum. Minted and burned only by the `L1StandardBridge`; pausable by a guardian. |
+| `src/bridge/L2EDM.sol` | EDMA L2 | EDM on L2. Minted and burned by the `L2StandardBridge` like any bridged token, plus `burn(uint256)` / `burnFrom` for holders. |
+| `src/bridge/L1EDMBurnLedger.sol` | Ethereum | Receives `L2EDM.totalBurned` through the rollup's messenger; publishes `EDM.totalSupply() − burnedOnL2`. |
+
+Nothing that already exists was changed. `EDSD` and `BurnReserve` work with these contracts as
+they are (proved in `test/bridge`).
+
+## 1. How EDSD crosses (Part A)
+
+EDSD is native on L2, so the standard bridge works "backwards":
+
+- **L2 → L1.** The holder approves the `L2StandardBridge` (`0x4200…0010`) and calls
+  `bridgeERC20(EDSD, L1EDSD, amount, minGasLimit, "")` or `bridgeERC20To(…, to, …)`. The bridge
+  takes the EDSD with `transferFrom` and keeps it (`deposits[EDSD][L1EDSD]`). The withdrawal
+  must then be proven and finalized on Ethereum (anyone can; see `script/relay`), which makes
+  the `L1StandardBridge` call `L1EDSD.mint(to, amount)`.
+- **L1 → L2.** The holder calls `bridgeERC20[To](L1EDSD, EDSD, …)` on the `L1StandardBridge`.
+  No approval: the bridge burns L1EDSD from its caller. A minute or two later the
+  `L2StandardBridge` transfers the escrowed EDSD to the recipient.
+
+EDSD's own rules apply unchanged, because the bridge moves EDSD with an ordinary
+`transferFrom` / `transfer`:
+
+- **Locked EDSD cannot be bridged.** An amount above the free balance reverts in EDSD
+  (`InsufficientFreeBalance`), inside the bridge call.
+- **EDSD paused: bridging out stops** (`EnforcedPause`).
+- **EDSD paused when a deposit from L1 lands:** the transfer out of the escrow reverts, the
+  `L2CrossDomainMessenger` records the message as failed, and anyone can replay it after the
+  unpause by calling `relayMessage` on the L2 messenger with the same six arguments. Nothing
+  is lost; the EDSD waits in the escrow.
+- **L1EDSD paused when a withdrawal is finalized:** the mint reverts, the
+  `L1CrossDomainMessenger` records the message as failed, same replay after the unpause.
+- **L1EDSD paused:** bridging back cannot start (the burn reverts on L1).
+
+### Custom token or factory token?
+
+The L1 `OptimismMintableERC20Factory` can create the L1 representation with 6 decimals
+(`createOptimismMintableERC20WithDecimals`, present in the October 2024 checkout the devnet runs
+and in current releases). **Recommended: the custom `L1EDSD`, not the factory token**, because:
+
+- the factory token has no pause and no admin at all. A dollar token on Ethereum that nobody
+  can stop during an incident on L2 (a compromised controller minting free EDSD and bridging it
+  out) was not acceptable under D-17 (multisig + pause);
+- the factory token gives Permit2 an unlimited allowance over every holder's balance
+  (`allowance()` returns `type(uint256).max` for the Permit2 address). `L1EDSD` does not;
+- name and symbol are fixed by whoever calls the factory first with those arguments; with
+  `L1EDSD` they are the owner's constructor arguments.
+
+What is given up: block explorers and bridge UIs recognise a factory token automatically; a
+custom token has to be listed (token list entry naming both addresses).
+
+### Redemption and compliance
+
+- L1EDSD has no redemption. **To redeem, bridge back to EDMA L2, then `EDSD.requestRedemption`.**
+  KYC stays where it is: off-chain, at redemption (D-22).
+- Holding and transferring L1EDSD is unrestricted, exactly as free EDSD on L2. There is **no
+  blocklist or freeze of a single holder** in EDSD today, so there is nothing of that kind to
+  bypass through Ethereum. If one is ever added to EDSD, it must be added to `L1EDSD` as well
+  (a new L1 token), and a frozen L2 holder who had already bridged out would be beyond it.
+- The optional holder-verifier hook of EDSD is checked only in `requestRedemption`. It does not
+  apply to transfers, and so not to bridging, in either direction.
+- For reserves and legal: bridging does not mint or burn EDSD. **EDSD total supply on L2 is the
+  whole supply**; the part that circulates on Ethereum is the EDSD held by the
+  `L2StandardBridge` for the pair, `L2StandardBridge.deposits(EDSD, L1EDSD)`, and equals
+  `L1EDSD.totalSupply()` once every message in transit has been delivered. Reserves back
+  `EDSD.totalSupply()`; L1EDSD must never be added to it.
+- The escrowed EDSD cannot be redeemed, reclaimed or moved by any EDMA role. It can be released
+  only by the L2 bridge on a message from the L1 bridge. It follows that the L1 supply is as
+  trustworthy as the rollup's bridge contracts and the key that can upgrade them.
+
+### Hazards of the standard bridge (not specific to EDSD; integrators must know)
+
+- **A wrong `_remoteToken` on L2 strands the funds.** For a native token the L2 bridge does not
+  check the L1 address the user passes. EDSD bridged out with any address other than L1EDSD is
+  escrowed under another pair and can never be released. Always pass the published L1EDSD address.
+- **Bridging back to an address EDSD refuses** (the EDSD contract itself, or the zero address)
+  burns the L1EDSD and can never land on L2. Bridging out to the zero address likewise can
+  never be minted on L1. The bridge checks no recipient.
+- `L2StandardBridge.withdraw` / `withdrawTo` (the legacy functions) do **not** work for EDSD;
+  use `bridgeERC20` / `bridgeERC20To`.
+- `bridgeERC20` is refused when called by a contract; contracts and Safes use `bridgeERC20To`.
+- Anyone can create another L1 token whose remote is EDSD. It has its own escrow account in the
+  bridge and cannot touch L1EDSD's; it is simply not EDSD. Publish the one address.
+- Use a `minGasLimit` of 200,000 for both directions (on the devnet the L1 bridge's finalize
+  call, including the first mint to an address, used 93,999 gas).
+
+## 2. How EDM crosses, and what a burn on L2 means (Part B)
+
+EDM is native on Ethereum. `L2EDM` is its L2 representation: deposit on L1 with `approve` +
+`bridgeERC20To(EDM, L2EDM, …)`, withdraw on L2 with `bridgeERC20[To]` or the legacy
+`withdraw[To]`. On top of that a holder can call `burn(uint256)` / `burnFrom`, which is what
+`BurnReserve` tries first; with `L2EDM` the reserve's close burns in supply and its sink stays
+empty (no change to `BurnReserve`).
+
+**The consequence, not hidden:** each EDM burned on L2 leaves one EDM in the `L1StandardBridge`
+escrow that no withdrawal can ever claim. EDM that can circulate falls; Ethereum's
+`EDM.totalSupply()` does not.
+
+    L1StandardBridge.deposits(EDM, L2EDM)  ==  L2EDM.totalSupply()  +  L2EDM.totalBurned()   (+ in transit)
+
+### The options
+
+1. **Accept escrow-locked as burned, and publish it (built).** `L2EDM.totalBurned()` on L2;
+   `reportBurned` sends the counter through the `L2CrossDomainMessenger` to `L1EDMBurnLedger`,
+   which accepts it only from the L1 messenger relaying a message of L2EDM, refuses a value
+   above the escrow, and exposes `burnedOnL2()` and `effectiveTotalSupply()`.
+   + Works with any L1 EDM, including one with no burn function. Nothing new to trust: only the
+     canonical bridge and messenger. No L1 transaction is needed for a burn to be final on L2.
+   − `totalSupply()` on Ethereum still reads 500M. Explorers and data sites show that figure
+     unless they are told to subtract the ledger (or the bridge's balance). "For ever" rests on
+     the `L1StandardBridge` proxy not being upgraded to release the escrow.
+2. **A custom bridge pair for EDM** whose L1 side holds the escrow and burns on a proven L2 burn
+   message.
+   + L1 `totalSupply()` really falls.
+   − Needs L1 EDM to have a public `burn`. A second bridge to write, audit and operate; a
+     second escrow holding all bridged EDM under EDMA's own code; no bridge UI or indexer knows
+     it; EDM already bridged through the standard bridge would be a different L2 token.
+3. **Burn by withdrawal (standard bridge, found during this work).** `L2EDM.burn` would not
+   destroy the tokens locally but withdraw them through the standard bridge to a small L1
+   contract (`L1EDMBurner`) that calls `EDM.burn`. The L2 supply falls at once (the bridge burns
+   the L2 tokens), and after the withdrawal is finalized the L1 supply falls too.
+   + L1 `totalSupply()` really falls, with the canonical bridge only.
+   − Needs L1 EDM to have a public `burn` (otherwise the burner is just a sink on L1). Every
+     burn costs a prove + finalize on Ethereum (about 500,000 gas, paid by whoever relays) and
+     is complete on L1 only after the rollup's withdrawal delay; if nobody finalizes, it
+     degrades to option 1.
+4. **Change the L1 token** so that its `totalSupply()` subtracts the ledger. Only possible if L1
+   EDM is upgradeable or not yet final; it is deployed, so this is listed for completeness.
+
+**Recommendation: option 1 now**, because it is the only one that does not depend on a fact
+this repository does not contain — whether EDM on Ethereum can be burned by a holder. If it
+can, option 3 is the better end state and should replace option 1 **before** `L2EDM` is
+deployed on a public network (the token is immutable; it is a change of about 40 lines in
+`L2EDM.burn` plus the `L1EDMBurner`). `deploy-edm.js` prints whether the L1 token's bytecode
+contains the `burn(uint256)` selector, as a first hint.
+
+**What must be known about EDM on Ethereum** (spec §6: `0xf6fb…5029`, 500M fixed) before a
+public deployment: is `burn(uint256)` public (option 3)? 18 decimals (BurnReserve requires it)?
+no fee on transfer, no rebasing (the standard bridge does not support them)? is it a proxy,
+and who can upgrade, mint, pause or blacklist (a blacklisted or paused bridge address would
+freeze every deposit and withdrawal)?
+
+## 3. Deploying
+
+Everything runs in Docker (`scripts/docker-hardhat.sh`, from `edma-contracts/`). `--network` is
+the **L2**; the L1 comes from `EDMA_L1_RPC_URL`. Each script checks both chains first (the L1
+bridge proxy is paired with this L2's bridge; the tokens have the expected decimals and are
+native where they must be), deploys, reads everything back, and writes
+`bridge-addresses.json` into `--out`.
+
+    # devnet
+    scripts/docker-hardhat.sh --devnet --out <dir> --only "src script" \
+        --env EDMA_L1_RPC_URL=http://l1:8545 --env L1_STANDARD_BRIDGE=<L1StandardBridgeProxy> \
+        -- run script/bridge/deploy-l1-edsd.js --network edma_devnet
+    scripts/docker-hardhat.sh --devnet --out <dir> --only "src script" \
+        --env EDMA_L1_RPC_URL=http://l1:8545 --env L1_STANDARD_BRIDGE=<L1StandardBridgeProxy> \
+        -- run script/bridge/deploy-edm.js --network edma_devnet
+
+| Variable | For | Meaning |
+|---|---|---|
+| `EDMA_L1_RPC_URL` | both | RPC of the L1. Required. |
+| `L1_STANDARD_BRIDGE` | both | The rollup's `L1StandardBridge` **proxy** on L1. Required. |
+| `EDMA_L1_DEPLOYER_KEY` | both | Pays on L1. Required on a public network (local: dev account `BRIDGE_DEV_INDEX`, default 27). |
+| `BRIDGE_L2_DEPLOYER_KEY` | EDM | Pays on L2. Same rule. |
+| `EDSD_ADDRESS` | EDSD | EDSD on L2 (default: the deployment file of the network). |
+| `L1_EDSD_NAME`, `L1_EDSD_SYMBOL` | EDSD | Name and symbol on Ethereum. Required on a public network (local default: "Bridged EDSD (EDMA L2)" / "bEDSD"). |
+| `ADMIN_ADDRESS` | EDSD | Final default admin of L1EDSD **on Ethereum** (default: the deployer). When it is not the deployer, the deployer is the first admin and starts the two-step hand-over to it; it must call `acceptDefaultAdminTransfer()` on L1 after `ADMIN_DELAY` (printed as STILL TO DO). |
+| `ADMIN_DELAY` | EDSD | Seconds a handover of the admin must wait. |
+| `GUARDIAN_ADDRESS` | EDSD | Gets `PAUSER_ROLE`, granted by the deployer in the same run whoever the admin is. **Required on every network**; must not be the deployer when the admin is handed over. The run fails if L1EDSD ends without this pauser. |
+| `ALLOW_EOA_ADMIN` | EDSD | `1`: accept an admin without code on a public network. |
+| `L1_EDM_ADDRESS` | EDM | EDM on Ethereum. Required on a public network (local: a stand-in is deployed). |
+| `ALLOW_STANDIN_L1_EDM` | EDM | `1`: without `L1_EDM_ADDRESS`, deploy the stand-in L1 EDM on an L1 that is not local but is **not a public Ethereum network** (a private rehearsal L1, e.g. `testnet/`'s anvil chain 7409). Refused on L1 chains 1, 11155111, 17000, 560048 whatever else is set. Read only by `deploy-edm.js` (the main deployment refuses it). |
+| `L2_EDM_NAME`, `L2_EDM_SYMBOL` | EDM | Required on a public network (local default: the L1 token's). |
+| `EDM_BURN_LEDGER` | EDM | `1`: deploy the ledger and bind L2EDM to it; `0`: no mirroring. Required on a public network. |
+| `L2_STANDARD_BRIDGE` | both | Only for tests; default the predeploy `0x4200…0010`. |
+
+`scripts/docker-hardhat.sh` passes all of these through from the caller's environment by name
+(so a key never appears on a command line), except `ALLOW_STANDIN_L1_EDM`: give that one with
+`--env ALLOW_STANDIN_L1_EDM=1`. The main deployment (`script/Deploy.s.js`) can also deploy both
+bridge legs itself when `L1_STANDARD_BRIDGE` is set (its header lists the variables).
+
+**Safety rails.** On any pair of chains other than the devnet (900 / 741) or in-process Hardhat,
+a deployment is refused before anything is sent when: a key is not given explicitly (the public
+development keys are never used); name or symbol is not given; for L1EDSD — `ADMIN_DELAY` is 0,
+the admin has no code on L1 (unless `ALLOW_EOA_ADMIN=1`), there is no guardian or the guardian
+is the admin or the L1 deployer; for EDM — `L1_EDM_ADDRESS` is missing (no stand-in is
+deployed; the one exception is a private L1 with `ALLOW_STANDIN_L1_EDM=1`, decided by the chain
+id of the L1 the script talks to, never on 1 / 11155111 / 17000 / 560048) or `EDM_BURN_LEDGER`
+is not decided. A local chain paired with a public one is refused. On every network L1EDSD
+needs a guardian, and the run fails if the guardian does not hold `PAUSER_ROLE` at the end.
+
+**L1EDSD roles, as the main deployment does for the L2 contracts** (one function,
+`deployL1EDSD`, for both): deployed with the L1 deployer as first default admin; the deployer
+grants `PAUSER_ROLE` to the guardian; if `ADMIN_ADDRESS` is someone else, the deployer calls
+`beginDefaultAdminTransfer(ADMIN_ADDRESS)`. The deployer never holds `PAUSER_ROLE`; its default
+admin (which cannot be renounced) leaves it when the admin accepts. In `bridge-addresses.json`
+(and the `bridge.edsd` section of `addresses.json`) `admin` is the default admin now (the
+deployer while the hand-over is pending, like `accounts.admin`) and `pendingAdmin` the final
+admin until it accepts.
+
+**Order on a new network.** (1) the rollup and its bridge exist; (2) `deploy-edm.js` (needs L1
+EDM); (3) the main deployment with `EDM_ADDRESS=<L2EDM>` (BurnReserve's EDM is immutable);
+(4) `deploy-l1-edsd.js` (needs EDSD); (5) publish both L1 addresses; (6) after each buyback
+close, anyone calls `L2EDM.reportBurned(150000)` and relays it.
+
+## 4. Devnet proof
+
+    script/bridge/devnet-proof.sh <new-out-dir>
+    BRIDGE_PROOF_FROM=<n> script/bridge/devnet-proof.sh <same-out-dir>    # resume at entry n after a failure
+
+Runs against the running devnet's real `L1StandardBridge`, `L2StandardBridge`, messengers and
+portal. It resets and redeploys nothing; it uses dev account #27 for every transaction
+(including the relayer's), borrows 100 EDSD from the devnet treasury (public dev account #5)
+and returns it at the end. Steps: bridge EDSD out and relay; bridge part back; refuse an amount
+above the balance; bridge out with L1EDSD paused (the message fails on L1), unpause and replay;
+deploy a stand-in EDM, the ledger and L2EDM, deposit, burn on L2, withdraw, report the counter
+and relay; bridge everything back and return the loan. Results: `<out>/bridge-proof.json`.
+
+The relayer (`script/relay`) handles bridge withdrawals: give it the L2 transaction hash and
+`--l1-messenger`, or use `--all-pending`, which scans three sources — the exporter's events,
+`L2StandardBridge` `ERC20BridgeInitiated` of EDSD (`edsd-bridge`) and `L2EDM` `BurnReported`
+(`edm-burn`) — and labels each message (`script/relay/README.md`, "Sources of `--all-pending`").
+
+**Run of 1 Dec 2026** (devnet L1 chain 900, L2 chain 741; contracts of that run: L1EDSD
+`0x325d760Ec3f30e3e8342E961021E3D53e2Bc8C90`, stand-in L1 EDM
+`0x62C7D99dc4fD199faEc6666615053d9CC0337Ab7`, L1EDMBurnLedger
+`0x551e2120b66742A06002EC8eb641ef58EEA45d88` on L1; L2EDM
+`0xFe17C34dDA26d815837761a14e05Fb60198718E9` on L2 — they live until the next devnet reset):
+
+| What | Result |
+|---|---|
+| 60 EDSD L2 → L1 through the real bridges and portal | escrowed on L2, 60 L1EDSD minted on L1 after prove + finalize; L1 supply == escrow |
+| 25 back L1 → L2 | burned on L1 without allowance, landed on L2 in seconds; supply == escrow == 35 |
+| More than the balance | refused by EDSD inside the bridge's `transferFrom` |
+| 10 out with L1EDSD paused | finalized on L1, `FailedRelayedMessage` (inner revert `EnforcedPause`), nothing minted, 10 EDSD waiting in the L2 escrow; bridging back refused meanwhile |
+| Unpause, replay | `relayMessage` on the L1 messenger succeeded; supply == escrow == 45 |
+| EDM: 1,000 deposited, 400 burned on L2, 100 withdrawn, counter reported | L2 supply 500, `totalBurned` 400, L1 escrow 900, ledger `burnedOnL2` 400, `effectiveTotalSupply` 499,999,600, L1 `totalSupply` 500,000,000 |
+| Clean-up | everything bridged back, loan returned; treasury, bridge balance, EDSD supply as before |
+
+Gas on the real L1 contracts: prove 240,839; finalize 258,627 (the bridge's mint call 93,999);
+replay 146,780; ledger update 70,241 (the reason `MIN_REPORT_GAS_LIMIT` is 150,000; the L2EDM
+of this run was built with 100,000). L1 deposit 617,564–657,419.
+
+Not shown on the devnet: a LOCKED balance offered to the bridge (no locked EDSD existed and
+none can be made without a new funded order; covered by `test/bridge/L1EDSD.test.js`), and a
+deposit landing while EDSD is paused (pausing the devnet's EDSD would have stopped the other
+users of the devnet; covered by the same test file).
+
+## 5. Tests
+
+    scripts/docker-hardhat.sh --only "src test/bridge script/bridge" -- test \
+        test/bridge/L1EDSD.test.js test/bridge/EDSDBridge.invariant.test.js \
+        test/bridge/L2EDM.test.js test/bridge/Deploy.test.js
+
+The mocks follow the real code: `src/bridge/test/MockStandardBridge.sol` is a line-for-line
+port of the ERC-20 paths of `StandardBridge` / `L1StandardBridge` / `L2StandardBridge`
+(October 2024 checkout), and the messenger is `src/export/test/MockCrossDomainMessenger.sol`.
+
+## 6. To be decided by the owner
+
+1. Name and symbol of EDSD on Ethereum (must say it is bridged; suggested "Bridged EDSD (EDMA
+   L2)" / "bEDSD" — plain "EDSD" on L1 would be read as the native token).
+2. Admin (a multisig **on Ethereum**) and guardian of L1EDSD, and the admin delay.
+3. The EDM option (1 as built, or 3 if EDM on Ethereum has a public burn), and the facts about
+   L1 EDM listed in section 2.
+4. Name and symbol of EDM on L2 (normally the same as on Ethereum).
+5. Whether pausing L1EDSD should also stop mints (as built: yes, everything stops; a paused
+   mint is replayable). The alternative — mints stay possible during a pause — was not chosen.
+6. Who runs the keeper's burn-report duty (`EDMA_KEEPER_REPORT_BURNS=1`: it calls `reportBurned`
+   after every `BuybackClosed` and carries the report to L1) and who pays for it — part of O-20.
+
+## 7. What integrators (exchanges, wallets, explorers) need
+
+- EDSD on Ethereum is `L1EDSD` at the published address: 6 decimals, a standard ERC-20, no
+  permit, pausable. It is redeemable only by bridging back to EDMA L2.
+- Deposit to L2: `L1StandardBridge.bridgeERC20To(L1EDSD, EDSD, to, amount, 200000, "")`; no
+  approval. Withdraw from L2: `approve` + `L2StandardBridge.bridgeERC20To(EDSD, L1EDSD, to,
+  amount, 200000, "")`, then prove and finalize (the rollup's withdrawal delay applies).
+- Never pass any other remote-token address; never send to the token contracts themselves.
+- Supply: EDSD's supply is `EDSD.totalSupply()` on EDMA L2. `L1EDSD.totalSupply()` is the part
+  of it that is on Ethereum, not an addition.
+- EDM on L2 is `L2EDM`. Events: `Mint` / `Burn` are bridge deposits / withdrawals;
+  `PermanentBurn` is a real burn. `burn` has two overloads (`burn(uint256)` holder,
+  `burn(address,uint256)` bridge only).
+- EDM supply: `L1EDMBurnLedger.effectiveTotalSupply()` on Ethereum, or equivalently
+  `EDM.totalSupply() − L2EDM.totalBurned()` (the ledger lags L2 by one relayed message).
+- Neither token has EIP-2612 `permit` or the Permit2 pre-approval that factory-made
+  `OptimismMintableERC20` tokens have.
+
+## 8. Changes needed in files this work does not own
+
+Everything this section asked for in wave 7 is done (checked 1 Dec 2026): the main deployment
+deploys both bridge legs with `L1_STANDARD_BRIDGE`, records them in the `bridge` section of
+`addresses.json` and reads them back on both chains (`script/lib/bridge.js` `verifyBridge`:
+`contracts.EDM == L2EDM`, `BurnReserve.edm == L2EDM`, `L2EDM.bridge`, the burn kind); the wrapper
+passes the bridge variables through; `devnet-reset.sh` builds BurnReserve on L2EDM and the demo
+deposits EDM from L1; the relayer scans and labels bridge withdrawals and burn reports; the
+keeper reports burns and raises the two bridge alerts; the SDK has the three ABIs and bridge
+helpers (`packages/sdk/src/bridge.ts`); the explorer shows the escrow and L1EDSD; the
+specification and the migration plan (§2.5) describe L1EDSD and L2EDM.
+
+Still open:
+
+- `scripts/docker-hardhat.sh`: `ALLOW_STANDIN_L1_EDM` is not in the pass-through list (not a
+  secret; give it with `--env`).
+- The owner decisions of section 6.

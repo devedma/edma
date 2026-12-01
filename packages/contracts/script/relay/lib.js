@@ -1,11 +1,26 @@
 // Pure helpers of the L2→L1 relayer: hashing, log parsing, proof construction and message
 // decoding. Nothing here talks to a chain, so everything is unit-tested against fixtures
-// captured from a real devnet withdrawal (test/relay/).
+// captured from real withdrawals (test/relay/): the local devnet (October 2024 contracts) and the
+// testnet rehearsal chain (op-contracts v9.0.0).
+//
+// Two generations of the L1 contracts are supported; relay.js finds out which one it faces by
+// calling the contracts, never from a version string alone:
+//   "portal"    OptimismPortal2 of October 2024 (the ops-bedrock devnet). The portal itself keeps
+//               the respected game type and the blacklist; errors are bare names (Unproven,
+//               ProposalNotValidated, …) or require strings; games are FaultDisputeGames keyed by
+//               L2 BLOCK NUMBER (l2BlockNumber(), rootClaim() = the output root).
+//   "registry"  op-contracts v9.0.0 (OptimismPortal2 6.x). The portal asks its
+//               AnchorStateRegistry (isGameProper / isGameRespected / isGameClaimValid); errors
+//               are prefixed (OptimismPortal_Unproven, …); the respected games are SUPER-ROOT
+//               games keyed by L2 TIMESTAMP (l2SequenceNumber(); rootClaim() is the super root,
+//               rootClaimByChainId(l2ChainId) the output root of one chain).
 //
 // References (OP monorepo, packages/contracts-bedrock/src):
 //   libraries/Hashing.sol            hashWithdrawal, hashOutputRootProof, hashCrossDomainMessageV1
 //   libraries/Encoding.sol           versioned nonces
 //   L1/OptimismPortal2.sol           proveWithdrawalTransaction (storage key, value 0x01)
+//   dispute/AnchorStateRegistry.sol  isGameProper, isGameRespected, isGameClaimValid (v9)
+//   dispute/SuperPermissionedDisputeGame.sol, SuperFaultDisputeGame.sol   super-root games (v9)
 //   libraries/trie/MerkleTrie.sol    how the portal walks the proof
 //   L2/L2ToL1MessagePasser.sol       MessagePassed, sentMessages mapping at slot 0
 //   universal/CrossDomainMessenger.sol   SentMessage, relayMessage
@@ -18,6 +33,7 @@ const coder = ethers.AbiCoder.defaultAbiCoder();
 // ─── Predeploys and constants ────────────────────────────────────────────────
 const L2_TO_L1_MESSAGE_PASSER = "0x4200000000000000000000000000000000000016";
 const L2_CROSS_DOMAIN_MESSENGER = "0x4200000000000000000000000000000000000007";
+const L2_STANDARD_BRIDGE = "0x4200000000000000000000000000000000000010";
 /// tx.origin the OP contracts treat as "this is a gas estimation": a failing inner call
 /// reverts instead of being swallowed, so eth_estimateGas returns the gas a SUCCESSFUL relay needs.
 const ESTIMATION_ADDRESS = "0x0000000000000000000000000000000000000001";
@@ -64,6 +80,10 @@ const PORTAL_ABI = [
   "function disputeGameFinalityDelaySeconds() view returns (uint256)",
   "function paused() view returns (bool)",
   "function version() view returns (string)",
+  // op-contracts v9 only (absent on the October 2024 portal: the probe relay.js makes)
+  "function anchorStateRegistry() view returns (address)",
+  "function systemConfig() view returns (address)",
+  "function deleteProvenWithdrawal(bytes32 _withdrawalHash, address _proofSubmitter)",
   "event WithdrawalProven(bytes32 indexed withdrawalHash, address indexed from, address indexed to)",
   "event WithdrawalFinalized(bytes32 indexed withdrawalHash, bool success)",
   "error CallPaused()",
@@ -78,6 +98,42 @@ const PORTAL_ABI = [
   "error AlreadyFinalized()",
   "error NonReentrant()",
   "error GasEstimation()",
+  // op-contracts v9.0.0 (OptimismPortal2 6.x): the same conditions under prefixed names, and some new ones
+  "error OptimismPortal_AlreadyFinalized()",
+  "error OptimismPortal_BadTarget()",
+  "error OptimismPortal_CalldataTooLarge()",
+  "error OptimismPortal_CallPaused()",
+  "error OptimismPortal_NotAllowedOnCGTMode()",
+  "error OptimismPortal_GasEstimation()",
+  "error OptimismPortal_GasLimitTooLow()",
+  "error OptimismPortal_ImproperDisputeGame()",
+  "error OptimismPortal_InvalidDisputeGame()",
+  "error OptimismPortal_InvalidInteropState()",
+  "error OptimismPortal_InvalidMerkleProof()",
+  "error OptimismPortal_InvalidOutputRootProof()",
+  "error OptimismPortal_InvalidProofTimestamp()",
+  "error OptimismPortal_InvalidRootClaim()",
+  "error OptimismPortal_L1CDMCallFailed()",
+  "error OptimismPortal_NoReentrancy()",
+  "error OptimismPortal_ProofNotOldEnough()",
+  "error OptimismPortal_Unproven()",
+  "error OptimismPortal_InvalidLockboxState()",
+  "error OptimismPortal_DisputeGameNotInvalidated()",
+];
+
+/// AnchorStateRegistry of op-contracts v9: what the portal asks before it accepts a game.
+const ANCHOR_STATE_REGISTRY_ABI = [
+  "function isGameProper(address) view returns (bool)",
+  "function isGameRespected(address) view returns (bool)",
+  "function isGameBlacklisted(address) view returns (bool)",
+  "function isGameRetired(address) view returns (bool)",
+  "function isGameResolved(address) view returns (bool)",
+  "function isGameFinalized(address) view returns (bool)",
+  "function isGameClaimValid(address) view returns (bool)",
+  "function respectedGameType() view returns (uint32)",
+  "function retirementTimestamp() view returns (uint64)",
+  "function disputeGameFinalityDelaySeconds() view returns (uint256)",
+  "function paused() view returns (bool)",
 ];
 
 const FACTORY_ABI = [
@@ -88,6 +144,10 @@ const FACTORY_ABI = [
 const GAME_ABI = [
   "function l2BlockNumber() view returns (uint256)",
   "function rootClaim() view returns (bytes32)",
+  // super-root games (op-contracts v9): keyed by L2 timestamp, one output root per chain
+  "function l2SequenceNumber() view returns (uint256)",
+  "function rootClaimByChainId(uint256) view returns (bytes32)",
+  "function wasRespectedGameTypeWhenCreated() view returns (bool)",
   "function status() view returns (uint8)",
   "function gameType() view returns (uint32)",
   "function createdAt() view returns (uint64)",
@@ -103,6 +163,46 @@ const GAME_ABI = [
   "error ClaimAlreadyResolved()",
   "error GameNotInProgress()",
   "error OutOfOrderResolution()",
+  "error UnknownChainId()",
+  "error NoChainIdNeeded()",
+];
+
+// ─── StandardBridge and the EDM burn report (script/bridge, src/bridge) ──────
+const L2_BRIDGE_ABI = [
+  "event ERC20BridgeInitiated(address indexed localToken, address indexed remoteToken, address indexed from, address to, uint256 amount, bytes extraData)",
+  "event WithdrawalInitiated(address indexed l1Token, address indexed l2Token, address indexed from, address to, uint256 amount, bytes extraData)",
+  "function deposits(address localToken, address remoteToken) view returns (uint256)",
+];
+/// What an L2→L1 bridge message makes the L1StandardBridge do.
+const L1_BRIDGE_ABI = [
+  "function finalizeBridgeERC20(address _localToken, address _remoteToken, address _from, address _to, uint256 _amount, bytes _extraData)",
+  "function finalizeBridgeETH(address _from, address _to, uint256 _amount, bytes _extraData) payable",
+  "function deposits(address localToken, address remoteToken) view returns (uint256)",
+];
+const L2_EDM_ABI = [
+  "event BurnReported(uint256 totalBurned, address indexed ledger, uint32 minGasLimit)",
+  "function reportBurned(uint32 minGasLimit) returns (uint256 reported)",
+  "function totalBurned() view returns (uint256)",
+  "function lastReportedBurned() view returns (uint256)",
+  "function BURN_LEDGER() view returns (address)",
+  "function MIN_REPORT_GAS_LIMIT() view returns (uint32)",
+];
+const BURN_LEDGER_ABI = [
+  "function receiveTotalBurned(uint256 totalBurned)",
+  "function burnedOnL2() view returns (uint256)",
+  "function l2Token() view returns (address)",
+  "function escrowed() view returns (uint256)",
+  "function effectiveTotalSupply() view returns (uint256)",
+  "error NotMessenger(address caller)",
+  "error NotL2Token(address xDomainSender)",
+  "error BurnedExceedsEscrow(uint256 reported, uint256 escrowed)",
+  "error L2TokenNotSet()",
+];
+const ERC20_ABI = [
+  "function totalSupply() view returns (uint256)",
+  "function balanceOf(address) view returns (uint256)",
+  "function decimals() view returns (uint8)",
+  "function symbol() view returns (string)",
 ];
 
 const RECORD_TUPLE =
@@ -118,6 +218,10 @@ const MIRROR_ABI = [
   "function receiveAttestors(bytes32 recordId, address[] attestors, bytes32[] roles)",
   `function getRecord(bytes32 recordId) view returns (${RECORD_TUPLE})`,
   "function statusOf(bytes32) view returns (uint8)",
+  // statusOf / isValid / getRecord report REVOKED for a record superseded by a newer one of the
+  // same subject; storedStatusOf is what the messages delivered (compare THAT with the gate).
+  "function storedStatusOf(bytes32) view returns (uint8)",
+  "function isSuperseded(bytes32) view returns (bool)",
   "function isValid(bytes32) view returns (bool)",
   "function isKnown(bytes32) view returns (bool)",
   "function recordHashOf(bytes32) view returns (bytes32)",
@@ -177,6 +281,10 @@ const GATE_ABI = [
 ];
 
 const messagePasserInterface = new ethers.Interface(MESSAGE_PASSER_ABI);
+const l2BridgeInterface = new ethers.Interface(L2_BRIDGE_ABI);
+const l1BridgeInterface = new ethers.Interface(L1_BRIDGE_ABI);
+const l2EdmInterface = new ethers.Interface(L2_EDM_ABI);
+const burnLedgerInterface = new ethers.Interface(BURN_LEDGER_ABI);
 const messengerInterface = new ethers.Interface(MESSENGER_ABI);
 const mirrorInterface = new ethers.Interface(MIRROR_ABI);
 const exporterInterface = new ethers.Interface(EXPORTER_ABI);
@@ -355,6 +463,136 @@ function decodeMirrorMessage(data) {
   return null;
 }
 
+/// Decode a message that is not for the mirror: a StandardBridge withdrawal (the L2 bridge tells
+/// the L1 bridge to release or mint) or the EDM burn report (L2EDM tells L1EDMBurnLedger its
+/// counter). `message` is a decoded relayMessage ({ sender, target, message }). Returns
+/// { kind: "bridge-erc20" | "bridge-eth" | "burn-report", … } or null.
+///   bridge-erc20: l1Token / l2Token are named from L1's point of view (the call runs on L1, so
+///                 its `_localToken` is the L1 token and `_remoteToken` the L2 one).
+function decodeBridgeMessage(message) {
+  if (!message || typeof message.message !== "string") return null;
+  if (same(message.sender, L2_STANDARD_BRIDGE)) {
+    let parsed = null;
+    try {
+      parsed = l1BridgeInterface.parseTransaction({ data: message.message });
+    } catch (_) { /* not a bridge call */ }
+    if (parsed && parsed.name === "finalizeBridgeERC20") {
+      const a = parsed.args;
+      return { kind: "bridge-erc20", l1Token: a._localToken, l2Token: a._remoteToken, from: a._from, to: a._to, amount: a._amount, extraData: a._extraData };
+    }
+    if (parsed && parsed.name === "finalizeBridgeETH") {
+      const a = parsed.args;
+      return { kind: "bridge-eth", from: a._from, to: a._to, amount: a._amount, extraData: a._extraData };
+    }
+    return null;
+  }
+  let parsed = null;
+  try {
+    parsed = burnLedgerInterface.parseTransaction({ data: message.message });
+  } catch (_) { /* not a report */ }
+  if (parsed && parsed.name === "receiveTotalBurned") {
+    return { kind: "burn-report", l2Token: message.sender, ledger: message.target, totalBurned: parsed.args.totalBurned };
+  }
+  return null;
+}
+
+/// "1234.5" from base units, without float arithmetic and without trailing zeros.
+function formatUnits(value, decimals) {
+  const v = BigInt(value), base = 10n ** BigInt(decimals);
+  const frac = (v % base).toString().padStart(decimals, "0").replace(/0+$/, "");
+  return `${v / base}${frac ? "." + frac : ""}`;
+}
+
+const shortHex = (h) => (typeof h === "string" && h.length > 20 ? `${h.slice(0, 10)}…${h.slice(-6)}` : String(h));
+
+/// Which --all-pending source a withdrawal belongs to and what to call it in the output.
+///   payload  decodeMirrorMessage(...) or null       bridge  decodeBridgeMessage(...) or null
+///   known    { edsd, l1Edsd, l2Edm } addresses when the relayer knows them (any may be null)
+/// Returns { source, label }. Sources: "export" (PoVExporter → PoVMirror), "edsd-bridge" (EDSD
+/// through the StandardBridge), "edm-burn" (L2EDM.reportBurned), "bridge" (another token or ETH
+/// through the StandardBridge), "other".
+function describeWithdrawal({ withdrawal, message, payload, bridge, known = {} }) {
+  if (payload) return { source: "export", label: `${payload.kind} of ${shortHex(payload.recordId)}` };
+  if (bridge && bridge.kind === "bridge-erc20") {
+    const isEdsd = known.edsd && same(bridge.l2Token, known.edsd);
+    const isEdm = known.l2Edm && same(bridge.l2Token, known.l2Edm);
+    const amount = isEdsd ? `${formatUnits(bridge.amount, 6)} EDSD` : isEdm ? `${formatUnits(bridge.amount, 18)} EDM` : `${bridge.amount} units of L2 token ${shortHex(bridge.l2Token)}`;
+    const wrongPair = isEdsd && known.l1Edsd && !same(bridge.l1Token, known.l1Edsd) ? ` (L1 token ${bridge.l1Token} is NOT L1EDSD)` : "";
+    return { source: isEdsd ? "edsd-bridge" : "bridge", label: `bridge withdrawal of ${amount} to ${shortHex(bridge.to)}${wrongPair}` };
+  }
+  if (bridge && bridge.kind === "bridge-eth") {
+    return { source: "bridge", label: `bridge withdrawal of ${formatUnits(bridge.amount, 18)} ETH to ${shortHex(bridge.to)}` };
+  }
+  if (bridge && bridge.kind === "burn-report") {
+    return { source: "edm-burn", label: `EDM burn report: ${formatUnits(bridge.totalBurned, 18)} EDM burned on L2 in total` };
+  }
+  if (message) return { source: "other", label: `message to ${message.target}` };
+  return { source: "other", label: `withdrawal to ${withdrawal.target}` };
+}
+
+// ─── Portal generations ──────────────────────────────────────────────────────
+/// The bare name of a portal error as relay.js prints it: "OptimismPortal_Unproven()" and
+/// "Unproven()" both give "Unproven". Anything else (a require string, raw revert data) is
+/// returned unchanged.
+function portalErrorName(reason) {
+  const m = /^(?:OptimismPortal_)?([A-Za-z0-9]+)\(/.exec(String(reason));
+  return m ? m[1] : String(reason);
+}
+
+/// What a revert of checkWithdrawal (or of the prove simulation) means for the relayer, on
+/// either generation. Returns one of
+///   "maturity"   the proof is younger than the proof maturity delay: wait
+///   "game"       the game is not (yet) accepted: unresolved, inside the finality delay, or
+///                invalidated — the caller must look at the game to tell which
+///   "reprove"    this proof can never be finalized: prove again against another game
+///   "next-block" (prove only) the proof would land in the game's own L1 block: wait one block
+///   "paused"     the rollup's L1 contracts are paused: wait
+///   "unproven"   the portal knows no proof of this submitter
+///   "done"       already finalized
+///   "unknown"    none of the above
+/// `stage` is "prove" or "finalize": OptimismPortal_InvalidProofTimestamp means "wait one L1
+/// block" while proving (the simulation runs in the game's block) and "prove again" while
+/// finalizing (the stored proof has the game's own timestamp and will never be accepted).
+function classifyPortalError(reason, stage = "finalize") {
+  const text = String(reason);
+  const name = portalErrorName(text);
+  if (name === "ProofNotOldEnough" || /not matured/i.test(text)) return "maturity";
+  if (name === "ProposalNotValidated" || name === "InvalidRootClaim" || /air-gap|has not been validated|not resolved/i.test(text)) return "game";
+  if (name === "InvalidProofTimestamp" || /timestamp less than dispute game creation/i.test(text)) return stage === "prove" ? "next-block" : "reprove";
+  if (["Blacklisted", "InvalidGameType", "InvalidDisputeGame", "ImproperDisputeGame"].includes(name) || /created before respected game type|blacklisted/i.test(text)) return "reprove";
+  if (name === "CallPaused" || /\bpaused\b/i.test(text)) return "paused";
+  if (name === "Unproven" || /has not been proven/i.test(text)) return "unproven";
+  if (name === "AlreadyFinalized" || /already been finalized/i.test(text)) return "done";
+  return "unknown";
+}
+
+/// The kind of a dispute game from what its contract answered (relay.js probes each game type
+/// once): `probe` = { l2BlockNumber, l2SequenceNumber, rootClaimByChainId } where each is the
+/// value the call returned, or null when the call reverted.
+///   "output"  keyed by L2 block number, rootClaim() is the output root (FaultDisputeGame and
+///             PermissionedDisputeGame; later releases also answer l2SequenceNumber() with the
+///             same number, which is why l2BlockNumber() is asked first)
+///   "super"   keyed by L2 timestamp, the output root is rootClaimByChainId(l2ChainId)
+/// Throws when the answers fit neither.
+function gameKindOf(probe) {
+  if (probe.l2BlockNumber !== null && probe.l2BlockNumber !== undefined) return "output";
+  if (probe.l2SequenceNumber !== null && probe.l2SequenceNumber !== undefined && probe.rootClaimByChainId) return "super";
+  if (probe.l2SequenceNumber !== null && probe.l2SequenceNumber !== undefined) {
+    throw new Error("the dispute game answers l2SequenceNumber() but has no output root for this L2 chain id (rootClaimByChainId reverts): it does not cover this chain");
+  }
+  throw new Error("the dispute game answers neither l2BlockNumber() nor l2SequenceNumber(): unknown game interface");
+}
+
+/// The L2 block a super-root game at L2 timestamp `timestamp` commits to for one chain: the
+/// last block whose timestamp is not after it, on a chain with a constant block time that
+/// started at `genesisTime` with block `genesisNumber`. Null when the timestamp is before genesis.
+function l2BlockAtTimestamp(timestamp, genesisTime, blockTime, genesisNumber = 0n) {
+  const [t, g, b] = [BigInt(timestamp), BigInt(genesisTime), BigInt(blockTime)];
+  if (b <= 0n) throw new Error("block time must be positive");
+  if (t < g) return null;
+  return BigInt(genesisNumber) + (t - g) / b;
+}
+
 /// PoVGate.recordHash recomputed off-chain (RECORD_VERSION 1).
 function computeRecordHash(record, version, chainId, gate) {
   return ethers.keccak256(
@@ -484,6 +722,24 @@ function toPlain(value) {
 module.exports = {
   L2_TO_L1_MESSAGE_PASSER,
   L2_CROSS_DOMAIN_MESSENGER,
+  L2_STANDARD_BRIDGE,
+  ANCHOR_STATE_REGISTRY_ABI,
+  L2_BRIDGE_ABI,
+  L1_BRIDGE_ABI,
+  L2_EDM_ABI,
+  BURN_LEDGER_ABI,
+  ERC20_ABI,
+  l2BridgeInterface,
+  l1BridgeInterface,
+  l2EdmInterface,
+  burnLedgerInterface,
+  decodeBridgeMessage,
+  describeWithdrawal,
+  formatUnits,
+  portalErrorName,
+  classifyPortalError,
+  gameKindOf,
+  l2BlockAtTimestamp,
   ESTIMATION_ADDRESS,
   OUTPUT_ROOT_VERSION,
   GAME_STATUS,

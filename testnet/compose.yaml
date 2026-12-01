@@ -1,0 +1,177 @@
+# EDMA testnet REHEARSAL — local stand-in for the Sepolia launch.
+# Compose project `edma-testnet-rehearsal` (own network, volumes, container names, host ports on
+# 127.0.0.1 only). Never start it with another project name next to the ops-bedrock devnet's ports.
+# Driven by scripts/*.sh (they pass versions.env and config/chain.env as --env-file).
+#
+# Keys: each key-bearing service reads ONE file from .secrets/ (git-ignored) that holds only its
+# own key. On the real launch the same variables come from /etc/edma/<service>.env (root-owned) or
+# are replaced by the signer variables (OP_*_SIGNER_ENDPOINT / _SIGNER_ADDRESS) of op-signer + KMS.
+#
+# Metrics: op-reth :9001, op-node / op-batcher / op-proposer :7300, enabled below, never published
+# on the host. To let ops/monitoring scrape them, add the OPT-IN override compose.metrics-net.yaml
+# (joins the external `edma-ops` network); without it nothing outside this project is needed.
+name: edma-testnet-rehearsal
+
+x-restart: &restart
+  restart: "no"
+
+services:
+  # L1 stand-in. anvil, 3 s blocks, EIP-7825 transaction gas cap enforced as on Sepolia after Fusaka.
+  # L1_EXTRA_ARGS: empty in mode "local"; `--fork-url <public Sepolia RPC>` in mode "fork".
+  l1:
+    image: ${FOUNDRY_IMAGE}
+    container_name: edma-rehearsal-l1
+    <<: *restart
+    entrypoint: ["sh", "-c"]
+    command:
+      - >-
+        exec anvil --host 0.0.0.0 --port 8545 --chain-id ${L1_CHAIN_ID}
+        --block-time ${L1_BLOCK_TIME} --slots-in-an-epoch 4 --gas-limit 60000000
+        --enable-tx-gas-limit --accounts 1 --quiet ${L1_EXTRA_ARGS:-}
+    ports:
+      - "127.0.0.1:${L1_HOST_PORT}:8545"
+
+  # Execution client (sequencer). Archive by default; debug + miner namespaces are internal only
+  # (the published port is bound to 127.0.0.1; on the real VM nothing of the sequencer is published).
+  op-reth:
+    image: ${OP_RETH_IMAGE}
+    container_name: edma-rehearsal-op-reth
+    <<: *restart
+    entrypoint: ["op-reth"]
+    command:
+      - node
+      - --chain=/config/genesis.json
+      - --datadir=/data
+      - --http
+      - --http.addr=0.0.0.0
+      - --http.port=8545
+      - --http.api=eth,net,web3,debug,txpool,miner,trace
+      - --ws
+      - --ws.addr=0.0.0.0
+      - --ws.port=8546
+      - --ws.api=eth,net,web3
+      - --authrpc.addr=0.0.0.0
+      - --authrpc.port=8551
+      - --authrpc.jwtsecret=/secrets/jwt.hex
+      - --rollup.disable-tx-pool-gossip
+      - --disable-discovery
+      - --txpool.nolocals
+      - --builder.deadline=2
+      - --builder.interval=100ms
+      - --rpc.eth-proof-window=100000
+      # Prometheus metrics, inside the Compose network only (no host port; ops/monitoring scrapes
+      # op-reth:9001 when compose.metrics-net.yaml attaches this service to the edma-ops network).
+      - --metrics=0.0.0.0:9001
+      - --log.stdout.format=terminal
+      - --color=never
+    volumes:
+      - ./.run/config:/config:ro
+      - ./.secrets/jwt.hex:/secrets/jwt.hex:ro
+      - reth_data:/data
+    ports:
+      - "127.0.0.1:${L2_HOST_PORT}:8545"
+      - "127.0.0.1:${L2_WS_HOST_PORT}:8546"
+
+  # Consensus client, sequencer mode. SafeDB on a volume: the proposer's super-root RPC needs it.
+  op-node:
+    image: ${OP_NODE_IMAGE}
+    container_name: edma-rehearsal-op-node
+    <<: *restart
+    depends_on: [op-reth, l1]
+    entrypoint: ["op-node"]
+    env_file: [./.secrets/sequencer.env]
+    # Metrics as environment variables (= --metrics.enabled --metrics.addr=0.0.0.0
+    # --metrics.port=7300), so that compose.fork.yaml, which replaces `command`, keeps them.
+    # Inside the Compose network only; no host port.
+    environment:
+      OP_NODE_METRICS_ENABLED: "true"
+      OP_NODE_METRICS_ADDR: 0.0.0.0
+      OP_NODE_METRICS_PORT: "7300"
+    command:
+      - --l1=http://l1:8545
+      - --l1.rpckind=standard
+      - --l1.trustrpc
+      - --l1.beacon.ignore
+      - --l1.http-poll-interval=1s
+      - --l1.epoch-poll-interval=6s
+      - --l2=http://op-reth:8551
+      - --l2.jwt-secret=/secrets/jwt.hex
+      - --l2.enginekind=reth
+      - --rollup.config=/config/rollup.json
+      - --rollup.l1-chain-config=/config/l1-chain-config.json
+      - --sequencer.enabled
+      - --sequencer.l1-confs=2
+      - --verifier.l1-confs=0
+      - --safedb.path=/safedb
+      - --p2p.no-discovery
+      - --p2p.listen.tcp=9222
+      - --p2p.priv.path=/safedb/p2p_priv.txt
+      - --rpc.addr=0.0.0.0
+      - --rpc.port=9545
+      - --rpc.enable-admin
+      - --log.format=terminal
+    volumes:
+      - ./.run/config:/config:ro
+      - ./.secrets/jwt.hex:/secrets/jwt.hex:ro
+      - safedb:/safedb
+    ports:
+      - "127.0.0.1:${OP_NODE_HOST_PORT}:9545"
+
+  # Exactly one batcher. Rehearsal: calldata (anvil has no beacon API, so blobs cannot be read
+  # back) and a short channel. Real launch: OP_BATCHER_DATA_AVAILABILITY_TYPE=auto,
+  # OP_BATCHER_MAX_CHANNEL_DURATION=150 (migration plan 5.2).
+  op-batcher:
+    image: ${OP_BATCHER_IMAGE}
+    container_name: edma-rehearsal-op-batcher
+    <<: *restart
+    depends_on: [op-node]
+    entrypoint: ["op-batcher"]
+    env_file: [./.secrets/batcher.env]
+    environment:
+      OP_BATCHER_L1_ETH_RPC: http://l1:8545
+      OP_BATCHER_L2_ETH_RPC: http://op-reth:8545
+      OP_BATCHER_ROLLUP_RPC: http://op-node:9545
+      OP_BATCHER_DATA_AVAILABILITY_TYPE: calldata
+      OP_BATCHER_BATCH_TYPE: "1"
+      OP_BATCHER_MAX_CHANNEL_DURATION: "5"
+      OP_BATCHER_TARGET_NUM_FRAMES: "1"
+      OP_BATCHER_SUB_SAFETY_MARGIN: "6"
+      OP_BATCHER_NUM_CONFIRMATIONS: "1"
+      OP_BATCHER_POLL_INTERVAL: 1s
+      OP_BATCHER_RESUBMISSION_TIMEOUT: 30s
+      OP_BATCHER_WAIT_NODE_SYNC: "true"
+      OP_BATCHER_COMPRESSION_ALGO: brotli-10
+      OP_BATCHER_RPC_ADDR: 0.0.0.0
+      OP_BATCHER_RPC_PORT: "8548"
+      OP_BATCHER_RPC_ENABLE_ADMIN: "true"
+      OP_BATCHER_LOG_FORMAT: terminal
+      OP_BATCHER_METRICS_ENABLED: "true"      # metrics on :7300, Compose network only
+      OP_BATCHER_METRICS_ADDR: 0.0.0.0
+      OP_BATCHER_METRICS_PORT: "7300"
+
+  # Permissioned proofs: the proposer key is the only account that may create a game.
+  # Game type and factory come from the deployment (.run/deployment.env, written by 03-apply.sh).
+  op-proposer:
+    image: ${OP_PROPOSER_IMAGE}
+    container_name: edma-rehearsal-op-proposer
+    <<: *restart
+    depends_on: [op-node]
+    entrypoint: ["op-proposer"]
+    env_file: [./.secrets/proposer.env, ./.run/proposer.env]
+    environment:
+      OP_PROPOSER_L1_ETH_RPC: http://l1:8545
+      OP_PROPOSER_PROPOSAL_INTERVAL: ${PROPOSAL_INTERVAL}
+      OP_PROPOSER_POLL_INTERVAL: 2s
+      OP_PROPOSER_NUM_CONFIRMATIONS: "1"
+      OP_PROPOSER_WAIT_NODE_SYNC: "true"
+      OP_PROPOSER_RPC_ADDR: 0.0.0.0
+      OP_PROPOSER_RPC_PORT: "8560"
+      OP_PROPOSER_LOG_FORMAT: terminal
+      OP_PROPOSER_METRICS_ENABLED: "true"     # metrics on :7300, Compose network only
+      OP_PROPOSER_METRICS_ADDR: 0.0.0.0
+      OP_PROPOSER_METRICS_PORT: "7300"
+
+volumes:
+  reth_data:
+  safedb:
+  deployer_cache:

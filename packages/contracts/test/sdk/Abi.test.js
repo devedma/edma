@@ -42,9 +42,57 @@ describe("SDK ABIs and decoders against the compiled contracts", function () {
     for (const name of CONTRACTS) artifacts[name] = await hre.artifacts.readArtifact(name);
   });
 
-  it("knows the twelve contracts", function () {
+  it("knows the fifteen contracts, the three bridge tokens included", function () {
     expect([...sdk.CONTRACT_NAMES].sort()).to.deep.equal([...CONTRACTS].sort());
     expect(Object.keys(sdk.ABIS).sort()).to.deep.equal([...CONTRACTS].sort());
+    expect(CONTRACTS).to.have.length(15);
+    expect(CONTRACTS).to.include.members(["L1EDSD", "L2EDM", "L1EDMBurnLedger"]);
+    expect(constantName("L1EDSD")).to.equal("L1_EDSD_ABI");
+    expect(constantName("L2EDM")).to.equal("L2_EDM_ABI");
+    expect(constantName("L1EDMBurnLedger")).to.equal("L1_EDM_BURN_LEDGER_ABI");
+    expect(constantName("PoVGate")).to.equal("POV_GATE_ABI");
+    expect(constantName("TradeSettlement")).to.equal("TRADE_SETTLEMENT_ABI");
+  });
+
+  it("the bridge tokens: events and errors specific to them decode by name and contract", function () {
+    const l2Edm = sdk.interfaceOf("L2EDM");
+    const ledger = sdk.interfaceOf("L1EDMBurnLedger");
+    const l1Edsd = sdk.interfaceOf("L1EDSD");
+    const a = ethers.getAddress("0x00000000000000000000000000000000000000a1");
+    const b = ethers.getAddress("0x00000000000000000000000000000000000000b2");
+    const burn = { address: a, ...l2Edm.encodeEventLog("PermanentBurn", [a, b, 5n, 9n]) };
+    expect(sdk.decodeLog(burn)).to.include({ contract: "L2EDM", name: "PermanentBurn" });
+    expect(sdk.decodeLog(burn).args).to.deep.equal({ account: a, operator: b, amount: 5n, totalBurned: 9n });
+    const updated = { address: b, ...ledger.encodeEventLog("BurnedOnL2Updated", [1n, 2n]) };
+    expect(sdk.decodeLog(updated)).to.include({ contract: "L1EDMBurnLedger", name: "BurnedOnL2Updated" });
+    // Mint / Burn have one layout in both tokens: an address book tells them apart.
+    const mint = { address: a, ...l1Edsd.encodeEventLog("Mint", [b, 3n]) };
+    expect(sdk.decodeLog(mint, { [a]: "L2EDM" }).contract).to.equal("L2EDM");
+    expect(sdk.decodeLog(mint, "L1EDSD").args).to.deep.equal({ account: b, amount: 3n });
+    const range = sdk.decodeErrorData(l2Edm.encodeErrorResult("GasLimitOutOfRange", [1, 150000, 1000000]));
+    expect(range).to.include({ name: "GasLimitOutOfRange", signature: "GasLimitOutOfRange(uint32,uint32,uint32)" });
+    expect(range.contracts).to.deep.equal(["L2EDM"]);
+    expect(sdk.decodeErrorData(ledger.encodeErrorResult("BurnedExceedsEscrow", [2n, 1n])).args).to.deep.equal({ reported: 2n, escrowed: 1n });
+    expect(sdk.decodeErrorData(l1Edsd.encodeErrorResult("OnlyBridge", [a])).contracts).to.deep.equal(["L1EDSD", "L2EDM"]);
+  });
+
+  it("the OP Stack contracts the bridge tokens use: their events decode, they are not EDMA contracts", function () {
+    expect([...sdk.OP_STACK_CONTRACT_NAMES]).to.deep.equal(["StandardBridge", "CrossDomainMessenger", "L2ToL1MessagePasser", "OptimismPortal2"]);
+    for (const name of sdk.OP_STACK_CONTRACT_NAMES) expect(sdk.CONTRACT_NAMES).to.not.include(name);
+    const bridge = new ethers.Interface(sdk.STANDARD_BRIDGE_ABI);
+    const a = ethers.getAddress("0x00000000000000000000000000000000000000a1");
+    const log = { address: a, ...bridge.encodeEventLog("ERC20BridgeInitiated", [a, a, a, a, 7n, "0x1234"]) };
+    expect(sdk.decodeLog(log)).to.include({ contract: "StandardBridge", name: "ERC20BridgeInitiated" });
+    expect(sdk.decodeLog(log, "StandardBridge").args).to.deep.equal({ localToken: a, remoteToken: a, from: a, to: a, amount: 7n, extraData: "0x1234" });
+    // The selectors and topics the SDK uses are the OP Stack's (recomputed from the signatures).
+    expect(bridge.getFunction("bridgeERC20To").selector).to.equal(ethers.id("bridgeERC20To(address,address,address,uint256,uint32,bytes)").slice(0, 10));
+    expect(new ethers.Interface(sdk.L2_TO_L1_MESSAGE_PASSER_ABI).getEvent("MessagePassed").topicHash).to.equal(
+      "0x02a52367d10742d8032712c1bb8e0144ff1ec5ffda1ed7d70bb05a2744955054" // topic0 of a real devnet MessagePassed log
+    );
+    expect(sdk.interfaceOf("CrossDomainMessenger").getEvent("SentMessage").topicHash).to.equal(
+      "0xcb0f7ffd78f9aee47a248fae8db181db6eee833039123e026dcbff529522e52a" // topic0 of a real devnet SentMessage log
+    );
+    expect(sdk.contractOf("StandardBridge", a, ethers.provider).interface.getFunction("deposits")).to.not.equal(null);
   });
 
   for (const name of CONTRACTS) {
@@ -113,7 +161,7 @@ describe("SDK ABIs and decoders against the compiled contracts", function () {
       expect(registry.encodeErrorResult("SchemaNotFound", [ethers.id("app"), ethers.id("schema")])).to.equal(notFound.data);
       const notAdmin = sdk.decodeErrorData(registry.encodeErrorResult("NotNetworkAdmin", [ethers.ZeroAddress]));
       expect(notAdmin.signature).to.equal("NotNetworkAdmin(address)");
-      expect(notAdmin.contracts).to.deep.equal(["PoVRegistry", "PoVGate"]);
+      expect(notAdmin.contracts).to.deep.equal(["PoVRegistry", "PoVGate", "PoVExporter"]);
       // SerialAlreadyUsed has the same three-argument layout in the application and the certificate.
       const used = sdk.decodeErrorData(application.encodeErrorResult("SerialAlreadyUsed", [ethers.id("reg"), "S-1", 5n]));
       expect(used.args).to.deep.equal({ registryId: ethers.id("reg"), serial: "S-1", tokenId: 5n });
@@ -122,7 +170,7 @@ describe("SDK ABIs and decoders against the compiled contracts", function () {
       const paused = sdk.decodeErrorData(gate.encodeErrorResult("EnforcedPause", []));
       expect(paused.contracts).to.include.members(["PoVGate", "EDSD", "TradeSettlement", "BurnReserve", "EnergyApplication"]);
       const required = sdk.decodeErrorData(sdk.interfaceOf("FeeRouter").encodeErrorResult("DefaultAdminRequired", []));
-      expect(required.contracts).to.deep.equal(["EDSD", "TradeSettlement", "FeeRouter", "BurnReserve", "EnergyApplication"]);
+      expect(required.contracts).to.deep.equal(["EDSD", "TradeSettlement", "FeeRouter", "BurnReserve", "EnergyApplication", "L1EDSD"]);
     });
 
     it("every error added by the review fixes is known by name", function () {

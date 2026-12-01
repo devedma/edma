@@ -1,0 +1,36 @@
+# op-deployer intent of EDMA testnet (L2 chain id 7410), rendered by scripts/03-apply.sh.
+# Every placeholder between two at-signs is replaced from config/chain.env, .secrets/roles.env (addresses only) and the
+# output of the bootstrap step. No key material belongs in this file or in the rendered one.
+# Field names are those `op-deployer init --intent-type standard-overrides` of the pinned
+# version (v0.9.0) writes; op-deployer rejects unknown keys.
+configType = "standard-overrides"
+l1ChainID = @L1_CHAIN_ID@
+# Own OPCM from `bootstrap implementations` (decision D3 = own shared contracts).
+opcmAddress = "@OPCM_ADDRESS@"
+fundDevAccounts = false
+l1ContractsLocator = "embedded"
+l2ContractsLocator = "embedded"
+useInterop = false
+
+[[chains]]
+  id = "@L2_CHAIN_ID_HEX@"
+  baseFeeVaultRecipient = "@FEE_RECIPIENT_ADDRESS@"
+  l1FeeVaultRecipient = "@FEE_RECIPIENT_ADDRESS@"
+  sequencerFeeVaultRecipient = "@FEE_RECIPIENT_ADDRESS@"
+  operatorFeeVaultRecipient = "@FEE_RECIPIENT_ADDRESS@"
+  eip1559DenominatorCanyon = 250
+  eip1559Denominator = 50
+  eip1559Elasticity = 6
+  gasLimit = @L2_GAS_LIMIT@
+  operatorFeeScalar = 0
+  operatorFeeConstant = 0
+  minBaseFee = 0
+  daFootprintGasScalar = 0
+  [chains.roles]
+    l1ProxyAdminOwner = "@L1_PROXY_ADMIN_OWNER_ADDRESS@"
+    l2ProxyAdminOwner = "@L2_PROXY_ADMIN_OWNER_ADDRESS@"
+    systemConfigOwner = "@SYSTEM_CONFIG_OWNER_ADDRESS@"
+    unsafeBlockSigner = "@SEQUENCER_ADDRESS@"
+    batcher = "@BATCHER_ADDRESS@"
+    proposer = "@PROPOSER_ADDRESS@"
+    challenger = "@CHALLENGER_ADDRESS@"

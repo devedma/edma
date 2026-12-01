@@ -4,8 +4,9 @@
 
 import { ethers } from "ethers";
 import { ContractClient, type Runner } from "./base";
+import { deploymentAddress } from "./deployment";
 import { toAttestorInfo, toSchema } from "./convert";
-import type { AttestorInfo, AttestorStatus, Hex, Schema, TxResult } from "./types";
+import type { AttestorInfo, AttestorStatus, DeploymentFile, Hex, Schema, TxResult } from "./types";
 
 /** What `PoVRegistry.attestorContext` returns: everything the gate checks about one signer. */
 export interface AttestorContext {
@@ -27,6 +28,11 @@ export type SchemaInput = Omit<Schema, "active"> & { active?: boolean };
 export class RegistryClient extends ContractClient {
   constructor(address: Hex, runner: Runner) {
     super("PoVRegistry", address, runner);
+  }
+
+  /** From the address file: `contracts.PoVRegistry`. */
+  static fromDeployment(deployment: DeploymentFile, runner: Runner): RegistryClient {
+    return new RegistryClient(deploymentAddress(deployment, ["contracts.PoVRegistry"], "the PoV registry"), runner);
   }
 
   // ─── Reads ──────────────────────────────────────────────────────────────────
@@ -96,12 +102,42 @@ export class RegistryClient extends ContractClient {
 
   /**
    * Start of the attestor's current active period in the application (unix seconds): the later
-   * of its admission / last reinstatement there and the last lifting of a network-wide
-   * suspension. The gate refuses an attestation issued before it (FAIL_STALE,
-   * E_SIGNED_WHILE_INACTIVE). 0 for a key that is not admitted.
+   * of its admission there (a suspended key cannot be reinstated, so this never moves) and the
+   * last lifting of a network-wide suspension. The gate refuses an attestation issued before it
+   * (FAIL_STALE, E_SIGNED_WHILE_INACTIVE). 0 for a key that is not admitted. For a claim under
+   * a global schema the gate uses the later of this and `approvedSince(factType, attestor)`:
+   * see `earliestIssuedAt`.
    */
   async activeSince(appId: Hex, attestor: Hex): Promise<number> {
     return Number(await this.view("activeSince", appId, attestor));
+  }
+
+  /**
+   * The moment (unix seconds) the network admin last approved `attestor` for the shared fact
+   * type — the last change from not approved to approved; 0 if it never did. It keeps its value
+   * while the approval is withdrawn (`isFactTypeAttestor` says whether the key is approved now).
+   * Under a global schema of the fact type an attestation issued before it is refused
+   * (FAIL_STALE, E_SIGNED_WHILE_INACTIVE).
+   */
+  async approvedSince(factType: Hex, attestor: Hex): Promise<number> {
+    return Number(await this.view("approvedSince", factType, attestor));
+  }
+
+  /** The last time (unix seconds) a network-wide suspension of the key was lifted; 0 if none ever was. */
+  async networkSuspensionLiftedAt(attestor: Hex): Promise<number> {
+    return Number(await this.view("networkSuspensionLiftedAt", attestor));
+  }
+
+  /**
+   * The earliest `issuedAt` the gate accepts from `attestor` for a claim of `appId`: its
+   * `activeSince` there and, when `sharedFactType` is given (the fact type of a global schema),
+   * the later of that and `approvedSince(sharedFactType, attestor)`. 0 for a key that is not
+   * admitted in the application.
+   */
+  async earliestIssuedAt(appId: Hex, attestor: Hex, sharedFactType?: Hex): Promise<number> {
+    const since = await this.activeSince(appId, attestor);
+    if (since === 0 || sharedFactType === undefined || sharedFactType === ethers.ZeroHash) return since;
+    return Math.max(since, await this.approvedSince(sharedFactType, attestor));
   }
 
   /** Largest `minAttestations`, and largest number of required roles, a schema may have (16). */
@@ -291,7 +327,11 @@ export class RegistryClient extends ContractClient {
     return this.send("admitAttestor", appId, attestor, orgId, roles);
   }
 
-  /** Application owner: suspend, reinstate (ACTIVE) or revoke (final) an attestor. */
+  /**
+   * Application owner: suspend or revoke (final) an attestor. One-way: a SUSPENDED key cannot be
+   * set back to ACTIVE (`ReinstatementNotAllowed`) — to bring the organisation back, admit a NEW
+   * key with `admitAttestor`. Repeating the current status is allowed and changes nothing.
+   */
   async setAttestorStatus(appId: Hex, attestor: Hex, status: AttestorStatus, reason: string): Promise<TxResult> {
     return this.send("setAttestorStatus", appId, attestor, status, reason);
   }

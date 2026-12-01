@@ -1,0 +1,26 @@
+# Override for EDMA_L1_MODE=fork (and for the real Sepolia launch): op-node knows Sepolia's chain
+# config, so --rollup.l1-chain-config is not passed. Same service, same command otherwise.
+services:
+  op-node:
+    command:
+      - --l1=http://l1:8545
+      - --l1.rpckind=standard
+      - --l1.trustrpc
+      - --l1.beacon.ignore
+      - --l1.http-poll-interval=1s
+      - --l1.epoch-poll-interval=6s
+      - --l2=http://op-reth:8551
+      - --l2.jwt-secret=/secrets/jwt.hex
+      - --l2.enginekind=reth
+      - --rollup.config=/config/rollup.json
+      - --sequencer.enabled
+      - --sequencer.l1-confs=2
+      - --verifier.l1-confs=0
+      - --safedb.path=/safedb
+      - --p2p.no-discovery
+      - --p2p.listen.tcp=9222
+      - --p2p.priv.path=/safedb/p2p_priv.txt
+      - --rpc.addr=0.0.0.0
+      - --rpc.port=9545
+      - --rpc.enable-admin
+      - --log.format=terminal

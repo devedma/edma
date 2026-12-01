@@ -71,7 +71,7 @@ describe("PoV export: PoVExporter (L2) → PoVMirror (L1)", function () {
       expect(await f.mirror.MAX_ATTESTATIONS()).to.equal(await f.gate.MAX_ATTESTATIONS());
     });
 
-    it("the mirror is set once, by the deployer only, and never to zero", async function () {
+    it("the mirror is set once, by the registry's network admin only (whoever deployed the exporter), and never to zero", async function () {
       const f = await loadFixture(deployExport);
       const fresh = await (await ethers.getContractFactory("PoVExporter", f.deployer)).deploy(
         await f.gate.getAddress(),
@@ -80,7 +80,23 @@ describe("PoV export: PoVExporter (L2) → PoVMirror (L1)", function () {
       const mirrorAddr = await f.mirror.getAddress();
 
       await expect(fresh.connect(f.stranger).setMirror(mirrorAddr))
-        .to.be.revertedWithCustomError(fresh, "NotDeployer").withArgs(f.stranger.address);
+        .to.be.revertedWithCustomError(fresh, "NotNetworkAdmin").withArgs(f.stranger.address);
+      // Deploying the exporter gives no power over it: one deployed by a stranger is still
+      // the network admin's to wire, and the power follows a hand-over of the network admin.
+      const byStranger = await (await ethers.getContractFactory("PoVExporter", f.stranger)).deploy(
+        await f.gate.getAddress(), await f.l2Messenger.getAddress()
+      );
+      await expect(byStranger.connect(f.stranger).setMirror(mirrorAddr))
+        .to.be.revertedWithCustomError(byStranger, "NotNetworkAdmin").withArgs(f.stranger.address);
+      await f.registry.connect(f.admin).transferNetworkAdmin(f.outsider.address);
+      await expect(byStranger.connect(f.outsider).setMirror(mirrorAddr))
+        .to.be.revertedWithCustomError(byStranger, "NotNetworkAdmin").withArgs(f.outsider.address); // pending is not admin
+      await f.registry.connect(f.outsider).acceptNetworkAdmin();
+      await expect(byStranger.connect(f.admin).setMirror(mirrorAddr))
+        .to.be.revertedWithCustomError(byStranger, "NotNetworkAdmin").withArgs(f.admin.address);
+      await expect(byStranger.connect(f.outsider).setMirror(mirrorAddr)).to.emit(byStranger, "MirrorSet").withArgs(mirrorAddr);
+      await f.registry.connect(f.outsider).transferNetworkAdmin(f.admin.address);
+      await f.registry.connect(f.admin).acceptNetworkAdmin();
       await expect(fresh.connect(f.deployer).setMirror(ethers.ZeroAddress))
         .to.be.revertedWithCustomError(fresh, "ZeroAddress");
       await expect(fresh.connect(f.deployer).setMirror(mirrorAddr)).to.emit(fresh, "MirrorSet").withArgs(mirrorAddr);
@@ -331,7 +347,9 @@ describe("PoV export: PoVExporter (L2) → PoVMirror (L1)", function () {
         await f.gate.getAddress(),
         await f.l2Messenger.getAddress()
       );
-      await rogue.connect(f.stranger).setMirror(await f.mirror.getAddress());
+      // (only the network admin can point an exporter at a mirror; here it does so for the rogue
+      // one, which shows that even then the mirror accepts nothing from it)
+      await rogue.connect(f.admin).setMirror(await f.mirror.getAddress());
       await rogue.exportRecord(f.recordId, f.MIN_RECORD_GAS); // message index 1
 
       await expect(f.l1Messenger.relayStrict(1))

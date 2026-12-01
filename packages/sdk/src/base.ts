@@ -6,15 +6,16 @@
 
 import { ethers } from "ethers";
 import { ABIS } from "./abis";
+import { OP_STACK_ABIS } from "./opstack";
 import { EdmaRevertError, decodeLogs, extractRevertData, type AddressBook } from "./decode";
 import type { Hex, TxResult } from "./types";
 
 /** A Provider (read-only) or a Signer connected to a provider. */
 export type Runner = ethers.Provider | ethers.Signer;
 
-/** An ethers Contract for one of the EDMA contracts, by its Solidity name. */
+/** An ethers Contract for one of the EDMA contracts (or an OP Stack one of `OP_STACK_ABIS`), by name. */
 export function contractOf(name: string, address: Hex, runner: Runner): ethers.Contract {
-  const abi = ABIS[name];
+  const abi = ABIS[name] ?? OP_STACK_ABIS[name];
   if (!abi) throw new Error(`unknown contract "${name}"`);
   return new ethers.Contract(ethers.getAddress(address), abi as string[], runner);
 }

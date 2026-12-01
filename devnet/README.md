@@ -105,9 +105,18 @@ Do not remove the quarantine attribute from anything; run the tool in a containe
 
    The script puts a copy of itself at `<workspace>/devnet-reset.sh` on its first run.
 
-Options: `--no-contracts`, `--no-explorer`, `--no-mirror`, `--demo` (the end-to-end demo and the
-16-attestor export), `--relay` (after the demo, relay every export to `PoVMirror` on L1 and check
-the mirror against the gate). The header of the script describes each. The script checks every
+Options: `--no-contracts`, `--no-explorer`, `--no-mirror` (no L1 step: no `PoVMirror`, no bridge
+tokens, EDM is the fallback `MockBridgedEDM`), `--demo` (the end-to-end demo and the 16-attestor
+export), `--relay` (after the demo, relay every pending L2→L1 message — exports, the demo's EDSD
+withdrawal to `L1EDSD`, the `L2EDM` burn report — check the mirror against the gate, and check on
+L1 that `L1EDSD.totalSupply()` equals `L2StandardBridge.deposits(EDSD, L1EDSD)` and
+`L1EDMBurnLedger.burnedOnL2()` equals `L2EDM.totalBurned()`).
+
+With the L1 step the deployment also builds the bridges on the devnet's own StandardBridge
+(`L1StandardBridgeProxy` of `optimism/.devnet/addresses.json`): a stand-in L1 EDM
+(`StandInL1EDM`, its whole supply with the deployer) and `L1EDMBurnLedger` on L1, `L2EDM` on L2
+as the EDM of `BurnReserve` (bought EDM is burned in supply), and `L1EDSD` on L1. They are listed
+in the `bridge` section of `addresses.json`. The header of the script describes each. The script checks every
 prerequisite before it destroys anything, and when a step fails it says what state the devnet is
 in.
 

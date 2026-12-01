@@ -65,7 +65,8 @@ contract EdmSink {
 ///                                `periodLength` seconds. Counted when a buyback is OPENED and
 ///                                never given back by closing or cancelling it, so EDSD cannot be
 ///                                cycled through cancel-and-reopen to keep it out for ever.
-///      maxBuybackAmount          one buyback; never above periodCap.
+///      maxBuybackAmount          one buyback; never above periodCap. A buyback is also never
+///                                below periodCap / MAX_BUYBACKS_PER_PERIOD (`minBuybackAmount`).
 ///      buybackWindow             deadline of a buyback; never above periodLength. Once a
 ///                                buyback is overdue nothing more can be opened.
 ///      minEdmPerEdsd             the price bound: a close must declare, and burn, at least this
@@ -82,9 +83,11 @@ contract EdmSink {
 ///        most `periodCap` EDSD and must burn at least periodCap x minEdmPerEdsd EDM for it.
 ///        Its gain per period is at most periodCap x (1 − bound price / market price): the gap
 ///        between the admin's bound and the market, never the whole amount;
-///      - by not coming back: `edsdOutstanding()` never exceeds `periodCap` (every OPEN buyback
-///        that is not overdue was opened within the last buybackWindow <= periodLength seconds,
-///        and once one is overdue nothing more opens). So it can walk away with at most
+///      - by not coming back: `edsdOutstanding()` never exceeds the `periodCap` in force when
+///        the latest buyback was opened (`openBuyback` checks it directly, so this also holds
+///        when the admin changes window, period or cap while buybacks are open; lowering the
+///        cap below what is already out does not pull anything back, it only stops new
+///        opens). So it can walk away with at most
 ///        `periodCap`, once; after that the reserve stays closed for withdrawals until an
 ///        operator returns that EDSD with `cancelBuyback` or covers it with `closeBuyback`.
 ///    The admin (not the operator) can change the limits, including the bound for buybacks
@@ -230,6 +233,12 @@ contract BurnReserve is IBurnReserve, PermanentAdmin, Pausable, ReentrancyGuard 
         // No price bound, no buyback: a close could not be held to any price.
         if (minEdmPerEdsd == 0) revert PriceBoundNotSet();
         if (edsdAmount > maxBuybackAmount) revert BuybackTooLarge(edsdAmount, maxBuybackAmount);
+        // No dust: MAX_BUYBACKS_PER_PERIOD buybacks of the smallest size already add up to the
+        // period cap, so the count limit cannot be reached with less than the cap itself (an
+        // operator can no longer shut the reserve for a period with 64 base units).
+        uint256 cap = periodCap;
+        uint256 minAmount = _minBuybackAmount(cap);
+        if (edsdAmount < minAmount) revert BuybackTooSmall(edsdAmount, minAmount);
         // Nothing more leaves while any buyback is past its deadline.
         uint256 overdueId = _firstOverdue();
         if (overdueId != 0) revert BuybackOverdue(overdueId);
@@ -238,7 +247,12 @@ contract BurnReserve is IBurnReserve, PermanentAdmin, Pausable, ReentrancyGuard 
         // became of it since: closing or cancelling one gives nothing back.
         (uint256 used, uint256 opened) = _periodUsage();
         if (opened >= MAX_BUYBACKS_PER_PERIOD) revert TooManyBuybacksInPeriod(MAX_BUYBACKS_PER_PERIOD);
-        if (used + edsdAmount > periodCap) revert PeriodCapExceeded(used, edsdAmount, periodCap);
+        if (used + edsdAmount > cap) revert PeriodCapExceeded(used, edsdAmount, cap);
+        // Whatever the admin did to the limits in the meantime (a shorter period lets earlier
+        // buybacks leave the count while they are still open and not overdue): the EDSD out of
+        // the reserve never exceeds the cap in force when a buyback is opened.
+        uint256 outstanding = _totalWithdrawn - _totalCovered - _totalReturned;
+        if (outstanding + edsdAmount > cap) revert OutstandingAboveCap(outstanding, edsdAmount, cap);
         uint256 available = edsd.balanceOf(address(this));
         if (edsdAmount > available) revert InsufficientReserve(available, edsdAmount);
 
@@ -463,10 +477,25 @@ contract BurnReserve is IBurnReserve, PermanentAdmin, Pausable, ReentrancyGuard 
     }
 
     /// @inheritdoc IBurnReserve
+    function openedInPeriod() external view returns (uint256) {
+        (, uint256 opened) = _periodUsage();
+        return opened;
+    }
+
+    /// @inheritdoc IBurnReserve
     function periodAllowance() external view returns (uint256) {
+        uint256 cap = periodCap;
         (uint256 used, uint256 opened) = _periodUsage();
-        if (opened >= MAX_BUYBACKS_PER_PERIOD || used >= periodCap) return 0;
-        return periodCap - used;
+        uint256 outstanding = _totalWithdrawn - _totalCovered - _totalReturned;
+        if (opened >= MAX_BUYBACKS_PER_PERIOD || used >= cap || outstanding >= cap) return 0;
+        uint256 allowance = cap - (used > outstanding ? used : outstanding);
+        // Less than the smallest buyback is left: nothing can be opened with it.
+        return allowance < _minBuybackAmount(cap) ? 0 : allowance;
+    }
+
+    /// @inheritdoc IBurnReserve
+    function minBuybackAmount() external view returns (uint256) {
+        return _minBuybackAmount(periodCap);
     }
 
     /// @inheritdoc IBurnReserve
@@ -571,6 +600,11 @@ contract BurnReserve is IBurnReserve, PermanentAdmin, Pausable, ReentrancyGuard 
         if (token.code.length == 0) revert NotAContract(token);
         uint8 actual = IERC20Metadata(token).decimals();
         if (actual != expected) revert WrongDecimals(token, expected, actual);
+    }
+
+    /// @dev ceil(cap / MAX_BUYBACKS_PER_PERIOD): the least `x` with x × MAX_BUYBACKS_PER_PERIOD >= cap.
+    function _minBuybackAmount(uint256 cap) private pure returns (uint256) {
+        return Math.ceilDiv(cap, MAX_BUYBACKS_PER_PERIOD);
     }
 
     function _openBuyback(uint256 id) private view returns (Buyback storage b) {

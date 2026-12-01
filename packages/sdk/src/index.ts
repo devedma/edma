@@ -11,6 +11,9 @@
 //   burn.ts      BurnReserveClient: EDM buyback and burn
 //   energy.ts    EnergyClient: devices, meter windows, ETT, CLE and GRO certificates
 //   export.ts    ExporterClient (L2) and MirrorClient (L1): PoV records on Ethereum
+//   bridge.ts    EdsdBridgeClient (EDSD ↔ Ethereum) and EdmClient (L2EDM + L1EDMBurnLedger)
+//   opstack.ts   the OP Stack contracts the bridge tokens use; withdrawal hashes and stages
+//   deployment.ts  reading deployments/<network>/addresses.json (every client's fromDeployment)
 //   abis.ts      the ABIs, generated from the compiled contracts
 
 export * from "./types";
@@ -47,6 +50,9 @@ export {
   recordIdOf,
   receiptIdOf,
   serialHashOf,
+  serialKeyHashOf,
+  sameSerialKey,
+  fitsSerialFormat,
   serialKeyOf,
   meterSubjectOf,
   meterFactOf,
@@ -69,6 +75,7 @@ export {
 } from "./evidence";
 export {
   CONTRACT_NAMES,
+  OP_STACK_CONTRACT_NAMES,
   REASONS,
   EdmaRevertError,
   interfaceOf,
@@ -112,4 +119,54 @@ export {
   type SimulatedBindSerial,
   type SimulatedCarbonClaim,
 } from "./energy";
-export { ExporterClient, MirrorClient, type MirrorConfig } from "./export";
+export { ExporterClient, MirrorClient, type MirrorConfig, type MirrorStatusDetail } from "./export";
+export {
+  EdsdBridgeClient,
+  EdmClient,
+  BridgeRefusedError,
+  type BridgeRunners,
+  type BridgeOptions,
+  type BridgePreflight,
+  type BridgeResult,
+  type EdsdBridgeAddresses,
+  type EdsdSupplyCheck,
+  type EdmAddresses,
+  type EdmCounters,
+  type EdmLedgerState,
+  type EdmConsistency,
+  type EdmBurnResult,
+  type ReportBurnedResult,
+} from "./bridge";
+export {
+  L2_STANDARD_BRIDGE,
+  L2_CROSS_DOMAIN_MESSENGER,
+  L2_TO_L1_MESSAGE_PASSER,
+  DEFAULT_BRIDGE_GAS_LIMIT,
+  STANDARD_BRIDGE_ABI,
+  CROSS_DOMAIN_MESSENGER_ABI,
+  L2_TO_L1_MESSAGE_PASSER_ABI,
+  OPTIMISM_PORTAL_ABI,
+  DISPUTE_GAME_ABI,
+  OP_STACK_ABIS,
+  GAME_STATUS,
+  hashWithdrawal,
+  hashCrossDomainMessage,
+  decodeVersionedNonce,
+  decodeWithdrawalMessage,
+  parseWithdrawals,
+  withdrawalStatus,
+  type WithdrawalTx,
+  type CrossDomainMessage,
+  type InitiatedWithdrawal,
+  type WithdrawalStage,
+  type WithdrawalProof,
+  type WithdrawalStatus,
+  type WithdrawalStatusOptions,
+} from "./opstack";
+export {
+  DeploymentKeyError,
+  deploymentAddress,
+  optionalDeploymentAddress,
+  edsdBridgeAddressesFromDeployment,
+  edmAddressesFromDeployment,
+} from "./deployment";

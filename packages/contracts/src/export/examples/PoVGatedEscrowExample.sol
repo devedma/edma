@@ -53,6 +53,8 @@ contract PoVGatedEscrowExample {
     error EscrowRecordUnknown(bytes32 recordId);
     error EscrowRecordNotValid(bytes32 recordId, PoVTypes.RecordStatus status);
     error EscrowRecordAlreadyUsed(bytes32 recordId);
+    /// @notice `recordId` is not the record the mirror holds for the escrow's subject (`current`).
+    error EscrowRecordNotCurrent(bytes32 recordId, bytes32 current);
     /// @notice The record has not been on L1 for `releaseDelay` yet; it can release from `releasableAt`.
     error EscrowReleaseDelayNotOver(bytes32 recordId, uint64 releasableAt);
     error WrongApplication(bytes32 expected, bytes32 actual);
@@ -102,8 +104,12 @@ contract PoVGatedEscrowExample {
     ///         proves the event. Anyone may call; the record decides.
     /// @dev The pattern to copy:
     ///        1. read the record from the mirror by id — never trust fields from the caller;
-    ///        2. require that it is known and that its status is VALID;
-    ///        3. compare every field that matters to you (here: application, subject, schema);
+    ///        2. require that it is known and that its status is VALID (the mirror reports
+    ///           REVOKED for a record that a later record of the same subject superseded, even
+    ///           when no revocation message arrived);
+    ///        3. compare every field that matters to you (here: application, subject, schema),
+    ///           and require that the record is the one the mirror holds for the subject NOW
+    ///           (`mirror.recordOf(appId, subject) == recordId`);
     ///        4. PROTECTION ONE — use a record once. Mark the record as used before paying and
     ///           refuse a used one. A record proves one event; without this the same record
     ///           releases every later funding, including one made after the record was revoked
@@ -112,8 +118,9 @@ contract PoVGatedEscrowExample {
     ///           `mirror.receivedAt(recordId)`, the L1 time the record arrived. A revocation made
     ///           on L2 in the meantime then has time to arrive and stop the release.
     ///      The id comes from the caller, so one subject having several records over time
-    ///      (revoked and verified again on L2) needs no special handling: only a VALID, unused
-    ///      one of the right application, subject and schema passes.
+    ///      (revoked and verified again on L2) needs no special handling: only the subject's
+    ///      current record passes, and only while it is VALID, unused and of the right
+    ///      application, subject and schema.
     ///
     ///      RESIDUAL RISK — revocation lag across the bridge. Neither protection makes the
     ///      mirror current. A revocation reaches L1 only if somebody sends it from L2
@@ -133,6 +140,8 @@ contract PoVGatedEscrowExample {
         if (rec.appId != appId) revert WrongApplication(appId, rec.appId);
         if (rec.subject != subject) revert WrongSubject(subject, rec.subject);
         if (rec.schemaId != expectedSchemaId) revert WrongSchema(expectedSchemaId, rec.schemaId);
+        bytes32 current = mirror.recordOf(appId, subject);
+        if (current != recordId) revert EscrowRecordNotCurrent(recordId, current);
 
         if (recordUsed[recordId]) revert EscrowRecordAlreadyUsed(recordId);
         uint64 releasableAt = mirror.receivedAt(recordId) + releaseDelay;

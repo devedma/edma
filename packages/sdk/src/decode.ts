@@ -2,26 +2,38 @@
 // Turns what the contracts give back into something a person can read:
 //   - a verdict (PoVTypes.Outcome + the E_* reason of a rejected claim),
 //   - a revert (every custom error of every EDMA contract, Error(string), Panic(uint256)),
-//   - the logs of a mined transaction (every event of every EDMA contract).
-// The ABIs come from abis.ts, which is generated from the compiled contracts.
+//   - the logs of a mined transaction (every event of every EDMA contract, and the events of
+//     the OP Stack contracts the bridge tokens go through: StandardBridge, CrossDomainMessenger,
+//     L2ToL1MessagePasser, OptimismPortal2).
+// The EDMA ABIs come from abis.ts, which is generated from the compiled contracts; the OP Stack
+// ones are hand-written in opstack.ts.
 
 import { ethers } from "ethers";
 import { ABIS } from "./abis";
+import { OP_STACK_ABIS } from "./opstack";
 import { Outcome, type DecodedError, type DecodedEvent, type Hex, type Verdict } from "./types";
 
 // ─── Interfaces ───────────────────────────────────────────────────────────────
 
-/** Solidity names of the contracts the SDK knows. */
+/** Solidity names of the EDMA contracts the SDK knows (their ABIs are in `ABIS`). */
 export const CONTRACT_NAMES: readonly string[] = Object.keys(ABIS);
+
+/** Names of the OP Stack contracts whose events are decoded too (their ABIs are in `OP_STACK_ABIS`). */
+export const OP_STACK_CONTRACT_NAMES: readonly string[] = Object.keys(OP_STACK_ABIS);
 
 const interfaces: { [contract: string]: ethers.Interface } = {};
 
-/** The ethers Interface of a contract by its Solidity name, e.g. `interfaceOf("PoVGate")`. */
+/**
+ * The ethers Interface of a contract by its Solidity name, e.g. `interfaceOf("PoVGate")`; also
+ * the OP Stack names of `OP_STACK_CONTRACT_NAMES` ("StandardBridge", "CrossDomainMessenger", …).
+ */
 export function interfaceOf(contract: string): ethers.Interface {
   let iface = interfaces[contract];
   if (!iface) {
-    const abi = ABIS[contract];
-    if (!abi) throw new Error(`unknown contract "${contract}" (known: ${CONTRACT_NAMES.join(", ")})`);
+    const abi = ABIS[contract] ?? OP_STACK_ABIS[contract];
+    if (!abi) {
+      throw new Error(`unknown contract "${contract}" (known: ${[...CONTRACT_NAMES, ...OP_STACK_CONTRACT_NAMES].join(", ")})`);
+    }
     iface = interfaces[contract] = new ethers.Interface(abi as string[]);
   }
   return iface;
@@ -43,7 +55,7 @@ const OUTCOME_MEANING: { [outcome: number]: string } = {
 /**
  * Every reason code the contracts emit with a verdict, and what it means.
  * The E_* codes of the gate are listed in IPoVGate.verify; E_ORDER_NOT_FUNDED and
- * E_MILESTONE_FROZEN are TradeSettlement's, E_WINDOW_ALREADY_MINTED is EnergyApplication's
+ * E_MILESTONE_FROZEN and E_LOCK_RECLAIMED are TradeSettlement's, E_WINDOW_ALREADY_MINTED is EnergyApplication's
  * (these three are answered by the application itself: the gate is not asked).
  */
 export const REASONS: { readonly [code: string]: string } = {
@@ -62,7 +74,7 @@ export const REASONS: { readonly [code: string]: string } = {
   E_EXPIRED_ATTESTATION: "an attestation has expired",
   E_STALE_ATTESTATION: "an attestation is older than the schema allows",
   E_SIGNED_WHILE_INACTIVE:
-    "an attestation was issued before the start of the attestor's current active period (before its admission, or during a suspension)",
+    "an attestation was issued before the start of the attestor's current active period (before its admission, before a network-wide suspension was lifted or, under a shared fact type, before the network approved the key)",
   E_DUPLICATE_ATTESTOR: "the same attestor signed twice",
   E_SAME_ORG_DUPLICATE: "two attestors of the same organisation signed",
   E_QUORUM_MISSING: "a role the schema requires is not covered by a distinct attestation",
@@ -70,6 +82,8 @@ export const REASONS: { readonly [code: string]: string } = {
   E_FACT_ALREADY_CLAIMED: "this fact was already used for the same purpose (one-claim)",
   E_ORDER_NOT_FUNDED: "the order is not funded",
   E_MILESTONE_FROZEN: "the milestone is frozen",
+  E_LOCK_RECLAIMED:
+    "the milestone's EDSD lock was reclaimed by EDSD's admin (reclaimFor, after TradeSettlement lost CONTROLLER_ROLE): the tranche no longer exists; the operator cancels the milestone",
   E_WINDOW_ALREADY_MINTED: "this exact meter window of the device was already minted",
 };
 
@@ -342,8 +356,8 @@ function tryParse(contract: string, log: RawLog): DecodedEvent | null {
 
 /**
  * Decode one log. `source` is the emitting contract's Solidity name, or an address book; with
- * neither (or an address the book does not have) every EDMA ABI is tried and the first match
- * wins — enough for the name and the arguments, but `contract` is then a guess when two
+ * neither (or an address the book does not have) every EDMA ABI is tried, then the OP Stack
+ * ones, and the first match wins — enough for the name and the arguments, but `contract` is then a guess when two
  * contracts declare the same event (Paused, RoleGranted, ...). Returns null for a foreign log.
  */
 export function decodeLog(log: RawLog, source?: string | AddressBook): DecodedEvent | null {
@@ -355,7 +369,7 @@ export function decodeLog(log: RawLog, source?: string | AddressBook): DecodedEv
       if (address.toLowerCase() === wanted) return tryParse(source[address], log);
     }
   }
-  for (const contract of CONTRACT_NAMES) {
+  for (const contract of [...CONTRACT_NAMES, ...OP_STACK_CONTRACT_NAMES]) {
     const event = tryParse(contract, log);
     if (event) return event;
   }

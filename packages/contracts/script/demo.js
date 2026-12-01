@@ -17,6 +17,11 @@
 //   export   when the exporter has a mirror on L1: the DELIVERY and ARRIVAL_QA records and their
 //            attestors are exported; ARRIVAL_QA is then revoked and its new status exported
 //            (five L2→L1 messages for script/relay to deliver)
+//   bridges  with a `bridge` section in the address file: the buyback's EDM is deposited from L1
+//            through the StandardBridge and burned for real (L2EDM supply falls; the burn counter is
+//            reported towards L1EDMBurnLedger); the transfer recipient (dev account #17) bridges
+//            5,000 EDSD to L1EDSD; a LOCKED balance is refused by the real bridge. The bridge
+//            withdrawal and the burn report are two more L2→L1 messages for script/relay
 //
 // The signer must be the operator, the admin of FeeRouter, the network admin and the owner of
 // both applications (it is, on a deployment without ADMIN_ADDRESS). A 16-attestor export is a
@@ -33,7 +38,10 @@
 //   EDMA_ADDRESSES   path of the address file (default: deployments/<network>/addresses.json)
 //   EDMA_OUT_DIR     when set, the summary is also written to $EDMA_OUT_DIR/demo-log.json
 //   EDMA_L1_RPC_URL  optional: after the export, read the mirror on L1 and report (not assert)
-//                    whether the record has arrived
+//                    whether the record has arrived. Required when the EDM is an L2EDM: the
+//                    demo deposits L1 EDM through the L1StandardBridge
+//   EDMA_L1_DEPLOYER_KEY  key of that L1 deposit (default: the network's first key — on the
+//                    devnet the L1 deployer, which holds the stand-in L1 EDM)
 //
 // Exits non-zero if any step behaves unexpectedly or any final assertion fails.
 const fs = require("fs");
@@ -51,10 +59,22 @@ function loadAddresses() {
   return { file, deployment: JSON.parse(fs.readFileSync(file, "utf8")) };
 }
 
+/// The L1 signer of the EDM deposit: only when the address file's EDM is an L2EDM.
+function l1SignerFor(deployment, l1Provider) {
+  if (!deployment.bridge || !deployment.bridge.edm || !l1Provider) return undefined;
+  let key = process.env.EDMA_L1_DEPLOYER_KEY;
+  if (!key) {
+    const accounts = hre.network.config.accounts;
+    if (!Array.isArray(accounts) || typeof accounts[0] !== "string") return undefined; // runDemo says what is missing
+    key = accounts[0];
+  }
+  return new hre.ethers.Wallet(key, l1Provider);
+}
+
 async function main() {
   const { file, deployment } = loadAddresses();
   const l1Provider = process.env.EDMA_L1_RPC_URL ? new hre.ethers.JsonRpcProvider(process.env.EDMA_L1_RPC_URL) : undefined;
-  const summary = await runDemo(hre, deployment, { addressFile: file, l1Provider });
+  const summary = await runDemo(hre, deployment, { addressFile: file, l1Provider, l1Signer: l1SignerFor(deployment, l1Provider) });
   const written = writeOut("demo-log.json", summary);
   if (written) console.log(`\n   summary written to ${written}`);
   if (!summary.ok) {
@@ -69,4 +89,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { runDemo };
+module.exports = { runDemo, l1SignerFor };

@@ -129,6 +129,10 @@ interface ITradeSettlement {
     error InvalidRecipient(address account);
     /// @dev `createOrder`: the supplier is the current treasury or burn reserve.
     error SupplierIsFeeRecipient(address supplier);
+    /// @dev `createOrder`: the supplier is a system contract that could never use released EDSD —
+    ///      an address in the OP Stack predeploy range 0x4200…0000–0x4200…07ff (e.g. the
+    ///      L2StandardBridge 0x4200…0010), the EDSD contract, or this contract.
+    error SupplierNotAllowed(address supplier);
     error OrderExists(bytes32 orderId);
     error OrderNotFound(bytes32 orderId);
     error MilestoneNotFound(bytes32 orderId, bytes32 milestoneId);
@@ -136,6 +140,9 @@ interface ITradeSettlement {
     error DuplicateMilestone(bytes32 milestoneId);
     error WeightsNotHundredPercent(uint256 sumBps);
     error SchemaNotActive(bytes32 schemaId);
+    /// @dev `createOrder`: a milestone's schema is not a `globalFact` schema. Settlement accepts
+    ///      only schemas on shared fact types, where the network approves the attestor keys.
+    error SchemaNotGlobal(bytes32 schemaId);
     error OrderNotCreated(bytes32 orderId, OrderStatus status);
     error OrderNotFunded(bytes32 orderId, OrderStatus status);
     error OrderNotOpen(bytes32 orderId, OrderStatus status);
@@ -150,9 +157,15 @@ interface ITradeSettlement {
 
     // ─── Operator ───────────────────────────────────────────────────────────────
     /// @notice Create an order with its full schedule. Reverts unless: orderId unused and non-zero,
-    ///         supplier non-zero and neither the current treasury nor the current burn reserve, 0 < totalValue <= type(uint160).max, 1..32 milestones, milestone ids non-zero and
+    ///         supplier non-zero and neither the current treasury nor the current burn reserve
+    ///         (`SupplierIsFeeRecipient`) nor a system contract — the OP Stack predeploy range
+    ///         0x4200000000000000000000000000000000000000–0x42000000000000000000000000000000000007ff,
+    ///         the EDSD contract or this contract (`SupplierNotAllowed`), 0 < totalValue <= type(uint160).max, 1..32 milestones, milestone ids non-zero and
     ///         distinct, every weight > 0, weights sum to exactly 10000, every schema active in the
-    ///         registry for this application. Tranche amounts are fixed here:
+    ///         registry for this application AND a `globalFact` schema (`SchemaNotGlobal`
+    ///         otherwise: money is released only on shared facts, whose attestor keys and
+    ///         purposes the network controls; the operator cannot opt out of that by choosing a
+    ///         local schema). Tranche amounts are fixed here:
     ///         amount_i = totalValue * weight_i / 10000, with the LAST milestone taking the
     ///         remainder so the amounts sum to totalValue exactly. The schedule cannot be changed.
     function createOrder(
@@ -175,11 +188,16 @@ interface ITradeSettlement {
     function setFrozen(bytes32 orderId, bytes32 milestoneId, bool frozen, string calldata reason) external;
 
     /// @notice Cancel one PENDING milestone of a FUNDED order: its locked EDSD is reclaimed (burned);
-    ///         the refund is made off-chain under `refundRef`.
+    ///         the refund is made off-chain under `refundRef`. If EDSD's admin already burned the
+    ///         lock with `EDSD.reclaimFor` (this contract had lost CONTROLLER_ROLE; EDSD reports the
+    ///         lock RECLAIMED), nothing is burned again: the milestone is still marked CANCELLED and
+    ///         MilestoneCancelled is emitted with the tranche amount and `refundRef` as usual.
     function cancelMilestone(bytes32 orderId, bytes32 milestoneId, bytes32 refundRef) external;
 
     /// @notice Cancel an order. CREATED: just marks it CANCELLED. FUNDED: reclaims every PENDING
-    ///         milestone; settled milestones stay settled. Order becomes CANCELLED.
+    ///         milestone; settled milestones stay settled. Order becomes CANCELLED. A PENDING
+    ///         milestone whose lock EDSD already reports RECLAIMED (`EDSD.reclaimFor`) is marked
+    ///         CANCELLED without a second burn, as in `cancelMilestone`.
     function cancelOrder(bytes32 orderId, bytes32 refundRef) external;
 
     // ─── Admin ──────────────────────────────────────────────────────────────────
@@ -202,13 +220,27 @@ interface ITradeSettlement {
 
     // ─── Anyone ─────────────────────────────────────────────────────────────────
     /// @notice Verify the evidence for a milestone and, on PASS, release its EDSD. One transaction.
-    /// @dev Reverts (caller error) if this contract is paused, the order or milestone does not
-    ///      exist, the milestone is already SETTLED or CANCELLED, or the order is CANCELLED. Also
-    ///      reverts if the PoV gate or EDSD is paused (nothing is settled, nothing is recorded).
-    ///      Returns settled=false WITHOUT reverting, emitting SettlementRejected, when:
+    /// @dev Reverts (caller error) if this contract is paused (`EnforcedPause`), the order or
+    ///      milestone does not exist, the milestone is already SETTLED or CANCELLED, or the order
+    ///      is CANCELLED.
+    ///      Returns settled=false WITHOUT reverting, emitting SettlementRejected, when (checked in
+    ///      this order):
     ///        - the order is not FUNDED          → FAIL_PENDING_FUNDS, "E_ORDER_NOT_FUNDED"
     ///        - the milestone is frozen          → FAIL_REVOKED,       "E_MILESTONE_FROZEN"
+    ///        - EDSD reports the milestone's lock RECLAIMED (burned by EDSD's admin with
+    ///          `reclaimFor` while this contract had lost CONTROLLER_ROLE; the tranche no longer
+    ///          exists)                          → FAIL_PENDING_FUNDS, "E_LOCK_RECLAIMED"
+    ///          (the gate is not asked, no fact is spent; the operator then cancels the milestone)
     ///        - the gate does not return PASS    → the gate's outcome and reason
+    ///      The pauses of the two contracts it calls act at different points:
+    ///        - the PoV gate is asked only after the first three checks, so an unfunded order, a
+    ///          frozen milestone or a reclaimed lock gets its verdict even while the gate is
+    ///          paused; otherwise a paused gate reverts the call (`GatePaused`), whatever the evidence;
+    ///        - before the gate, EDSD is only READ (`getLock`, a view that works while EDSD is
+    ///          paused); its state is changed only on PASS (step 3 below). While EDSD is paused a claim the
+    ///          gate REJECTS still returns settled=false and emits SettlementRejected (and the
+    ///          gate's fail counters move) — it does not revert; only a claim that PASSES
+    ///          reverts (`EnforcedPause` from EDSD), and then nothing is settled or recorded.
     ///      On PASS, in this order:
     ///        1. compute the fee from the terms fixed at funding (FeeRouter.computeFee: base =
     ///           tranche, the order's rate, the milestone's per-tranche cap, the order's cumulative

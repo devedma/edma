@@ -53,10 +53,27 @@ import {PermanentAdmin} from "./PermanentAdmin.sol";
 ///         Emergency pause. PAUSER_ROLE pauses; only the default admin unpauses. While paused every
 ///         token movement reverts — transfers, `mintLocked`, `release`, `requestRedemption`,
 ///         `settleRedemption` — with two exceptions that must stay possible during an incident and
-///         cannot benefit an attacker: `reclaim` (burns a locked balance) and `rejectRedemption`
-///         (returns escrowed tokens to the holder who sent them). The pause is enforced in
-///         `_update`; the two exceptions call `_move`, the unpaused core of `_update`, directly,
-///         and nothing else does.
+///         cannot benefit an attacker: `reclaim` / `reclaimFor` (burn a locked balance) and
+///         `rejectRedemption` (returns escrowed tokens to the holder who sent them). The pause
+///         is enforced in `_update`; the exceptions call `_move`, the unpaused core of
+///         `_update`, directly, and nothing else does.
+///
+///         Retiring a controller (MIGRATION RULE). Locks are bound to the controller address
+///         and no other controller can reach them, so revoking CONTROLLER_ROLE from a
+///         settlement contract freezes its open locks: it can neither release nor reclaim
+///         them any more. A settlement contract therefore KEEPS the role until
+///         `lockedByController(contract)` is zero, i.e. until every one of its locks was
+///         released or reclaimed through it (stop new orders on it by pausing it or by
+///         revoking its operators, not by revoking its controller role). If the role was
+///         revoked with locks still open, there are two ways out and no third: grant the
+///         role back to the SAME contract, or unwind lock by lock with `reclaimFor`
+///         (default admin only, possible only while the contract does not hold the role; it
+///         burns the locked EDSD exactly like `reclaim`, and the refund happens off-chain).
+///         The two ways exclude each other: the first `reclaimFor` on a controller retires it
+///         for good (`isRetiredController`), and CONTROLLER_ROLE can never be granted to it
+///         again (`ControllerRetired`). The settlement contract was not told that its lock was
+///         burned; giving it the role back would let it act on locks it no longer owns.
+///         There is no admin release: free EDSD comes only from a controller's `release`.
 contract EDSD is ERC20, PermanentAdmin, Pausable, IEDSD {
     // ─── Roles ──────────────────────────────────────────────────────────────────
     /// @notice May call `mintLocked`, and `release` and `reclaim` on the locks it minted itself
@@ -79,6 +96,10 @@ contract EDSD is ERC20, PermanentAdmin, Pausable, IEDSD {
     }
 
     mapping(address controller => mapping(bytes32 lockId => LockData)) private _locks;
+    /// @dev Sum of the amounts of the LOCKED locks of each controller.
+    mapping(address controller => uint256) private _lockedByController;
+    /// @dev Controllers on which `reclaimFor` was used: CONTROLLER_ROLE can never return to them.
+    mapping(address controller => bool) private _retiredController;
     mapping(uint256 => Redemption) private _redemptions;
 
     /// @inheritdoc IEDSD
@@ -138,6 +159,7 @@ contract EDSD is ERC20, PermanentAdmin, Pausable, IEDSD {
         // balanceOf >= lockedOf holds at every point.
         _mint(holder, amount);
         _locked[holder] += amount;
+        _lockedByController[msg.sender] += amount;
         totalLocked += amount;
 
         emit LockedMint(lockId, holder, amount, paymentRef, msg.sender);
@@ -167,6 +189,7 @@ contract EDSD is ERC20, PermanentAdmin, Pausable, IEDSD {
         // Unlock BEFORE moving fees, otherwise the transfer rule would block them.
         l.state = LockState.RELEASED;
         _locked[holder] -= amount;
+        _lockedByController[msg.sender] -= amount;
         totalLocked -= amount;
 
         uint256 feeTotal;
@@ -191,9 +214,33 @@ contract EDSD is ERC20, PermanentAdmin, Pausable, IEDSD {
     ///      `_move`, not `_update`.
     /// @param refundRef Reference of the off-chain refund; must be non-zero.
     function reclaim(bytes32 lockId, bytes32 refundRef) external onlyRole(CONTROLLER_ROLE) {
+        _reclaim(msg.sender, lockId, refundRef);
+    }
+
+    /// @inheritdoc IEDSD
+    /// @dev The way out for locks whose controller was retired: a controller that no longer
+    ///      holds CONTROLLER_ROLE can neither release nor reclaim, and no other controller can
+    ///      reach its locks. Deliberately impossible while the controller holds the role: as
+    ///      long as a settlement contract is in service, its locks follow its rules only, and
+    ///      the admin cannot burn a supplier's locked balance behind its back. Works while
+    ///      paused, like `reclaim`.
+    function reclaimFor(address controller, bytes32 lockId, bytes32 refundRef)
+        external
+        onlyRole(DEFAULT_ADMIN_ROLE)
+    {
+        if (hasRole(CONTROLLER_ROLE, controller)) revert ControllerStillActive(controller);
+        _reclaim(controller, lockId, refundRef);
+        if (!_retiredController[controller]) {
+            _retiredController[controller] = true;
+            emit ControllerRetiredForGood(controller);
+        }
+    }
+
+    /// @dev Burn the LOCKED lock (`controller`, `lockId`). Skips the pause, not the lock rule.
+    function _reclaim(address controller, bytes32 lockId, bytes32 refundRef) private {
         if (refundRef == bytes32(0)) revert ZeroReference();
 
-        LockData storage l = _locks[msg.sender][lockId];
+        LockData storage l = _locks[controller][lockId];
         if (l.state != LockState.LOCKED) revert LockNotLocked(lockId, l.state);
 
         address holder = l.holder;
@@ -202,6 +249,7 @@ contract EDSD is ERC20, PermanentAdmin, Pausable, IEDSD {
         // Unlock BEFORE burning, otherwise the transfer rule would block the burn.
         l.state = LockState.RECLAIMED;
         _locked[holder] -= amount;
+        _lockedByController[controller] -= amount;
         totalLocked -= amount;
         totalReclaimed += amount;
 
@@ -209,7 +257,7 @@ contract EDSD is ERC20, PermanentAdmin, Pausable, IEDSD {
         // pause is skipped. `holder` is never zero (mintLocked refuses it).
         _move(holder, address(0), amount);
 
-        emit Reclaimed(lockId, holder, amount, refundRef, msg.sender);
+        emit Reclaimed(lockId, holder, amount, refundRef, controller);
     }
 
     // ─── Redemption ─────────────────────────────────────────────────────────────
@@ -303,6 +351,16 @@ contract EDSD is ERC20, PermanentAdmin, Pausable, IEDSD {
     }
 
     /// @inheritdoc IEDSD
+    function lockedByController(address controller) external view returns (uint256) {
+        return _lockedByController[controller];
+    }
+
+    /// @inheritdoc IEDSD
+    function isRetiredController(address controller) external view returns (bool) {
+        return _retiredController[controller];
+    }
+
+    /// @inheritdoc IEDSD
     function freeBalanceOf(address holder) external view returns (uint256) {
         return balanceOf(holder) - _locked[holder];
     }
@@ -324,6 +382,15 @@ contract EDSD is ERC20, PermanentAdmin, Pausable, IEDSD {
         return _redemptions[redemptionId];
     }
 
+    // ─── Roles ──────────────────────────────────────────────────────────────────
+
+    /// @dev Every grant goes through here (`grantRole` and the constructor): CONTROLLER_ROLE is
+    ///      refused for a controller retired by `reclaimFor`. Other roles are unaffected.
+    function _grantRole(bytes32 role, address account) internal override returns (bool) {
+        if (role == CONTROLLER_ROLE && _retiredController[account]) revert ControllerRetired(account);
+        return super._grantRole(role, account);
+    }
+
     // ─── Transfer rule ──────────────────────────────────────────────────────────
 
     /// @dev The one function every transfer, `transferFrom`, mint and burn of ERC20 goes through:
@@ -333,8 +400,8 @@ contract EDSD is ERC20, PermanentAdmin, Pausable, IEDSD {
         _move(from, to, value);
     }
 
-    /// @dev `_update` without the pause check. Called directly only by `reclaim` and
-    ///      `rejectRedemption`, the two movements that stay possible while paused.
+    /// @dev `_update` without the pause check. Called directly only by `_reclaim` (`reclaim`,
+    ///      `reclaimFor`) and `rejectRedemption`, the movements that stay possible while paused.
     ///
     ///      Every debit (transfer, transferFrom, burn) must leave the sender's balance at or
     ///      above its locked amount. Mints (from == 0) are unaffected. With nothing locked the

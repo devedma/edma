@@ -400,7 +400,8 @@ contract PoVGate is IPoVGate, EIP712, Pausable {
             // g.
             (outcome, reason) = (PoVTypes.Outcome.FAIL_STALE, E_STALE_ATTESTATION);
         } else if (att.issuedAt < activeSince) {
-            // g2. signed before admission, or before the last suspension ended
+            // g2. dated before admission, before the last network suspension was lifted or
+            //     (shared fact) before the network's last approval of the key
             (outcome, reason) = (PoVTypes.Outcome.FAIL_STALE, E_SIGNED_WHILE_INACTIVE);
         }
 

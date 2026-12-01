@@ -1038,7 +1038,16 @@ describe("SDK EnergyClient: devices, meter windows, ETT and certificates", funct
         const onChain = await f.certificate.isCanonicalSerial(ch);
         expect(sdk.isCanonicalSerial(ch), `byte ${c}`).to.equal(onChain);
         expect(sdk.isCanonicalSerial(`A${ch}9`), `byte ${c} inside`).to.equal(await f.certificate.isCanonicalSerial(`A${ch}9`));
-        expect(onChain).to.equal(/^[0-9A-Z-]$/.test(ch));
+        expect(onChain).to.equal(/^[0-9A-Z]$/.test(ch)); // a lone hyphen is not a serial
+        expect(await f.certificate.isCanonicalSerial(`A${ch}9`)).to.equal(/^[0-9A-Z-]$/.test(ch));
+        for (const around of [`${ch}A`, `A${ch}`, `A${ch}${ch}9`, `A-${ch}9`]) {
+          expect(sdk.isCanonicalSerial(around), `byte ${c} in ${JSON.stringify(around)}`).to.equal(await f.certificate.isCanonicalSerial(around));
+        }
+      }
+      // A hyphen only between two alphanumeric characters: none leading, trailing or doubled.
+      for (const [serial, canonical] of [["A-9", true], ["A-B-C", true], ["-A", false], ["A-", false], ["A--9", false], ["-", false], ["--", false], ["-A-", false]]) {
+        expect(await f.certificate.isCanonicalSerial(serial), serial).to.equal(canonical);
+        expect(sdk.isCanonicalSerial(serial), serial).to.equal(canonical);
       }
       const samples = [
         "", "-", "0", "IREC-2025-000123", "9344-82392411-82392660-VCS-VCU-262-VER-BR-14-1686-01012025-31122025-0",
@@ -1071,7 +1080,10 @@ describe("SDK EnergyClient: devices, meter windows, ETT and certificates", funct
       await mint(windowAt(E.DEVICE_1, 0, 1000n));
       await as(f.producer).mintCLE(1);
       const max = Number(await f.certificate.MAX_SERIAL_LENGTH());
-      const bad = ["", "A".repeat(max + 1), "a".repeat(max + 1), "irec-1", "IREC 1", "IREC_1", "SÉRIE-1", "é".repeat(max)];
+      const bad = [
+        "", "A".repeat(max + 1), "a".repeat(max + 1), "irec-1", "IREC 1", "IREC_1", "SÉRIE-1", "é".repeat(max),
+        "-", "-IREC-1", "IREC-1-", "IREC--1", "-".repeat(max + 1),
+      ];
       for (const serial of bad) {
         const predicted = sdk.serialProblem(serial, max);
         expect(predicted, JSON.stringify(serial)).to.not.equal(null);
@@ -1094,8 +1106,9 @@ describe("SDK EnergyClient: devices, meter windows, ETT and certificates", funct
         ["IREC   2025\t000123", "IREC-2025-000123"],
         ["irec/2025_000123.a", "IREC-2025-000123-A"],
         ["9344-82392411-82392660-vcs-vcu-262-ver-br-14-1686-01012025-31122025-0", "9344-82392411-82392660-VCS-VCU-262-VER-BR-14-1686-01012025-31122025-0"],
-        ["a--b", "A--B"], // nothing is collapsed
-        ["-", "-"],
+        ["a--b", "A-B"], // a run of hyphens is one separator
+        ["-a-b-", "A-B"], // hyphens at the ends are dropped
+        ["irec / 2025 _ 000123", "IREC-2025-000123"],
       ];
       for (const [raw, wanted] of cases) {
         const out = sdk.canonicalSerial(raw);
@@ -1106,7 +1119,7 @@ describe("SDK EnergyClient: devices, meter windows, ETT and certificates", funct
       }
       // What cannot be written in the canonical alphabet is refused, never silently dropped.
       const refused = [
-        ["", "EmptySerial"], ["   ", "EmptySerial"], ["SÉRIE-1", "SerialNotCanonical"], ["IREC#1", "SerialNotCanonical"],
+        ["", "EmptySerial"], ["   ", "EmptySerial"], ["-", "EmptySerial"], [" / ", "EmptySerial"], ["SÉRIE-1", "SerialNotCanonical"], ["IREC#1", "SerialNotCanonical"],
         ["IREC:1", "SerialNotCanonical"], ["ＩＲＥＣ-1", "SerialNotCanonical"], ["A\u200b1", "SerialNotCanonical"],
         ["A".repeat(129), "SerialTooLong"], [undefined, "SerialNotCanonical"],
       ];
@@ -1134,6 +1147,34 @@ describe("SDK EnergyClient: devices, meter windows, ETT and certificates", funct
       // The keys of two spellings differ; after normalisation they are one key, the chain's.
       expect(sdk.serialKeyOf(REG, "irec-1")).to.not.equal(sdk.serialKeyOf(REG, "IREC-1"));
       expect(sdk.serialKeyOf(REG, sdk.canonicalSerial("irec 1"))).to.equal(await f.certificate.serialKey(REG, "IREC-1"));
+    });
+
+    it("registry formats: setRegistryFormat / registryFormat; a serial that does not fit is refused client-side, and by the chain when forced", async function () {
+      await mint(windowAt(E.DEVICE_1, 0, 1000n));
+      await as(f.producer).mintCLE(1, E.PROG_REC);
+      const set = await as(f.energyAdmin).setRegistryFormat(REG, 3);
+      expect(sdk.findEvent(set.events, "RegistryFormatSet").args).to.deep.equal({ registryId: REG, fieldCount: 3n });
+      expect(await reader.registryFormat(REG)).to.equal(3);
+      expect(await reader.registryFormat(REG)).to.equal(Number(await f.app.registryFormat(REG)));
+      const binding = { tokenId: 1n, registryId: REG, serial: "IREC-2025000123" }; // 2 fields, format wants 3
+      const client = as(f.stranger);
+      for (const call of [() => client.bindSerial(binding, id("pov"), []), () => reader.bindClaimFor(binding, id("pov"))]) {
+        let caught;
+        await call().catch((e) => (caught = e));
+        expect(caught).to.be.instanceOf(sdk.SerialNotCanonicalError);
+        expect(caught.errorName).to.equal("SerialFormatMismatch");
+      }
+      const e = await revertOf(() => client.bindSerial(binding, id("pov"), [], { skipSerialCheck: true }));
+      expect(e.errorName).to.equal("SerialFormatMismatch");
+      expect(e.errorArgs).to.deep.equal({ registryId: REG, fieldCount: 3n });
+      // A fitting serial: the claim's fact hash is the chain's (keyed WITH the hyphens).
+      const good = { ...binding, serial: "IREC-2025-000123" };
+      const claim = await reader.bindClaimFor(good, id("pov"));
+      expect(claim.factHash).to.equal(await f.app.bindFactOf(REG, good.serial));
+      expect(claim.factHash).to.equal(sdk.serialKeyOf(REG, good.serial, 3));
+      expect(claim.factHash).to.not.equal(sdk.serialKeyOf(REG, good.serial));
+      // Only the admin sets it.
+      expect((await revertOf(() => as(f.stranger).setRegistryFormat(REG, 2))).errorName).to.equal("AccessControlUnauthorizedAccount");
     });
 
     it("a non-canonical serial is refused client-side BEFORE anything is sent — and by the chain when forced", async function () {

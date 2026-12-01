@@ -22,6 +22,10 @@ const CONTRACTS = [
   "EnergyApplication",
   "PoVExporter",
   "PoVMirror",
+  // Bridge tokens (src/bridge): EDSD on Ethereum, EDM on EDMA L2 and its L1 burn ledger.
+  "L1EDSD",
+  "L2EDM",
+  "L1EDMBurnLedger",
 ];
 
 /** The artifact's ABI as sorted human-readable fragments (constructor left out). */
@@ -58,11 +62,15 @@ async function main() {
   console.log(`wrote ${path.join(outDir, "abis.ts")} (${CONTRACTS.length} contracts)`);
 }
 
-/** PoVGate → POV_GATE_ABI, EDSD → EDSD_ABI, TradeSettlement → TRADE_SETTLEMENT_ABI. */
+/**
+ * PoVGate → POV_GATE_ABI, EDSD → EDSD_ABI, TradeSettlement → TRADE_SETTLEMENT_ABI,
+ * L1EDSD → L1_EDSD_ABI, L2EDM → L2_EDM_ABI, L1EDMBurnLedger → L1_EDM_BURN_LEDGER_ABI.
+ */
 function constantName(contract) {
   return (
     contract
       .replace(/^PoV/, "Pov")
+      .replace(/([A-Z]{2,})([A-Z][a-z])/g, "$1_$2")
       .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
       .toUpperCase() + "_ABI"
   );

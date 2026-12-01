@@ -17,11 +17,23 @@
 //            a buyback beyond the period cap and a close below the price bound revert
 //   export   when the exporter has a mirror: two PoV records (and their attestors) sent to L1,
 //            one of them then revoked on L2 and its new status sent after it
+//   bridges  when the deployment has a `bridge` section (script/lib/bridge.js):
+//            · the EDM of the buyback comes from L1: stand-in EDM is deposited through the
+//              L1StandardBridge to the operator (the account that closes the buyback and pays the
+//              EDM), the close burns it for real (L2EDM supply falls, the sink stays empty), and
+//              L2EDM.reportBurned sends the new counter towards L1EDMBurnLedger;
+//            · the transfer recipient (a dev account with a key) bridges part of its free EDSD to
+//              L1EDSD on Ethereum; the withdrawal is left pending for the relayer (script/relay);
+//            · with one milestone still unsettled, the supplier tries to bridge its whole balance,
+//              locked part included, through the real L2StandardBridge: refused by EDSD.
+//            Without a bridge section the EDM is the fallback MockBridgedEDM (minted here, sunk).
 //
-// Seven protections are shown live and asserted (summary.protections): each is either a verdict
-// recorded on-chain by a mined transaction, a revert of a call simulated against the live state
-// (eth_call; nothing is sent), or, for the fee terms, a mined settlement at the old rate.
+// Seven protections are shown live and asserted (summary.protections), eight with a bridge: each
+// is either a verdict recorded on-chain by a mined transaction, a revert of a call simulated
+// against the live state (eth_call; nothing is sent), or, for the fee terms, a mined settlement at
+// the old rate.
 const { ethers: E } = require("ethers");
+const B = require("../bridge/lib");
 const {
   id, ROLES, PURPOSES, SCHEMA_IDS, SCHEMA_ROLES, ENERGY_ROLES, ENERGY_SCHEMA_IDS, FACT_TYPES, ENERGY_FACT_TYPES,
   ENERGY_REGISTRIES, ENERGY_PROGRAMME_TYPES, tradeFactTypesOfRole, energyFactTypesOfRole,
@@ -46,6 +58,12 @@ const MILESTONES = [
   { name: "DELIVERY", weightBps: 3000 },
 ];
 const TRANSFER_AMOUNT = E.parseUnits("25000", 6);
+// The recipient of that transfer: a dev account of the public test mnemonic (its key is known, so
+// what it bridges to L1 can be used there). #17 is used by nothing else (attestors #1–#9 and #16,
+// export-max #20–#35, script/bridge #27).
+const RECIPIENT_INDEX = 17;
+// Part of the transfer the recipient bridges to Ethereum (L1EDSD) when the deployment has a bridge.
+const BRIDGE_OUT_AMOUNT = E.parseUnits("5000", 6);
 const GAS_FUNDS = E.parseEther("0.01");
 const ATTESTATION_TTL = 3600;
 
@@ -68,12 +86,18 @@ const PROTECTIONS = [
   "buyback beyond the period cap",
   "buyback closed below the price bound",
 ];
+// The protection added when the deployment has a bridge section.
+const BRIDGE_PROTECTIONS = ["locked EDSD bridged to L1"];
+// How long the demo waits for the EDM deposit to arrive on L2 (devnet; default 10 minutes).
+const DEPOSIT_WAIT_MS = 600_000;
 
 const usd = (v) => {
   const [whole, frac] = E.formatUnits(v, 6).split(".");
   return `${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",")}.${(frac + "00").slice(0, 2)}`;
 };
 const short = (h) => `${h.slice(0, 10)}…${h.slice(-6)}`;
+const u = (v) => ({ raw: v.toString(), edsd: E.formatUnits(v, 6) });
+const edmU = (v) => ({ raw: v.toString(), edm: E.formatUnits(v, 18) });
 const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
 
 /// Decode a revert from a failed call into "ErrorName(args)" using the given contracts' ABIs.
@@ -102,7 +126,14 @@ function describeRevert(error, contracts) {
 
 /// Run the scenario against `deployment` (the object written by Deploy.s.js).
 /// options: log (default console.log), addressFile (only for messages),
-///          l1Provider (optional: used to report, not assert, whether the export reached L1).
+///          l1Provider (optional: used to report, not assert, whether the export reached L1),
+///          l1Signer (an ethers signer connected to L1; required when the deployment's EDM is an
+///            L2EDM: it holds the L1 EDM deposited for the buyback — on the devnet the L1 deployer,
+///            which received the whole stand-in supply),
+///          deliverToL2 (optional async function(l1Receipt): makes an L1 → L2 message arrive. The
+///            in-process tests pass one that relays through the mock messenger; without it the
+///            demo waits until the deposit shows on L2, as the devnet delivers it by itself),
+///          depositWaitMs (how long to wait for that, default 10 minutes).
 async function runDemo(hre, deployment, options = {}) {
   const { ethers } = hre;
   const line = options.log || console.log;
@@ -116,13 +147,14 @@ async function runDemo(hre, deployment, options = {}) {
   };
   const txLog = [];
   /// Send a transaction, wait until it is mined, record its hash. Throws if it reverted.
-  const send = async (label, txPromise) => {
+  /// `chain` is "L2" (the default) or "L1" (the transaction was sent with options.l1Signer).
+  const send = async (label, txPromise, chain = "L2") => {
     const tx = await txPromise;
     const receipt = await tx.wait();
     if (!receipt || receipt.status !== 1) throw new Error(`${label}: transaction ${tx.hash} failed`);
-    txLog.push({ step: stepNo, label, hash: tx.hash, block: receipt.blockNumber, gasUsed: receipt.gasUsed.toString() });
-    line(`   ✓ ${label}`);
-    line(`     tx ${tx.hash}  (block ${receipt.blockNumber}, gas ${receipt.gasUsed})`);
+    txLog.push({ step: stepNo, label, hash: tx.hash, block: receipt.blockNumber, gasUsed: receipt.gasUsed.toString(), chain });
+    line(`   ✓ ${label}${chain === "L1" ? "  [on L1]" : ""}`);
+    line(`     tx ${tx.hash}  (${chain === "L1" ? "L1 " : ""}block ${receipt.blockNumber}, gas ${receipt.gasUsed})`);
     return receipt;
   };
   const failures = [];
@@ -169,7 +201,45 @@ async function runDemo(hre, deployment, options = {}) {
   const feeRouter = await ethers.getContractAt("FeeRouter", c.FeeRouter);
   const settlement = await ethers.getContractAt("TradeSettlement", c.TradeSettlement);
   const reserve = await ethers.getContractAt("BurnReserve", c.BurnReserve);
-  const edm = await ethers.getContractAt("MockBridgedEDM", c.EDM); // ERC-20 surface + mint for the mock
+  // The bridges (deployment.bridge, written by script/lib/deploy.js). EDM comes through the bridge
+  // when the deployment says its EDM is the L2EDM of that section.
+  const bridge = deployment.bridge || null;
+  const edmBridged = Boolean(
+    bridge && bridge.edm && deployment.burn && deployment.burn.edmKind === "L2EDM" && same(bridge.L2EDM, c.EDM)
+  );
+  // ERC-20 surface (+ mint for the mock, + the burn counters for L2EDM)
+  const edm = await ethers.getContractAt(edmBridged ? "L2EDM" : "MockBridgedEDM", c.EDM);
+  let l2Bridge = null;
+  let l1Edm = null;
+  if (bridge) {
+    if (!E.isAddress(bridge.l2StandardBridge || "") || !E.isAddress(bridge.L1EDSD || "")) {
+      throw new Error(`${addressFile}: its bridge section names no L2StandardBridge or L1EDSD — deploy again`);
+    }
+    if ((await ethers.provider.getCode(bridge.l2StandardBridge)) === "0x") {
+      throw new Error(`the L2StandardBridge ${bridge.l2StandardBridge} of ${addressFile} has no code on this chain`);
+    }
+    l2Bridge = new ethers.Contract(bridge.l2StandardBridge, B.BRIDGE_ABI, ethers.provider);
+  }
+  if (edmBridged) {
+    if (!E.isAddress(bridge.edm.ledger || "")) {
+      throw new Error("the L2EDM of this deployment has no burn ledger (EDM_BURN_LEDGER=0): the demo reports the burn to L1 and needs one");
+    }
+    const l1Signer = options.l1Signer;
+    if (!l1Signer || !l1Signer.provider) {
+      throw new Error(
+        `the deployment's EDM is an L2EDM bridged from ${bridge.edm.l1Token} on L1: the demo needs an L1 signer holding ` +
+          "that EDM to deposit it for the buyback (script/demo.js: EDMA_L1_RPC_URL, and EDMA_L1_DEPLOYER_KEY or the network's first key)"
+      );
+    }
+    l1Edm = new ethers.Contract(bridge.edm.l1Token, [...B.TOKEN_ABI, "function approve(address, uint256) returns (bool)"], l1Signer);
+    const held = await l1Edm.balanceOf(await l1Signer.getAddress());
+    if (held < EDM_BOUGHT) {
+      throw new Error(
+        `the L1 signer ${await l1Signer.getAddress()} holds ${E.formatUnits(held, 18)} EDM on L1 (${bridge.edm.l1Token}), ` +
+          `less than the ${E.formatUnits(EDM_BOUGHT, 18)} the buyback needs`
+      );
+    }
+  }
   const energyLedger = await ethers.getContractAt("EnergyLedger", c.EnergyLedger);
   const certificate = await ethers.getContractAt("EnergyCertificate", c.EnergyCertificate);
   const energyApp = await ethers.getContractAt("EnergyApplication", c.EnergyApplication);
@@ -255,7 +325,8 @@ async function runDemo(hre, deployment, options = {}) {
   // Brand-new random wallets used for nothing else (their keys exist only in this process).
   const supplier = ethers.Wallet.createRandom().connect(ethers.provider);
   const producer = ethers.Wallet.createRandom().connect(ethers.provider);
-  const recipient = ethers.Wallet.createRandom().address;
+  const recipientWallet = devWallet(RECIPIENT_INDEX).connect(ethers.provider);
+  const recipient = recipientWallet.address;
   const offRamp = ethers.Wallet.createRandom().address;
   const deviceId = id(`EDMA-DEMO-DEVICE:${chainId}:${runTag}`);
 
@@ -271,7 +342,11 @@ async function runDemo(hre, deployment, options = {}) {
   line(`  operator         ${deployer.address}  (signer #0, also application owner and redeemer)`);
   line(`  supplier         ${supplier.address}  (fresh random wallet, used for nothing else)`);
   line(`  producer         ${producer.address}  (fresh random wallet, owner of the demo device)`);
-  line(`  recipient        ${recipient}  (fresh random address, receives a transfer in step 9)`);
+  line(`  recipient        ${recipient}  (dev account #${RECIPIENT_INDEX}, receives a transfer${bridge ? " and bridges part of it to L1" : ""})`);
+  if (bridge) {
+    line(`  bridge           L2StandardBridge ${bridge.l2StandardBridge} ↔ L1StandardBridge ${bridge.l1StandardBridge} (L1 chain ${bridge.l1ChainId})`);
+    line(`                   EDSD → L1EDSD ${bridge.L1EDSD}; EDM ${edmBridged ? `= L2EDM, bridged from ${bridge.edm.l1Token}` : "not bridged in this deployment"}`);
+  }
   line(`  treasury         ${treasury}`);
   line(`  order id         ${orderId}`);
   line(`  bill of lading   ${billOfLading.id}  → factHash ${factHash}`);
@@ -291,6 +366,9 @@ async function runDemo(hre, deployment, options = {}) {
     edmDestroyed: await reserve.totalEdmDestroyedInSupply(),
     edmSupply: await edm.totalSupply(),
     edmOperator: await edm.balanceOf(deployer.address),
+    edmTotalBurned: edmBridged ? await edm.totalBurned() : null,
+    recipient: await edsd.balanceOf(recipient),
+    edsdEscrow: bridge ? await l2Bridge.deposits(c.EDSD, bridge.L1EDSD) : null,
     ettTotalMinted: await energyLedger.totalMinted(),
     ettTotalConsumed: await energyLedger.totalConsumed(),
     cleCount: await certificate.countOf(1),
@@ -340,7 +418,7 @@ async function runDemo(hre, deployment, options = {}) {
   // a mined transaction), "revert" (a call simulated against the live state) or "unchanged".
   const protections = [];
   const protection = (name, kind, ok, detail, extra = {}) => {
-    if (!PROTECTIONS.includes(name)) throw new Error(`unknown protection: ${name}`);
+    if (!PROTECTIONS.includes(name) && !BRIDGE_PROTECTIONS.includes(name)) throw new Error(`unknown protection: ${name}`);
     protections.push({ name, kind, ok: Boolean(ok), detail, ...extra });
     expect(`protection shown: ${name}`, ok, detail);
   };
@@ -368,6 +446,58 @@ async function runDemo(hre, deployment, options = {}) {
     return result;
   };
   const rejected = [];
+  // What the bridges did in this run (summary.bridge); the L2 transactions whose L2 → L1 message
+  // the relayer must deliver are listed in bridgeInfo.toRelay.
+  const bridgeInfo = bridge
+    ? { l1ChainId: bridge.l1ChainId, l2StandardBridge: bridge.l2StandardBridge, L1EDSD: bridge.L1EDSD, edmDeposit: null, edsdOut: null, lockedRefused: null, burn: null, toRelay: [] }
+    : null;
+
+  // ── 0. EDM for the buyback, from L1 ───────────────────────────────────────
+  // Sent first so that it arrives on L2 while the rest of the demo runs.
+  let depositArrival = null; // promise of the deposit's arrival on L2
+  if (edmBridged) {
+    step("EDM for the buyback comes from Ethereum: deposit L1 EDM through the L1StandardBridge to the operator");
+    const l1Signer = options.l1Signer;
+    const from = await l1Signer.getAddress();
+    line(`     ${E.formatUnits(EDM_BOUGHT, 18)} EDM ${bridge.edm.l1Token} on L1 chain ${bridge.l1ChainId}, from ${from} to the operator ${deployer.address} on L2`);
+    line("     (stands for the EDM the off-ramp desk buys with the buyback's EDSD; the operator closes the buyback with it)");
+    const l1Bridge = new ethers.Contract(bridge.l1StandardBridge, B.BRIDGE_ABI, l1Signer);
+    await send(`approve the L1StandardBridge for ${E.formatUnits(EDM_BOUGHT, 18)} EDM`, l1Edm.approve(bridge.l1StandardBridge, EDM_BOUGHT), "L1");
+    const operatorBefore = await edm.balanceOf(deployer.address);
+    const l2BlockBefore = await ethers.provider.getBlockNumber();
+    const escrowBefore = await l1Bridge.deposits(bridge.edm.l1Token, c.EDM);
+    const depositReceipt = await send(
+      `L1StandardBridge.bridgeERC20To(EDM → L2EDM, to the operator, ${E.formatUnits(EDM_BOUGHT, 18)} EDM, minGasLimit ${B.BRIDGE_GAS_LIMIT})`,
+      l1Bridge.bridgeERC20To(bridge.edm.l1Token, c.EDM, deployer.address, EDM_BOUGHT, B.BRIDGE_GAS_LIMIT, "0x"), "L1"
+    );
+    bridgeInfo.edmDeposit = {
+      l1TxHash: depositReceipt.hash, l1Block: depositReceipt.blockNumber, from, to: deployer.address, amount: edmU(EDM_BOUGHT),
+      l1Escrow: { before: escrowBefore.toString(), after: (await l1Bridge.deposits(bridge.edm.l1Token, c.EDM)).toString() },
+      l2TxHash: null, l2Block: null, arrived: false,
+    };
+    const deliver = async () => {
+      if (options.deliverToL2) await options.deliverToL2(depositReceipt);
+      const deadline = Date.now() + (options.depositWaitMs ?? DEPOSIT_WAIT_MS);
+      while ((await edm.balanceOf(deployer.address)) < operatorBefore + EDM_BOUGHT) {
+        if (Date.now() > deadline) {
+          throw new Error(`the EDM deposit ${depositReceipt.hash} (L1) has not arrived on L2 after ${(options.depositWaitMs ?? DEPOSIT_WAIT_MS) / 1000} s`);
+        }
+        await new Promise((r) => setTimeout(r, 3000));
+      }
+      // The L2 transaction that minted it: the deposit's Mint by the L2 bridge (L2EDM emits Mint).
+      const minted = await edm.queryFilter(edm.filters.Mint(deployer.address), l2BlockBefore);
+      const mine = minted.find((ev) => ev.args.amount === EDM_BOUGHT) || minted.at(-1) || null;
+      Object.assign(bridgeInfo.edmDeposit, { arrived: true, l2TxHash: mine ? mine.transactionHash : null, l2Block: mine ? mine.blockNumber : null });
+    };
+    if (options.deliverToL2) {
+      await deliver();
+      line(`     arrived on L2 (tx ${bridgeInfo.edmDeposit.l2TxHash})`);
+    } else {
+      depositArrival = deliver();
+      depositArrival.catch(() => {}); // awaited in the buyback step; do not crash the process meanwhile
+      line("     the rollup carries the deposit to L2 by itself (a deposit transaction); the demo goes on and waits for it at the buyback");
+    }
+  }
 
   // ── 1 ─────────────────────────────────────────────────────────────────────
   step("Attestors: four for trade, three for energy, one organisation each; one more the network has not approved");
@@ -606,8 +736,46 @@ async function runDemo(hre, deployment, options = {}) {
       { fixedRateBps: Number(fixedTerms.rateBps), changedRateBps: changedRate, fee: results.CUSTOMS ? results.CUSTOMS.fee.toString() : null, txHash: customsTx });
   }
 
-  step("Settle ARRIVAL_QA (two attestors, two organisations) and DELIVERY");
+  step(bridge ? "Settle ARRIVAL_QA (two attestors, two organisations)" : "Settle ARRIVAL_QA (two attestors, two organisations) and DELIVERY");
   await settleMilestone("ARRIVAL_QA");
+  if (bridge) {
+    step("DELIVERY is still unsettled: the supplier tries to bridge its LOCKED EDSD to Ethereum (must be refused)");
+    const b = await balances(supplier.address);
+    line(`     supplier: ${usd(b.free)} EDSD free (released tranches), ${usd(b.locked)} EDSD locked (the DELIVERY tranche)`);
+    // The real L2StandardBridge pulls the tokens with transferFrom: the allowance is given, so the
+    // only thing that can stop the transfer is EDSD's lock check.
+    await send(`supplier approves the L2StandardBridge for its whole balance (${usd(b.total)} EDSD)`,
+      edsd.connect(supplier).approve(bridge.l2StandardBridge, b.total));
+    const asSupplier = l2Bridge.connect(supplier);
+    const reason = await mustRevert(
+      "bridging a locked balance to L1",
+      () => asSupplier.bridgeERC20To.staticCall(c.EDSD, bridge.L1EDSD, supplier.address, b.total, B.BRIDGE_GAS_LIMIT, "0x"),
+      known
+    );
+    line(`     L2StandardBridge.bridgeERC20To(EDSD → L1EDSD, ${usd(b.total)} EDSD) from the supplier (simulated, not sent) reverts:`);
+    line(`       ${reason}`);
+    // The same call for the free part alone goes through: the refusal is the lock, nothing else.
+    let freePasses = false;
+    try {
+      await asSupplier.bridgeERC20To.staticCall(c.EDSD, bridge.L1EDSD, supplier.address, b.free, B.BRIDGE_GAS_LIMIT, "0x");
+      freePasses = true;
+    } catch (error) {
+      line(`     ! the free part alone was refused too: ${describeRevert(error, known)}`);
+    }
+    line(`     the same call for the ${usd(b.free)} free EDSD alone (simulated, not sent): ${freePasses ? "would go through" : "refused"}`);
+    const expected = `InsufficientFreeBalance(${supplier.address}, ${b.free}, ${b.total})`;
+    const escrowNow = await l2Bridge.deposits(c.EDSD, bridge.L1EDSD);
+    bridgeInfo.lockedRefused = {
+      supplier: supplier.address, free: u(b.free), locked: u(b.locked), attempted: u(b.total), revert: reason, freePartWouldPass: freePasses,
+      bridge: bridge.l2StandardBridge, milestoneUnsettled: "DELIVERY",
+    };
+    protection("locked EDSD bridged to L1", "revert", reason === expected && freePasses && b.locked > 0n,
+      `expected ${expected} with the free part passing, got ${reason}${freePasses ? "" : " (free part refused too)"}`,
+      { revert: reason, supplier: supplier.address, attempted: b.total.toString(), free: b.free.toString(), locked: b.locked.toString(), freePartWouldPass: freePasses });
+    expect("nothing was escrowed by the refused attempt and the supplier's balance is whole",
+      escrowNow === before.edsdEscrow && (await balances(supplier.address)).total === b.total);
+    step("Settle DELIVERY");
+  }
   await settleMilestone("DELIVERY");
   const order = await settlement.getOrder(orderId);
   line(`     order status: ${ORDER_STATUS[Number(order.status)]}  (fees charged ${usd(order.feesCharged)} EDSD)`);
@@ -629,6 +797,42 @@ async function runDemo(hre, deployment, options = {}) {
   step("Free EDSD is an ordinary ERC-20: transfer part, redeem the rest");
   const freeAfterSettlement = (await balances(supplier.address)).free;
   await send(`supplier transfers ${usd(TRANSFER_AMOUNT)} EDSD to ${recipient}`, edsd.connect(supplier).transfer(recipient, TRANSFER_AMOUNT));
+  if (bridge) {
+    // Free EDSD crosses to Ethereum: escrowed by the L2StandardBridge, minted as L1EDSD on L1 once
+    // the withdrawal is proven and finalized there (the relayer's job; this demo leaves it pending).
+    line(`   The recipient (dev account #${RECIPIENT_INDEX}) bridges ${usd(BRIDGE_OUT_AMOUNT)} of its free EDSD to L1EDSD on Ethereum`);
+    await send(`send ${ethers.formatEther(GAS_FUNDS)} ETH to the recipient for gas`, deployer.sendTransaction({ to: recipient, value: GAS_FUNDS }));
+    const escrowBefore = await l2Bridge.deposits(c.EDSD, bridge.L1EDSD);
+    const bridgeHeldBefore = await edsd.balanceOf(bridge.l2StandardBridge);
+    const recipientBefore = await edsd.balanceOf(recipient);
+    await send(`recipient approves the L2StandardBridge for ${usd(BRIDGE_OUT_AMOUNT)} EDSD`, edsd.connect(recipientWallet).approve(bridge.l2StandardBridge, BRIDGE_OUT_AMOUNT));
+    const out = await send(
+      `L2StandardBridge.bridgeERC20To(EDSD → L1EDSD ${bridge.L1EDSD}, to ${recipient} on L1, ${usd(BRIDGE_OUT_AMOUNT)} EDSD, minGasLimit ${B.BRIDGE_GAS_LIMIT})`,
+      l2Bridge.connect(recipientWallet).bridgeERC20To(c.EDSD, bridge.L1EDSD, recipient, BRIDGE_OUT_AMOUNT, B.BRIDGE_GAS_LIMIT, "0x")
+    );
+    const escrowAfter = await l2Bridge.deposits(c.EDSD, bridge.L1EDSD);
+    const bridgeHeldAfter = await edsd.balanceOf(bridge.l2StandardBridge);
+    const initiated = out.logs.some((log) => same(log.address, bridge.l2StandardBridge));
+    let l1Balance = null;
+    if (options.l1Provider) {
+      try {
+        l1Balance = (await new ethers.Contract(bridge.L1EDSD, B.TOKEN_ABI, options.l1Provider).balanceOf(recipient)).toString();
+      } catch (error) {
+        line(`     ! could not read L1EDSD on L1: ${String(error?.shortMessage || error?.message || error).split("\n")[0]}`);
+      }
+    }
+    bridgeInfo.edsdOut = {
+      txHash: out.hash, block: out.blockNumber, from: recipient, to: recipient, amount: u(BRIDGE_OUT_AMOUNT), minGasLimit: B.BRIDGE_GAS_LIMIT,
+      escrow: { before: u(escrowBefore), after: u(escrowAfter) }, bridgeHeld: { before: u(bridgeHeldBefore), after: u(bridgeHeldAfter) },
+      recipient: { before: u(recipientBefore), after: u(await edsd.balanceOf(recipient)) }, initiatedEvent: initiated,
+      l1BalanceAtDemoEnd: l1Balance, pending: "proven and finalized on L1 by the relayer (script/relay --all-pending, source edsd-bridge)",
+    };
+    bridgeInfo.toRelay.push({ what: "EDSD withdrawal to L1EDSD", l2TxHash: out.hash });
+    line(`     escrowed by the L2StandardBridge for L1EDSD: ${usd(escrowBefore)} → ${usd(escrowAfter)} EDSD; the withdrawal waits for the relayer`);
+    expect("the bridge escrows exactly the bridged EDSD (deposits and its balance), taken from the recipient",
+      escrowAfter - escrowBefore === BRIDGE_OUT_AMOUNT && bridgeHeldAfter - bridgeHeldBefore === BRIDGE_OUT_AMOUNT &&
+        recipientBefore - (await edsd.balanceOf(recipient)) === BRIDGE_OUT_AMOUNT && initiated);
+  }
   const redeemAmount = freeAfterSettlement - TRANSFER_AMOUNT;
   const payoutRef = id(`payout:IBAN-demo:${runTag}`);
   await send(`supplier requests redemption of ${usd(redeemAmount)} EDSD`, edsd.connect(supplier).requestRedemption(redeemAmount, payoutRef));
@@ -824,9 +1028,10 @@ async function runDemo(hre, deployment, options = {}) {
   }
   {
     // (a) The period cap: everything OPENED in the last period counts, closed or not.
-    const [cap, length, allowance, maxOne] = [await reserve.periodCap(), await reserve.periodLength(), await reserve.periodAllowance(), await reserve.maxBuybackAmount()];
+    const [cap, length, used, maxOne] = [await reserve.periodCap(), await reserve.periodLength(), await reserve.withdrawnInPeriod(), await reserve.maxBuybackAmount()];
+    const allowance = cap - used;
     const tooMuch = allowance + 1n;
-    line(`   (a) period cap ${usd(cap)} EDSD per ${Number(length) / 86400} days: ${usd(cap - allowance)} used, ${usd(allowance)} left`);
+    line(`   (a) period cap ${usd(cap)} EDSD per ${Number(length) / 86400} days: ${usd(used)} used, ${usd(allowance)} left`);
     if (tooMuch > maxOne) {
       protection("buyback beyond the period cap", "revert", false,
         `not demonstrable on this configuration: the period allowance (${usd(allowance)}) is not below the most one buyback may take out (${usd(maxOne)})`);
@@ -847,11 +1052,25 @@ async function runDemo(hre, deployment, options = {}) {
     protection("buyback closed below the price bound", "revert", reason === `PriceAboveBound(${minEdm - 1n}, ${minEdm})`, `got ${reason}`,
       { revert: reason, minEdm: minEdm.toString(), offered: (minEdm - 1n).toString() });
   }
-  // The purchase happens off-chain. On the devnet the EDM is a mock whose "bridge" is the
-  // deployer, so the bought EDM is minted; a real EDM must already be in the operator's wallet.
+  // The purchase happens off-chain. With L2EDM the bought EDM came from L1 through the bridge
+  // (step 0); with the fallback mock its "bridge" is the deployer, so the EDM is minted; any other
+  // token must already be in the operator's wallet.
   const edmIsMock = Boolean(deployment.burn && deployment.burn.edmIsMock);
-  if (edmIsMock) {
+  let edmBroughtIn = 0n; // EDM this run put into the operator's wallet itself (minted or deposited)
+  if (edmBridged) {
+    if (depositArrival) {
+      line(`   waiting for the EDM deposit ${short(bridgeInfo.edmDeposit.l1TxHash)} (L1) to arrive on L2...`);
+      try {
+        await depositArrival;
+      } catch (error) {
+        throw new Error(`${error.message}; buyback #${buybackId} stays OPEN — close it once the EDM has arrived, or cancel it with cancelBuyback`);
+      }
+    }
+    line(`   ✓ the deposit arrived: ${E.formatUnits(EDM_BOUGHT, 18)} L2EDM minted to the operator by the L2StandardBridge (L2 tx ${bridgeInfo.edmDeposit.l2TxHash})`);
+    edmBroughtIn = EDM_BOUGHT;
+  } else if (edmIsMock) {
     await send(`mint ${ethers.formatUnits(EDM_BOUGHT, 18)} mock EDM to the operator (stands for the market purchase + bridge)`, edm.mint(deployer.address, EDM_BOUGHT));
+    edmBroughtIn = EDM_BOUGHT;
   } else if ((await edm.balanceOf(deployer.address)) < EDM_BOUGHT) {
     throw new Error(
       `the operator holds less than ${ethers.formatUnits(EDM_BOUGHT, 18)} EDM (${c.EDM} is not a mock, so it cannot be minted here); ` +
@@ -859,10 +1078,48 @@ async function runDemo(hre, deployment, options = {}) {
     );
   }
   await send("approve the reserve for the EDM", edm.approve(c.BurnReserve, EDM_BOUGHT));
-  await send(`closeBuyback #${buybackId}: burn ${ethers.formatUnits(EDM_BOUGHT, 18)} EDM`, reserve.closeBuyback(buybackId, EDM_BOUGHT, purchaseRef));
+  const supplyBeforeClose = await edm.totalSupply();
+  const burnedBeforeClose = edmBridged ? await edm.totalBurned() : null;
+  const sunkBeforeClose = await reserve.totalEdmSunk();
+  const closeReceipt = await send(`closeBuyback #${buybackId}: burn ${ethers.formatUnits(EDM_BOUGHT, 18)} EDM`, reserve.closeBuyback(buybackId, EDM_BOUGHT, purchaseRef));
   const buyback = await reserve.getBuyback(buybackId);
   const expectedPrice = (feesToReserve * 10n ** 30n) / EDM_BOUGHT;
   line(`     buyback #${buybackId} ${BUYBACK_STATE[Number(buyback.state)]}: ${ethers.formatUnits(buyback.edmBurned, 18)} EDM burned for ${usd(buyback.edsdAmount)} EDSD → ${ethers.formatUnits(buyback.priceE18, 18)} EDSD per EDM`);
+  if (edmBridged) {
+    const supplyAfterClose = await edm.totalSupply();
+    const burnedAfterClose = await edm.totalBurned();
+    const sunkAfterClose = await reserve.totalEdmSunk();
+    const permanentBurns = closeReceipt.logs
+      .filter((log) => same(log.address, c.EDM))
+      .map((log) => { try { return edm.interface.parseLog(log); } catch (_) { return null; } })
+      .filter((ev) => ev && ev.name === "PermanentBurn");
+    line(`     L2EDM: totalSupply ${E.formatUnits(supplyBeforeClose, 18)} → ${E.formatUnits(supplyAfterClose, 18)}, totalBurned ${E.formatUnits(burnedBeforeClose, 18)} → ${E.formatUnits(burnedAfterClose, 18)}; reserve sink: ${E.formatUnits(sunkAfterClose, 18)} EDM sunk in total`);
+    // The counter goes to Ethereum: L1EDMBurnLedger learns it once the message is relayed.
+    const reportGas = B.BURN_REPORT_GAS_LIMIT;
+    const report = await send(`L2EDM.reportBurned(${reportGas}) → L1EDMBurnLedger ${bridge.edm.ledger} (totalBurned ${E.formatUnits(burnedAfterClose, 18)} EDM)`, edm.reportBurned(reportGas));
+    const reported = report.logs
+      .filter((log) => same(log.address, c.EDM))
+      .map((log) => { try { return edm.interface.parseLog(log); } catch (_) { return null; } })
+      .find((ev) => ev && ev.name === "BurnReported");
+    let ledgerAtDemoEnd = null;
+    if (options.l1Provider && bridge.edm.ledger) {
+      try {
+        ledgerAtDemoEnd = (await new ethers.Contract(bridge.edm.ledger, ["function burnedOnL2() view returns (uint256)"], options.l1Provider).burnedOnL2()).toString();
+      } catch (_) { /* reported as null */ }
+    }
+    bridgeInfo.burn = {
+      buybackId: buybackId.toString(), closeTxHash: closeReceipt.hash,
+      supply: { before: edmU(supplyBeforeClose), after: edmU(supplyAfterClose) }, totalBurned: { before: edmU(burnedBeforeClose), after: edmU(burnedAfterClose) },
+      totalEdmSunk: edmU(sunkAfterClose), sunkInThisClose: edmU(sunkAfterClose - sunkBeforeClose),
+      permanentBurnEvent: permanentBurns.length === 1 ? { account: permanentBurns[0].args.account, operator: permanentBurns[0].args.operator, amount: edmU(permanentBurns[0].args.amount) } : null,
+      report: {
+        txHash: report.hash, block: report.blockNumber, minGasLimit: reportGas, ledger: bridge.edm.ledger,
+        reported: reported ? edmU(reported.args.totalBurned) : null, lastReportedBurned: edmU(await edm.lastReportedBurned()),
+        ledgerBurnedOnL2AtDemoEnd: ledgerAtDemoEnd,
+      },
+    };
+    bridgeInfo.toRelay.push({ what: "L2EDM burn report to L1EDMBurnLedger", l2TxHash: report.hash });
+  }
 
   // ── 12 ────────────────────────────────────────────────────────────────────
   step("Export PoV records to Ethereum (L1); revoke one and send its new status after it");
@@ -965,6 +1222,8 @@ async function runDemo(hre, deployment, options = {}) {
     edmSupply: await edm.totalSupply(),
     edmOperator: await edm.balanceOf(deployer.address),
     edmSink: await reserve.burnedBalance(),
+    edmTotalBurned: edmBridged ? await edm.totalBurned() : null,
+    edsdEscrow: bridge ? await l2Bridge.deposits(c.EDSD, bridge.L1EDSD) : null,
     ettProducer: await energyLedger.balanceOf(producer.address),
     ettMintedProducer: await energyLedger.mintedOf(producer.address),
     ettConsumedProducer: await energyLedger.consumedOf(producer.address),
@@ -991,7 +1250,7 @@ async function runDemo(hre, deployment, options = {}) {
   const supplyDelta = after.totalSupply - before.totalSupply;
   const edmBurnedDelta = after.edmBurned - before.edmBurned;
   line(`   supplier        ${col(usd(after.supplier.total), 13)} EDSD  (received net ${usd(sumNet)}, transferred ${usd(TRANSFER_AMOUNT)}, redeemed ${usd(redeemAmount)})`);
-  line(`   recipient       ${col(usd(after.recipient), 13)} EDSD`);
+  line(`   recipient       ${col(usd(after.recipient), 13)} EDSD${bridge ? `  (${usd(BRIDGE_OUT_AMOUNT)} bridged to L1EDSD, escrowed by the L2StandardBridge: ${usd(after.edsdEscrow)} EDSD in all)` : ""}`);
   line(`   treasury        ${col(usd(after.treasury), 13)} EDSD  (+${usd(treasuryDelta)} in this run)`);
   line(`   burn reserve    ${col(usd(after.burnReserve), 13)} EDSD  (+${usd(burnDelta)} fees in this run, −${usd(feesToReserve)} taken out by buyback #${buybackId})`);
   line(`   off-ramp        ${col(usd(after.offRamp), 13)} EDSD  (the buyback's EDSD, to be redeemed off-chain)`);
@@ -1027,13 +1286,18 @@ async function runDemo(hre, deployment, options = {}) {
   assertThat(`every milestone paid the fee fixed at funding (${(Number(fixedTerms.rateBps) / 100).toFixed(2)}%), also the one settled while the router said otherwise`,
     MILESTONES.every((m) => results[m.name].fee === (results[m.name].gross * BigInt(fixedTerms.rateBps)) / 10_000n));
   assertThat("four distinct uniqueness keys from ONE bill of lading (fact + purpose)", new Set(MILESTONES.map((m) => results[m.name].uniquenessKey)).size === 4);
-  assertThat("supplier ends with 0 EDSD; recipient holds the transfer", after.supplier.total === 0n && after.recipient === TRANSFER_AMOUNT);
+  const bridgedOut = bridge ? BRIDGE_OUT_AMOUNT : 0n;
+  assertThat(`supplier ends with 0 EDSD; the recipient gained the transfer${bridge ? ` less the ${usd(BRIDGE_OUT_AMOUNT)} EDSD it bridged to L1` : ""}`,
+    after.supplier.total === 0n && after.recipient - before.recipient === TRANSFER_AMOUNT - bridgedOut,
+    `supplier ${after.supplier.total}, recipient +${after.recipient - before.recipient}`);
   assertThat("total supply changed by minted − redeemed", supplyDelta === ORDER_TOTAL - redeemAmount, `${supplyDelta} vs ${ORDER_TOTAL - redeemAmount}`);
   assertThat("exactly 4 receipts were added", (await settlement.receiptCount()) - before.receiptCount === 4n);
   assertThat("exactly 6 PoV records were added (4 milestones + 1 meter window + 1 serial binding)", (await gate.recordCount()) - before.recordCount === 6n);
   assertThat("five rejected claims were recorded on-chain and moved nothing", rejected.length === 5 && rejected.every((r) => r.outcome !== "PASS"));
-  assertThat(`all ${PROTECTIONS.length} protections were shown live: ${PROTECTIONS.join("; ")}`,
-    PROTECTIONS.every((name) => protections.filter((p) => p.name === name).length === 1 && protections.find((p) => p.name === name).ok),
+  const expectedProtections = bridge ? [...PROTECTIONS, ...BRIDGE_PROTECTIONS] : PROTECTIONS;
+  assertThat(`all ${expectedProtections.length} protections were shown live: ${expectedProtections.join("; ")}`,
+    protections.length === expectedProtections.length &&
+      expectedProtections.every((name) => protections.filter((p) => p.name === name).length === 1 && protections.find((p) => p.name === name).ok),
     protections.filter((p) => !p.ok).map((p) => `${p.name} — ${p.detail}`).join("; ") || "one was not reached");
   // energy
   assertThat(`producer holds ${ettLeft} ETT: ${ettMinted} minted for ${WINDOW_KWH} kWh, ${100n * CLE_COUNT} consumed`,
@@ -1070,14 +1334,35 @@ async function runDemo(hre, deployment, options = {}) {
     `received +${after.edsdReceived - before.edsdReceived}, covered +${after.edsdCovered - before.edsdCovered}`);
   assertThat("reserve EDSD balance is back to its starting value; the off-ramp holds the buyback's EDSD",
     after.burnReserve === before.burnReserve && after.offRamp === feesToReserve, `reserve ${after.burnReserve} vs ${before.burnReserve}, off-ramp ${after.offRamp}`);
-  // The operator ends where it started with a mock (the EDM was minted for the purchase) and
-  // EDM_BOUGHT lower with a real token (the EDM came out of its wallet).
+  // The operator ends where it started when this run brought the EDM in itself (deposited from L1,
+  // or minted for the mock) and EDM_BOUGHT lower with a token already in its wallet.
   assertThat(`EDM burned through the reserve: +${ethers.formatUnits(EDM_BOUGHT, 18)} EDM, all of it out of the operator's wallet`,
-    edmBurnedDelta === EDM_BOUGHT && before.edmOperator - after.edmOperator === (edmIsMock ? 0n : EDM_BOUGHT) &&
+    edmBurnedDelta === EDM_BOUGHT && after.edmOperator === before.edmOperator + edmBroughtIn - EDM_BOUGHT &&
       (after.edmSunk - before.edmSunk) + (after.edmDestroyed - before.edmDestroyed) === EDM_BOUGHT &&
-      // destroyed in supply: the supply returns to its starting value; sunk: the minted EDM stays in the supply, in the sink
-      after.edmSupply - before.edmSupply === (edmIsMock ? EDM_BOUGHT : 0n) - (after.edmDestroyed - before.edmDestroyed),
+      // destroyed in supply: what was brought in is gone again; sunk: the minted EDM stays in the supply, in the sink
+      after.edmSupply - before.edmSupply === edmBroughtIn - (after.edmDestroyed - before.edmDestroyed),
     `burned +${edmBurnedDelta}, sunk +${after.edmSunk - before.edmSunk}, destroyed in supply +${after.edmDestroyed - before.edmDestroyed}`);
+  if (edmBridged) {
+    const bb = bridgeInfo.burn;
+    assertThat(`the EDM came from L1 through the bridge: ${ethers.formatUnits(EDM_BOUGHT, 18)} EDM deposited, escrowed on L1, minted on L2 to the operator`,
+      bridgeInfo.edmDeposit.arrived && BigInt(bridgeInfo.edmDeposit.l1Escrow.after) - BigInt(bridgeInfo.edmDeposit.l1Escrow.before) === EDM_BOUGHT &&
+        typeof bridgeInfo.edmDeposit.l2TxHash === "string");
+    assertThat(`burned in supply, not sunk: L2EDM totalSupply fell by ${ethers.formatUnits(EDM_BOUGHT, 18)} and totalBurned rose by as much in the close; totalEdmSunk == 0`,
+      BigInt(bb.supply.before.raw) - BigInt(bb.supply.after.raw) === EDM_BOUGHT &&
+        BigInt(bb.totalBurned.after.raw) - BigInt(bb.totalBurned.before.raw) === EDM_BOUGHT &&
+        after.edmSunk === 0n && bb.sunkInThisClose.raw === "0" && after.edmSink === 0n &&
+        bb.permanentBurnEvent !== null && same(bb.permanentBurnEvent.account, c.BurnReserve) && bb.permanentBurnEvent.amount.raw === EDM_BOUGHT.toString() &&
+        after.edmTotalBurned - before.edmTotalBurned === EDM_BOUGHT,
+      JSON.stringify({ supply: bb.supply, totalBurned: bb.totalBurned, sunk: bb.totalEdmSunk.raw }));
+    assertThat("L2EDM.reportBurned sent the new totalBurned towards L1EDMBurnLedger (pending for the relayer)",
+      bb.report.reported !== null && bb.report.reported.raw === after.edmTotalBurned.toString() && bb.report.lastReportedBurned.raw === after.edmTotalBurned.toString());
+  }
+  if (bridge) {
+    assertThat(`${usd(BRIDGE_OUT_AMOUNT)} EDSD bridged to L1EDSD: escrowed by the L2StandardBridge, withdrawal pending for the relayer`,
+      bridgeInfo.edsdOut !== null && after.edsdEscrow - before.edsdEscrow === BRIDGE_OUT_AMOUNT && bridgeInfo.edsdOut.initiatedEvent);
+    assertThat("a LOCKED balance cannot be bridged: the real L2StandardBridge's pull of the supplier's EDSD is refused by the lock",
+      bridgeInfo.lockedRefused !== null && protections.some((p) => p.name === "locked EDSD bridged to L1" && p.ok));
+  }
   // export
   if (exportInfo.wired) {
     assertThat("the DELIVERY record and its attestors were exported towards L1", exportInfo.nonce === "1" && exportInfo.attestorsExported && exportInfo.sentThroughMessenger);
@@ -1097,8 +1382,6 @@ async function runDemo(hre, deployment, options = {}) {
     line("   · export not asserted: the exporter has no mirror on this deployment");
   }
 
-  const u = (v) => ({ raw: v.toString(), edsd: ethers.formatUnits(v, 6) });
-  const edmU = (v) => ({ raw: v.toString(), edm: ethers.formatUnits(v, 18) });
   const summary = {
     ok: failures.length === 0,
     network: hre.network.name,
@@ -1140,13 +1423,16 @@ async function runDemo(hre, deployment, options = {}) {
     buyback: {
       id: buybackId.toString(), state: BUYBACK_STATE[Number(buyback.state)], edsd: u(buyback.edsdAmount), to: offRamp, ref: buybackRef, purchaseRef,
       edmBought: edmU(buyback.edmBought), edmBurned: edmU(buyback.edmBurned), priceE18: buyback.priceE18.toString(),
-      priceEdsdPerEdm: ethers.formatUnits(buyback.priceE18, 18), edmIsMock,
+      priceEdsdPerEdm: ethers.formatUnits(buyback.priceE18, 18), edmIsMock, edmKind: (deployment.burn && deployment.burn.edmKind) || null,
+      edmBroughtIn: edmU(edmBroughtIn), edmFromL1: edmBridged,
       totalEdmBurned: edmU(after.edmBurned), totalEdmSunk: edmU(after.edmSunk), totalEdmDestroyedInSupply: edmU(after.edmDestroyed),
       totalEdsdReceived: u(after.edsdReceived), totalEdsdCovered: u(after.edsdCovered), edsdOutstanding: u(after.edsdOutstanding),
       periodCap: u(await reserve.periodCap()), periodLength: Number(await reserve.periodLength()), withdrawnInPeriod: u(await reserve.withdrawnInPeriod()),
       minEdmPerEdsd: edmU(await reserve.minEdmPerEdsd()),
     },
     export: exportInfo,
+    // null without a bridge section in the deployment
+    bridge: bridgeInfo,
     balances: {
       supplier: u(after.supplier.total), supplierLocked: u(after.supplier.locked), recipient: u(after.recipient),
       treasury: u(after.treasury), treasuryDelta: u(treasuryDelta), burnReserve: u(after.burnReserve), burnReserveDelta: u(burnDelta),
@@ -1155,7 +1441,7 @@ async function runDemo(hre, deployment, options = {}) {
       edmBurned: edmU(after.edmBurned), edmBurnedDelta: edmU(edmBurnedDelta), edmSink: edmU(after.edmSink),
       producerEtt: after.ettProducer.toString(), producerCle: after.certificatesProducer.toString(),
     },
-    addresses: { treasury, burnReserve, recipient, operator: deployer.address, producer: producer.address, offRamp },
+    addresses: { treasury, burnReserve, recipient, recipientDevIndex: RECIPIENT_INDEX, operator: deployer.address, producer: producer.address, offRamp },
     assertions,
     failures,
     transactions: txLog,
@@ -1167,4 +1453,7 @@ async function runDemo(hre, deployment, options = {}) {
   return summary;
 }
 
-module.exports = { runDemo, describeRevert, ORDER_TOTAL, TRANSFER_AMOUNT, WINDOW_KWH, EDM_BOUGHT, MILESTONES, PROTECTIONS };
+module.exports = {
+  runDemo, describeRevert, ORDER_TOTAL, TRANSFER_AMOUNT, WINDOW_KWH, EDM_BOUGHT, MILESTONES, PROTECTIONS, BRIDGE_PROTECTIONS,
+  RECIPIENT_INDEX, BRIDGE_OUT_AMOUNT,
+};

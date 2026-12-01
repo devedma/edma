@@ -3,7 +3,7 @@ const { ethers } = require("hardhat");
 const { loadFixture, time } = require("@nomicfoundation/hardhat-network-helpers");
 const {
   id, Outcome, RecordStatus, AttestorStatus,
-  APP_A, APP_B, ROLE_INSPECTOR, ROLE_CARRIER, ROLE_CUSTOMS, ORG_4,
+  APP_A, APP_B, ROLE_INSPECTOR, ROLE_CARRIER, ROLE_CUSTOMS, ORG_2, ORG_4,
   FACT_BOL, FACT_LOCAL, PURPOSE_ON_BOARD, PURPOSE_CUSTOMS,
   SCHEMA_ON_BOARD, SCHEMA_ON_BOARD_2, SCHEMA_CUSTOMS, SCHEMA_GLOBAL, MAX_AGE,
   ATTESTATION_TYPES, RECORD_VERSION, RECORD_TYPE, attestorsHashOf, offchainRecordHash,
@@ -527,10 +527,11 @@ describe("PoVGate", function () {
       await expectFail(f, claim, atts, Outcome.FAIL_REVOKED, "E_ATTESTOR_NOT_ACTIVE");
       expect(await counters(f.registry, APP_A, f.carrier)).to.deep.equal({ pass: 0n, fail: 1n, reversal: 0n });
       expect((await counters(f.registry, APP_A, f.inspector)).fail).to.equal(0n);
-      // reinstated → what it signs from now on passes (what it signed while suspended does not:
-      // check 3g2 below)
-      await f.registry.connect(f.ownerA).setAttestorStatus(APP_A, f.carrier.address, AttestorStatus.ACTIVE, "ok");
-      await expectPass(f, claim, await standardAttestations(f, claim));
+      // There is no reinstatement (round 2, L-1): the organisation comes back with a NEW key.
+      await expect(f.registry.connect(f.ownerA).setAttestorStatus(APP_A, f.carrier.address, AttestorStatus.ACTIVE, "ok"))
+        .to.be.revertedWithCustomError(f.registry, "ReinstatementNotAllowed");
+      await f.registry.connect(f.ownerA).admitAttestor(APP_A, f.outsider.address, ORG_2, [ROLE_CARRIER]);
+      await expectPass(f, claim, [atts[0], await attest(f.gate, f.outsider, claim, ROLE_CARRIER)]);
     });
 
     it("3c. attestor revoked by the application → FAIL_REVOKED / E_ATTESTOR_NOT_ACTIVE", async function () {
@@ -760,11 +761,12 @@ describe("PoVGate", function () {
       // check 2 precedes check 3
       await expectFail(f, claim, [badSig], Outcome.FAIL_INCOMPLETE, "E_INSUFFICIENT_ATTESTATIONS");
 
-      // within one attestation: not-active (c) precedes role (d) and time (e–g)
-      await f.registry.connect(f.ownerA).setAttestorStatus(APP_A, f.inspector.address, AttestorStatus.SUSPENDED, "x");
+      // within one attestation: not-active (c) precedes role (d) and time (e–g). (A network
+      // suspension: it can be lifted again, an application's suspension cannot.)
+      await f.registry.connect(f.admin).setNetworkSuspended(f.inspector.address, true, "x");
       const wrongRoleExpired = await attest(f.gate, f.inspector, claim, ROLE_CARRIER, { issuedAt: now - 100, expiresAt: now - 1 });
       await expectFail(f, claim, [wrongRoleExpired, badSig], Outcome.FAIL_REVOKED, "E_ATTESTOR_NOT_ACTIVE");
-      await f.registry.connect(f.ownerA).setAttestorStatus(APP_A, f.inspector.address, AttestorStatus.ACTIVE, "x");
+      await f.registry.connect(f.admin).setNetworkSuspended(f.inspector.address, false, "x");
       await expectFail(f, claim, [wrongRoleExpired, badSig], Outcome.FAIL_SIG, "E_ROLE_NOT_ASSIGNED");
 
       // check 3 precedes checks 5 and 6

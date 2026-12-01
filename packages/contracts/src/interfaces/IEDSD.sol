@@ -27,7 +27,8 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 /// Roles (OpenZeppelin AccessControl; all also expose `hasRole`, `grantRole`, `revokeRole`,
 /// `renounceRole`, `getRoleAdmin`):
 ///   DEFAULT_ADMIN_ROLE  one account (a multisig). Grants and revokes the three roles below, with
-///                       immediate effect; sets the holder verifier; unpauses. Handed over in two
+///                       immediate effect; sets the holder verifier; unpauses; reclaims the locks
+///                       of a controller that lost its role (`reclaimFor`). Handed over in two
 ///                       steps with a delay (AccessControlDefaultAdminRules: `beginDefaultAdminTransfer`,
 ///                       `acceptDefaultAdminTransfer`, `cancelDefaultAdminTransfer`, `defaultAdmin`,
 ///                       `pendingDefaultAdmin`, `defaultAdminDelay`, `changeDefaultAdminDelay`,
@@ -43,8 +44,8 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 ///
 /// Emergency pause (decision D-17). While paused, transfers (`transfer`, `transferFrom`),
 /// `mintLocked`, `release`, `requestRedemption` and `settleRedemption` revert with `EnforcedPause`.
-/// `reclaim` and `rejectRedemption` keep working, so an order can be unwound and escrowed tokens
-/// returned during an incident. Approvals and all views are unaffected. `paused()` says which.
+/// `reclaim`, `reclaimFor` and `rejectRedemption` keep working, so an order can be unwound and
+/// escrowed tokens returned during an incident. Approvals and all views are unaffected. `paused()` says which.
 interface IEDSD is IERC20 {
     enum LockState { NONE, LOCKED, RELEASED, RECLAIMED }
     enum RedemptionState { NONE, PENDING, SETTLED, REJECTED }
@@ -84,6 +85,8 @@ interface IEDSD is IERC20 {
     event RedemptionSettled(uint256 indexed redemptionId, address indexed holder, uint256 amount);
     event RedemptionRejected(uint256 indexed redemptionId, address indexed holder, uint256 amount, string reason);
     event HolderVerifierSet(address indexed verifier);
+    /// @dev The first `reclaimFor` on `controller` retired it for good (`isRetiredController`).
+    event ControllerRetiredForGood(address indexed controller);
 
     error ZeroAddress();
     error ZeroAmount();
@@ -101,8 +104,17 @@ interface IEDSD is IERC20 {
     ///      while every event and receipt reported it as paid.
     error FeeRecipientIsHolder(address holder);
     error FeesExceedAmount(uint256 feeTotal, uint256 amount);
-    /// @dev A debit would dip into the locked part of `holder`'s balance.
+    /// @dev A debit (transfer, transferFrom, redemption escrow, fee) from a holder that HAS a
+    ///      locked balance asks for more than its free balance (`balanceOf − lockedOf`) —
+    ///      including when it asks for more than the whole balance. A holder with nothing locked
+    ///      gets OpenZeppelin's `ERC20InsufficientBalance(sender, balance, needed)` instead, as
+    ///      from any ERC-20; a caller must expect either.
     error InsufficientFreeBalance(address holder, uint256 free, uint256 needed);
+    /// @dev `reclaimFor` named a controller that still holds CONTROLLER_ROLE: its locks are its
+    ///      own business (it can `reclaim` them itself).
+    error ControllerStillActive(address controller);
+    /// @dev `grantRole(CONTROLLER_ROLE, controller)` for a controller retired by `reclaimFor`.
+    error ControllerRetired(address controller);
     error RedemptionNotPending(uint256 redemptionId, RedemptionState state);
     error HolderNotVerified(address holder);
 
@@ -128,6 +140,22 @@ interface IEDSD is IERC20 {
     ///         `refundRef` must be non-zero. Available while the token is paused.
     function reclaim(bytes32 lockId, bytes32 refundRef) external;
 
+    /// @notice Default admin: burn the EDSD of the LOCKED lock (`controller`, `lockId`) of a
+    ///         controller that NO LONGER holds CONTROLLER_ROLE — the way to unwind the locks a
+    ///         retired settlement contract left behind. Same effect and same event as `reclaim`
+    ///         (`Reclaimed`, with that `controller`); `refundRef` must be non-zero; available
+    ///         while the token is paused. Reverts with `ControllerStillActive` while `controller`
+    ///         holds the role, and with `LockNotLocked` if that controller has no LOCKED lock
+    ///         under `lockId`.
+    ///         The first call on a `controller` retires it for good: `isRetiredController`
+    ///         becomes true, `ControllerRetiredForGood` is emitted once, and
+    ///         `grantRole(CONTROLLER_ROLE, controller)` reverts `ControllerRetired` from then on
+    ///         (the controller was not told its lock was burned; it must never act again).
+    /// @dev Migration rule: a settlement contract keeps CONTROLLER_ROLE until
+    ///      `lockedByController(contract)` is zero. This function is for the case where the
+    ///      rule was not followed.
+    function reclaimFor(address controller, bytes32 lockId, bytes32 refundRef) external;
+
     // ─── Redemption ─────────────────────────────────────────────────────────────
     /// @notice Holder asks to redeem free EDSD. The amount moves into this contract until the
     ///         redemption is settled (burned) or rejected (returned). If a holder verifier is set,
@@ -145,7 +173,8 @@ interface IEDSD is IERC20 {
     function setHolderVerifier(address verifier) external;
 
     // ─── Emergency pause ────────────────────────────────────────────────────────
-    /// @notice Stop every token movement except `reclaim` and `rejectRedemption`. PAUSER_ROLE only.
+    /// @notice Stop every token movement except `reclaim`, `reclaimFor` and `rejectRedemption`.
+    ///         PAUSER_ROLE only.
     function pause() external;
 
     /// @notice Resume. Default admin only (the pauser cannot unpause).
@@ -158,6 +187,13 @@ interface IEDSD is IERC20 {
     /// @notice EDSD has 6 decimals.
     function decimals() external view returns (uint8);
     function lockedOf(address holder) external view returns (uint256);
+    /// @notice Sum of the amounts of the LOCKED locks minted by `controller`. Summed over all
+    ///         controllers it equals `totalLocked()`. Must be zero before CONTROLLER_ROLE is
+    ///         revoked from a settlement contract (see `reclaimFor`).
+    function lockedByController(address controller) external view returns (uint256);
+    /// @notice True once `reclaimFor` was used on `controller`: CONTROLLER_ROLE can never be
+    ///         granted to it again.
+    function isRetiredController(address controller) external view returns (bool);
     function freeBalanceOf(address holder) external view returns (uint256);
     /// @notice The lock `lockId` of `controller`; all zero if that controller never minted it.
     function getLock(address controller, bytes32 lockId) external view returns (Lock memory);

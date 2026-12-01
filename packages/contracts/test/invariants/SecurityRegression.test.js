@@ -11,7 +11,7 @@ const {
   TRADE_APP, FACT_BOL, ON_BOARD, CUSTOMS, ARRIVAL_QA,
   SCHEMA_ON_BOARD, SCHEMA_CUSTOMS, SCHEMA_ARRIVAL_QA,
   ROLE_CARRIER, ROLE_CUSTOMS_BROKER, ROLE_QA_LAB, ROLE_PORT_AUTHORITY,
-  PO_TOTAL, deployFixture, subjectOf, factOf, povOf,
+  ORG_CARRIER, PO_TOTAL, deployFixture, subjectOf, factOf, povOf,
   createOrder, createAndFund, claimFor, evidenceFor, settleWith, settleResult, settleOk, moneyState,
   signAttestation,
 } = h;
@@ -441,7 +441,7 @@ describe("Security regression", function () {
 
   // ───────────────────────────────────────────────────────────────────────────
   describe("9. a suspended attestor cannot release funds", function () {
-    it("suspended by the application → FAIL_REVOKED; reinstated → what it signs from then on settles", async function () {
+    it("suspended by the application → FAIL_REVOKED; the key cannot be reinstated; a NEW key of the organisation settles", async function () {
       const f = await loadFixture(twoFundedOrders);
       const ev = await evidenceFor(f, ORDER1, ON_BOARD); // signed while the carrier was active
       await f.registry.connect(f.appOwner).setAttestorStatus(TRADE_APP, f.carrier.address, AttestorStatus.SUSPENDED, "investigation");
@@ -451,10 +451,16 @@ describe("Security regression", function () {
       await expectNoRelease(f, ORDER1, ON_BOARD, ev2, Outcome.FAIL_REVOKED, "E_ATTESTOR_NOT_ACTIVE", f.attacker);
 
       await time.increase(5);
-      await f.registry.connect(f.appOwner).setAttestorStatus(TRADE_APP, f.carrier.address, AttestorStatus.ACTIVE, "cleared");
-      // what was signed during the suspension stays worthless (group 16); a new signature settles
-      await expectNoRelease(f, ORDER1, ON_BOARD, ev2, Outcome.FAIL_STALE, "E_SIGNED_WHILE_INACTIVE", f.attacker);
-      await expect(settleWith(f, ORDER1, ON_BOARD, await evidenceFor(f, ORDER1, ON_BOARD))).to.emit(f.settlement, "MilestoneSettled");
+      await expect(
+        f.registry.connect(f.appOwner).setAttestorStatus(TRADE_APP, f.carrier.address, AttestorStatus.ACTIVE, "cleared")
+      ).to.be.revertedWithCustomError(f.registry, "ReinstatementNotAllowed");
+      // what the suspended key signed stays worthless (group 16); the carrier line comes back
+      // with a new key (admitted by the application, approved by the network), which settles
+      await f.registry.connect(f.appOwner).admitAttestor(TRADE_APP, f.foreignCarrier.address, ORG_CARRIER, [ROLE_CARRIER]);
+      await f.registry.connect(f.admin).setFactTypeAttestor(FACT_BOL, f.foreignCarrier.address, true);
+      await expectNoRelease(f, ORDER1, ON_BOARD, ev2, Outcome.FAIL_REVOKED, "E_ATTESTOR_NOT_ACTIVE", f.attacker);
+      const fresh = await evidenceFor(f, ORDER1, ON_BOARD, { signers: [[f.foreignCarrier, ROLE_CARRIER]] });
+      await expect(settleWith(f, ORDER1, ON_BOARD, fresh)).to.emit(f.settlement, "MilestoneSettled");
     });
 
     it("revoked by the application → FAIL_REVOKED, for good", async function () {
@@ -936,13 +942,18 @@ describe("Security regression", function () {
       expect(await f.edsd.balanceOf(f.attacker.address)).to.equal(0n);
     });
 
-    it("a trade attestor whose network approval is withdrawn stops releasing funds until it is restored", async function () {
+    it("a trade attestor whose network approval is withdrawn stops releasing funds until it is restored — and then only with what it signs from then on (round 2, L-2)", async function () {
       const f = await loadFixture(twoFundedOrders);
       const ev = await evidenceFor(f, ORDER1, ON_BOARD);
       await f.registry.connect(f.admin).setFactTypeAttestor(FACT_BOL, f.carrier.address, false);
       await expectNoRelease(f, ORDER1, ON_BOARD, ev, Outcome.FAIL_SIG, "E_ATTESTOR_NOT_NETWORK_APPROVED", f.attacker);
+      const during = await evidenceFor(f, ORDER1, ON_BOARD); // signed while the approval is withdrawn
+      await time.increase(30);
       await f.registry.connect(f.admin).setFactTypeAttestor(FACT_BOL, f.carrier.address, true);
-      await expect(settleWith(f, ORDER1, ON_BOARD, ev)).to.emit(f.settlement, "MilestoneSettled");
+      for (const old of [ev, during]) {
+        await expectNoRelease(f, ORDER1, ON_BOARD, old, Outcome.FAIL_STALE, "E_SIGNED_WHILE_INACTIVE", f.attacker);
+      }
+      await expect(settleWith(f, ORDER1, ON_BOARD, await evidenceFor(f, ORDER1, ON_BOARD))).to.emit(f.settlement, "MilestoneSettled");
     });
   });
 
@@ -984,19 +995,24 @@ describe("Security regression", function () {
   });
 
   describe("16. signatures from a suspended period release nothing later (review F-4)", function () {
-    it("signed while the carrier was suspended by the application, submitted after it was reinstated → FAIL_STALE / E_SIGNED_WHILE_INACTIVE", async function () {
+    it("signed while the carrier was suspended by the application — honestly dated or post-dated — releases nothing, ever: the key cannot be reinstated (round 2, L-1)", async function () {
       const f = await loadFixture(twoFundedOrders);
       const earlier = await evidenceFor(f, ORDER2, ON_BOARD); // signed before the suspension
       await f.registry.connect(f.appOwner).setAttestorStatus(TRADE_APP, f.carrier.address, AttestorStatus.SUSPENDED, "key leak?");
+      const now = await time.latest();
       const during = await evidenceFor(f, ORDER1, ON_BOARD); // whoever holds the key signs now
+      const postDated = await evidenceFor(f, ORDER1, ON_BOARD, { issuedAt: now + 600, expiresAt: now + 3000 });
       await expectNoRelease(f, ORDER1, ON_BOARD, during, Outcome.FAIL_REVOKED, "E_ATTESTOR_NOT_ACTIVE", f.attacker);
       await time.increase(60);
-      await f.registry.connect(f.appOwner).setAttestorStatus(TRADE_APP, f.carrier.address, AttestorStatus.ACTIVE, "cleared");
-      expect(await f.registry.activeSince(TRADE_APP, f.carrier.address)).to.equal(BigInt(await time.latest()));
-      await expectNoRelease(f, ORDER1, ON_BOARD, during, Outcome.FAIL_STALE, "E_SIGNED_WHILE_INACTIVE", f.attacker);
-      // also what it signed BEFORE the suspension: the owner reinstated the key, not its past
-      await expectNoRelease(f, ORDER2, ON_BOARD, earlier, Outcome.FAIL_STALE, "E_SIGNED_WHILE_INACTIVE", f.attacker);
-      await expect(settleWith(f, ORDER1, ON_BOARD, await evidenceFor(f, ORDER1, ON_BOARD))).to.emit(f.settlement, "MilestoneSettled");
+      await expect(
+        f.registry.connect(f.appOwner).setAttestorStatus(TRADE_APP, f.carrier.address, AttestorStatus.ACTIVE, "cleared")
+      ).to.be.revertedWithCustomError(f.registry, "ReinstatementNotAllowed");
+      await time.increaseTo(now + 600);
+      for (const ev of [during, postDated]) {
+        await expectNoRelease(f, ORDER1, ON_BOARD, ev, Outcome.FAIL_REVOKED, "E_ATTESTOR_NOT_ACTIVE", f.attacker);
+      }
+      // also what it signed BEFORE the suspension
+      await expectNoRelease(f, ORDER2, ON_BOARD, earlier, Outcome.FAIL_REVOKED, "E_ATTESTOR_NOT_ACTIVE", f.attacker);
     });
 
     it("signed during a network-wide suspension, submitted after it was lifted → FAIL_STALE, in a two-signature milestone too", async function () {

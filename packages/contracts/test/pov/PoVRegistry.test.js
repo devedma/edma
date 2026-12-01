@@ -192,8 +192,11 @@ describe("PoVRegistry", function () {
     it("an application owner cannot lift a network suspension", async function () {
       const { registry, admin, ownerA, inspector } = await loadFixture(deployWithApps);
       await registry.connect(admin).setNetworkSuspended(inspector.address, true, "fraud");
+      // ACTIVE on a key that is ACTIVE in the application is a no-op: the network flag stays.
       await registry.connect(ownerA).setAttestorStatus(APP_A, inspector.address, AttestorStatus.ACTIVE, "try");
       expect(await registry.isAttestorActive(APP_A, inspector.address)).to.equal(false);
+      await expect(registry.connect(ownerA).setNetworkSuspended(inspector.address, false, "try"))
+        .to.be.revertedWithCustomError(registry, "NotNetworkAdmin");
     });
   });
 
@@ -916,8 +919,8 @@ describe("PoVRegistry", function () {
       expect(await registry.isAttestorActive(APP_B, inspector.address)).to.equal(true);
     });
 
-    it("status transitions: suspend, reinstate, revoke; REVOKED is final", async function () {
-      const { registry, ownerA, inspector } = await loadFixture(deployWithApps);
+    it("status transitions are one-way: suspend, then revoke; a SUSPENDED key cannot be reinstated (ReinstatementNotAllowed), REVOKED is final", async function () {
+      const { registry, ownerA, stranger, inspector, outsider } = await loadFixture(deployWithApps);
       const set = (status, reason) => registry.connect(ownerA).setAttestorStatus(APP_A, inspector.address, status, reason);
 
       await expect(set(AttestorStatus.SUSPENDED, "review"))
@@ -925,11 +928,22 @@ describe("PoVRegistry", function () {
       expect((await registry.getAttestor(APP_A, inspector.address)).status).to.equal(AttestorStatus.SUSPENDED);
       expect(await registry.isAttestorActive(APP_A, inspector.address)).to.equal(false);
 
-      await expect(set(AttestorStatus.ACTIVE, "cleared"))
-        .to.emit(registry, "AttestorStatusChanged").withArgs(APP_A, inspector.address, AttestorStatus.ACTIVE, "cleared");
-      expect(await registry.isAttestorActive(APP_A, inspector.address)).to.equal(true);
+      // No way back to ACTIVE for this key, whoever asks and however often …
+      await expect(set(AttestorStatus.ACTIVE, "cleared")).to.be.revertedWithCustomError(registry, "ReinstatementNotAllowed");
+      await expect(registry.connect(stranger).setAttestorStatus(APP_A, inspector.address, AttestorStatus.ACTIVE, "x"))
+        .to.be.revertedWithCustomError(registry, "NotApplicationOwner");
+      expect(await registry.isAttestorActive(APP_A, inspector.address)).to.equal(false);
+      // … and it cannot be admitted afresh either: the organisation returns with a NEW key.
+      await expect(registry.connect(ownerA).admitAttestor(APP_A, inspector.address, ORG_1, [ROLE_INSPECTOR]))
+        .to.be.revertedWithCustomError(registry, "AttestorAlreadyAdmitted");
+      await registry.connect(ownerA).admitAttestor(APP_A, outsider.address, ORG_1, [ROLE_INSPECTOR]);
+      expect(await registry.isAttestorActive(APP_A, outsider.address)).to.equal(true);
+      // Repeating the current status is allowed and changes nothing.
+      await expect(set(AttestorStatus.SUSPENDED, "again"))
+        .to.emit(registry, "AttestorStatusChanged").withArgs(APP_A, inspector.address, AttestorStatus.SUSPENDED, "again");
+      await expect(registry.connect(ownerA).setAttestorStatus(APP_A, outsider.address, AttestorStatus.ACTIVE, "still"))
+        .to.emit(registry, "AttestorStatusChanged").withArgs(APP_A, outsider.address, AttestorStatus.ACTIVE, "still");
 
-      await set(AttestorStatus.SUSPENDED, "again");
       await expect(set(AttestorStatus.REVOKED, "fraud"))
         .to.emit(registry, "AttestorStatusChanged").withArgs(APP_A, inspector.address, AttestorStatus.REVOKED, "fraud");
       expect((await registry.getAttestor(APP_A, inspector.address)).status).to.equal(AttestorStatus.REVOKED);

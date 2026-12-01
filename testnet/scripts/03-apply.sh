@@ -1,0 +1,50 @@
+#!/bin/bash
+# Step 3 — render the intent, `op-deployer apply` (deploys the chain's L1 contracts through the
+# OPCM and builds the L2 genesis), then write genesis.json, rollup.json and the L1 addresses.
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+[ -f "$RUN_DIR/implementations.json" ] || die "run scripts/02-bootstrap.sh first"
+load_deployer_key
+T=$(t0)
+WORK="$RUN_DIR/deployer"; mkdir -p "$WORK" "$RUN_DIR/config"
+
+if [ ! -f "$WORK/state.json" ]; then
+  say "op-deployer init (state file)"
+  # `init --intent-type standard-overrides` refuses an L1 it has no standard OPCM for
+  # ("unsupported chainID"), so the state file comes from a `custom` init and the intent from
+  # our own template (the fields are the ones init writes for standard-overrides on Sepolia).
+  docker run --rm -v "$RUN_DIR":/work --entrypoint op-deployer "$OP_DEPLOYER_IMAGE" init \
+    --l1-chain-id "$L1_CHAIN_ID" --l2-chain-ids "$L2_CHAIN_ID" --workdir /work/deployer --intent-type custom | tail -1
+fi
+say "Render the intent (roles from $SECRETS_DIR/roles.env)"
+bash "$TESTNET_DIR/scripts/render-intent.sh" "$SECRETS_DIR/roles.env" \
+  "$(jq -r .opcmV2Address "$RUN_DIR/implementations.json")" "$L1_CHAIN_ID" > "$WORK/intent.toml"
+grep -E "^(configType|l1ChainID|opcmAddress)|id =|gasLimit|Owner|Signer|batcher|proposer|challenger" "$WORK/intent.toml" | sed 's/^/   /'
+
+say "op-deployer apply"
+step_begin apply
+deployer -e DEPLOYER_PRIVATE_KEY -- apply --workdir /work/deployer --l1-rpc-url "$L1_RPC_IN" --no-verify \
+  > "$RUN_DIR/apply.log" 2>&1 \
+  || { grep -E "lvl=error|Application failed" "$RUN_DIR/apply.log" | tail -3 >&2; die "apply failed (log: .run/apply.log)"; }
+step_end apply
+
+say "inspect: genesis.json, rollup.json, L1 addresses"
+for k in genesis rollup l1 deploy-config; do
+  docker run --rm -v "$RUN_DIR":/work --entrypoint op-deployer "$OP_DEPLOYER_IMAGE" \
+    inspect "$k" --workdir /work/deployer "$L2_CHAIN_ID" > "$RUN_DIR/config/$k.json"
+done
+# L1 chain config for op-node: needed for an L1 that op-node does not know (mode "local").
+if [ "$L1_CHAIN_ID" = "11155111" ]; then rm -f "$RUN_DIR/config/l1-chain-config.json"
+else cp "$TESTNET_DIR/config/l1-chain-config.local.json" "$RUN_DIR/config/l1-chain-config.json"; fi
+
+DGF="$(jq -r .DisputeGameFactoryProxy "$RUN_DIR/config/l1.json")"
+ASR="$(jq -r .AnchorStateRegistryProxy "$RUN_DIR/config/l1.json")"
+GAME_TYPE="$(cast_net call --rpc-url "$L1_RPC_IN" "$ASR" 'respectedGameType()(uint32)')"
+cat > "$RUN_DIR/proposer.env" <<EOT
+OP_PROPOSER_GAME_FACTORY_ADDRESS=$DGF
+OP_PROPOSER_GAME_TYPE=$GAME_TYPE
+OP_PROPOSER_SUPERROOT_RPCS=http://op-node:9545
+EOT
+echo "   respected game type: $GAME_TYPE  (5 = SUPER_PERMISSIONED)"
+jq '{l1_chain_id, l2_chain_id, block_time, seq_window_size, karst_time, lagoon_time, batch_inbox_address, deposit_contract_address, l1_system_config_address, l2_time: .genesis.l2_time, gasLimit: .genesis.system_config.gasLimit}' "$RUN_DIR/config/rollup.json"
+jq '{OptimismPortalProxy, SystemConfigProxy, L1CrossDomainMessengerProxy, L1StandardBridgeProxy, DisputeGameFactoryProxy, AnchorStateRegistryProxy, OptimismMintableErc20FactoryProxy, OpcmV2Impl}' "$RUN_DIR/config/l1.json"
+took "$T" "03-apply"

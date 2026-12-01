@@ -6,6 +6,12 @@ import {ERC721} from "@openzeppelin/contracts/token/ERC721/ERC721.sol";
 import {IEnergyCertificate} from "../interfaces/IEnergyCertificate.sol";
 import {EnergySerial} from "./EnergySerial.sol";
 
+/// @dev The part of the energy application this contract reads: the serial format of a registry
+///      (EnergyApplication.registryFormat), so that its uniqueness key is the application's.
+interface IEnergySerialFormatSource {
+    function registryFormat(bytes32 registryId) external view returns (uint8);
+}
+
 /// @title EnergyCertificate — CLE and GRO certificates (spec §8, B-4, B-5, B-8)
 /// @notice See IEnergyCertificate. A plain ERC-721 with three additions: only the energy
 ///         application mints (and binds a registry serial to a CLE); a (registry, serial) pair
@@ -15,8 +21,16 @@ import {EnergySerial} from "./EnergySerial.sol";
 ///
 ///         Trust: the admin's only power is to name the energy application, once. The admin is
 ///         an immutable address, not a role: it cannot be renounced, transferred or lost.
-/// @dev Not upgradeable. Makes no external calls (minting uses `_mint`, not `_safeMint`), so it
-///      has no reentrancy surface. There is no burn: a retired certificate stays on record.
+///
+///         Serial format. The application's admin sets a format per registry
+///         (`EnergyApplication.setRegistryFormat`, locked after the registry's first serial).
+///         This contract keeps no copy: it READS the format from the application whenever it
+///         checks or keys a serial (`serialKey`, `mint`, `bindSerial`, `serialUsed`,
+///         `tokenOfSerial`), so both contracts always compute the same key from one stored value.
+///         Before the application is set, or if it has no code, every registry is free format.
+/// @dev Not upgradeable. Its only external call is that `view` (STATICCALL) to the
+///      application, set once by the admin (minting uses `_mint`, not `_safeMint`), so it has no
+///      reentrancy surface. There is no burn: a retired certificate stays on record.
 contract EnergyCertificate is ERC721, IEnergyCertificate {
     // ─── Storage layout ─────────────────────────────────────────────────────────
     /// @dev A Certificate as stored. The first two slots hold everything a plain CLE needs
@@ -92,6 +106,8 @@ contract EnergyCertificate is ERC721, IEnergyCertificate {
         if (hasRegistry != (serialLength != 0)) revert RegistryReferenceIncomplete();
         if (serialLength > MAX_SERIAL_LENGTH) revert SerialTooLong(serialLength, MAX_SERIAL_LENGTH);
         if (hasRegistry && !EnergySerial.isCanonical(bytes(p.serial))) revert SerialNotCanonical();
+        uint8 format = hasRegistry ? _formatOf(p.registryId) : 0;
+        if (!EnergySerial.fitsFormat(bytes(p.serial), format)) revert SerialFormatMismatch(p.registryId, format);
 
         if (p.family == Family.CLE) {
             if (p.sourceConsumptionId == 0 || p.recordId != bytes32(0)) revert InvalidProvenance();
@@ -107,7 +123,7 @@ contract EnergyCertificate is ERC721, IEnergyCertificate {
         tokenId = ++certificateCount;
 
         if (hasRegistry) {
-            bytes32 key = serialKey(p.registryId, p.serial);
+            bytes32 key = _serialKey(p.registryId, p.serial, format);
             uint256 holder = _tokenOfSerial[key];
             if (holder != 0) revert SerialAlreadyUsed(p.registryId, p.serial, holder);
             _tokenOfSerial[key] = tokenId;
@@ -164,8 +180,10 @@ contract EnergyCertificate is ERC721, IEnergyCertificate {
         if (registryId == bytes32(0) || serialLength == 0) revert RegistryReferenceIncomplete();
         if (serialLength > MAX_SERIAL_LENGTH) revert SerialTooLong(serialLength, MAX_SERIAL_LENGTH);
         if (!EnergySerial.isCanonical(bytes(serial))) revert SerialNotCanonical();
+        uint8 format = _formatOf(registryId);
+        if (!EnergySerial.fitsFormat(bytes(serial), format)) revert SerialFormatMismatch(registryId, format);
 
-        bytes32 key = serialKey(registryId, serial);
+        bytes32 key = _serialKey(registryId, serial, format);
         uint256 holder = _tokenOfSerial[key];
         if (holder != 0) revert SerialAlreadyUsed(registryId, serial, holder);
         _tokenOfSerial[key] = tokenId;
@@ -246,8 +264,13 @@ contract EnergyCertificate is ERC721, IEnergyCertificate {
     }
 
     /// @inheritdoc IEnergyCertificate
-    function serialKey(bytes32 registryId, string calldata serial) public pure returns (bytes32) {
-        return keccak256(abi.encode(registryId, keccak256(bytes(serial))));
+    function serialKey(bytes32 registryId, string calldata serial) public view returns (bytes32) {
+        return _serialKey(registryId, serial, _formatOf(registryId));
+    }
+
+    /// @inheritdoc IEnergyCertificate
+    function registryFormatOf(bytes32 registryId) external view returns (uint8) {
+        return _formatOf(registryId);
     }
 
     /// @inheritdoc IEnergyCertificate
@@ -275,6 +298,20 @@ contract EnergyCertificate is ERC721, IEnergyCertificate {
     /// @dev Every movement of a token goes through here (transfer, safeTransfer, and a burn if
     ///      one were ever added). A retired certificate cannot move. Minting is unaffected: a
     ///      token that does not exist yet is not retired.
+    /// @dev The key of `serial` under the registry format `format` (EnergySerial.keyHashFor).
+    function _serialKey(bytes32 registryId, string calldata serial, uint8 format) private pure returns (bytes32) {
+        return keccak256(abi.encode(registryId, EnergySerial.keyHashFor(bytes(serial), format)));
+    }
+
+    /// @dev The application's format for `registryId`; free (0) while no application with code is
+    ///      set. A set application that has code must answer: a failing read reverts, it never
+    ///      falls back to another key.
+    function _formatOf(bytes32 registryId) private view returns (uint8) {
+        address app = application;
+        if (app.code.length == 0) return 0;
+        return IEnergySerialFormatSource(app).registryFormat(registryId);
+    }
+
     function _update(address to, uint256 tokenId, address auth) internal override returns (address) {
         if (_certificates[tokenId].retired) revert CertificateIsRetired(tokenId);
         return super._update(to, tokenId, auth);

@@ -775,11 +775,12 @@ describe("SDK EdmaClient: trade settlement, EDSD and fees", function () {
         }),
       }),
       E_SIGNED_WHILE_INACTIVE: async () => {
-        // Signed (dated) before the key's current active period began: suspended, then reinstated.
+        // Signed (dated) before the key's current active period began: suspended network-wide,
+        // then the suspension lifted (an application's own suspension cannot be undone).
         const issuedAt = await time.latest();
-        const registry = f.registry.connect(f.appOwner);
-        await registry.setAttestorStatus(h.TRADE_APP, f.carrier.address, h.AttestorStatus.SUSPENDED, "audit");
-        await registry.setAttestorStatus(h.TRADE_APP, f.carrier.address, h.AttestorStatus.ACTIVE, "cleared");
+        const registry = f.registry.connect(f.admin);
+        await registry.setNetworkSuspended(f.carrier.address, true, "audit");
+        await registry.setNetworkSuspended(f.carrier.address, false, "cleared");
         expect(Number(await f.registry.activeSince(h.TRADE_APP, f.carrier.address))).to.be.greaterThan(issuedAt);
         return { ev: await evidence(reader, ORDER, h.ON_BOARD, { issuedAt }) };
       },
@@ -818,6 +819,16 @@ describe("SDK EdmaClient: trade settlement, EDSD and fees", function () {
       },
       E_MILESTONE_FROZEN: async () => {
         await asOperator.setFrozen(ORDER, h.ON_BOARD, true, "upstream evidence revoked");
+        return { ev: await evidence(reader, ORDER, h.ON_BOARD), from: "application" };
+      },
+      E_LOCK_RECLAIMED: async () => {
+        // TradeSettlement loses CONTROLLER_ROLE and EDSD's admin burns the milestone's lock (reclaimFor).
+        const settlementAddr = await f.settlement.getAddress();
+        await f.edsd.connect(f.admin).revokeRole(await f.edsd.CONTROLLER_ROLE(), settlementAddr);
+        expect(await reader.isRetiredController()).to.equal(false);
+        await f.edsd.connect(f.admin).reclaimFor(settlementAddr, sdk.subjectOf(ORDER, h.ON_BOARD), id("refund-reclaimed"));
+        expect(await reader.isRetiredController()).to.equal(true);
+        expect(await reader.isRetiredController()).to.equal(await f.edsd.isRetiredController(settlementAddr));
         return { ev: await evidence(reader, ORDER, h.ON_BOARD), from: "application" };
       },
     };

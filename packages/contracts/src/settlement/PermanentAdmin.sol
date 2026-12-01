@@ -19,10 +19,33 @@ import {IAccessControl} from "@openzeppelin/contracts/access/IAccessControl.sol"
 ///         other role can still be renounced by its holder. `revokeRole(DEFAULT_ADMIN_ROLE, ...)`
 ///         and `grantRole(DEFAULT_ADMIN_ROLE, ...)` already revert in OpenZeppelin.
 ///         Consequence: `defaultAdmin()` is never the zero address after construction.
+///
+///         The hand-over delay is bounded as well. With an absurd delay (OpenZeppelin accepts up
+///         to 2^48 seconds) a hand-over could be started but never completed: the role would be
+///         frozen with whoever holds it. The delay given at construction and every delay
+///         scheduled with `changeDefaultAdminDelay` is at most MAX_DEFAULT_ADMIN_DELAY (30 days).
 /// @dev The deriving contract passes `(adminDelay, admin)` to AccessControlDefaultAdminRules.
 abstract contract PermanentAdmin is AccessControlDefaultAdminRules {
+    /// @notice Longest delay of a default-admin hand-over: 30 days.
+    uint48 public constant MAX_DEFAULT_ADMIN_DELAY = 30 days;
+
     /// @dev The default admin role can be handed over, never renounced or sent to address(0).
     error DefaultAdminRequired();
+    /// @dev A hand-over delay above MAX_DEFAULT_ADMIN_DELAY (at construction or in
+    ///      `changeDefaultAdminDelay`).
+    error DefaultAdminDelayTooLong(uint48 delay, uint48 max);
+
+    /// @dev Runs after AccessControlDefaultAdminRules' constructor, which stored the delay.
+    constructor() {
+        uint48 delay = defaultAdminDelay();
+        if (delay > MAX_DEFAULT_ADMIN_DELAY) revert DefaultAdminDelayTooLong(delay, MAX_DEFAULT_ADMIN_DELAY);
+    }
+
+    /// @notice Schedule a new hand-over delay. Reverts above MAX_DEFAULT_ADMIN_DELAY.
+    function changeDefaultAdminDelay(uint48 newDelay) public virtual override {
+        if (newDelay > MAX_DEFAULT_ADMIN_DELAY) revert DefaultAdminDelayTooLong(newDelay, MAX_DEFAULT_ADMIN_DELAY);
+        super.changeDefaultAdminDelay(newDelay);
+    }
 
     /// @notice Start handing the default admin to `newAdmin`. Reverts for the zero address.
     function beginDefaultAdminTransfer(address newAdmin) public virtual override {

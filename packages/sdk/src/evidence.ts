@@ -258,9 +258,48 @@ export function receiptIdOf(
 
 // ─── Energy application ───────────────────────────────────────────────────────
 
-/** `keccak256(bytes(serial))`: how a registry serial appears in subjects, facts and events. */
+/**
+ * `keccak256(bytes(serial))`: how a registry serial appears in SUBJECTS (`bindSubjectOf`,
+ * `carbonSubjectOf`) and in the `serialHash` of the rejection events — the spelling as
+ * submitted, hyphens included. Keys and facts use `serialKeyHashOf` instead.
+ */
 export function serialHashOf(serial: string): Hex {
   return ethers.keccak256(ethers.toUtf8Bytes(serial));
+}
+
+/**
+ * What uniqueness keys and PoV fact hashes of a serial are built on (`EnergySerial.keyHashFor`
+ * on-chain), for a registry of format `fieldCount` (`EnergyApplication.registryFormat`):
+ *   - 0 (free, the default) and 1 (no hyphen allowed): keccak256 of the serial with every hyphen
+ *     removed. The hyphen is a separator, not part of identity: `ABC-123`, `AB-C123` and
+ *     `ABC123` give the same value;
+ *   - n >= 2 (exactly n fields): keccak256 of the serial AS SPELLED, hyphens included:
+ *     `AB-1-23` and `AB-12-3` are two units (a spelling with another number of hyphens is
+ *     refused by the chain, `SerialFormatMismatch`; see `fitsSerialFormat`).
+ */
+export function serialKeyHashOf(serial: string, fieldCount: number = 0): Hex {
+  if (fieldCount >= 2) return ethers.keccak256(ethers.toUtf8Bytes(serial));
+  return ethers.keccak256(ethers.toUtf8Bytes(serial.split("-").join("")));
+}
+
+/**
+ * Does a canonical serial fit a registry format (`EnergySerial.fitsFormat`)? 0: any; 1: no
+ * hyphen; n >= 2: exactly n - 1 hyphens. Assumes the serial is canonical.
+ */
+export function fitsSerialFormat(serial: string, fieldCount: number): boolean {
+  if (fieldCount === 0) return true;
+  return serial.split("-").length === fieldCount;
+}
+
+/**
+ * True when two serials name the same unit on chain in a registry of format `fieldCount`
+ * (default 0, free): their keys are equal (`serialKeyHashOf(a, f) === serialKeyHashOf(b, f)`).
+ * In the free format hyphens do not count; in a fixed format of n >= 2 fields they do. `"ABC-123"` and `"ABC123"` are the same serial;
+ * `"ABC-123"` and `"abc-123"` are not (letters are compared as given: pass both through
+ * `canonicalSerial` first to compare what a person typed).
+ */
+export function sameSerialKey(a: string, b: string, fieldCount: number = 0): boolean {
+  return serialKeyHashOf(a, fieldCount) === serialKeyHashOf(b, fieldCount);
 }
 
 /**
@@ -294,13 +333,16 @@ export function meterFactOf(deviceId: Hex, windowStart: bigint | number, windowE
 }
 
 /**
- * Key of a (registry, serial) pair: `keccak256(abi.encode(registryId, keccak256(bytes(serial))))`.
+ * Key of a (registry, serial) pair: `keccak256(abi.encode(registryId, serialKeyHashOf(S, fieldCount)))`:
+ * the serial with its hyphens removed in the free format (0, the default) and format 1, as spelled
+ * for a fixed format of n >= 2 fields. Pass the registry's format (`EnergyClient.registryFormat`).
  * Equals `EnergyCertificate.serialKey`, `EnergyApplication.carbonFactOf` and `bindFactOf`.
- * Serials are compared byte for byte and the chain accepts only canonical ones: pass the
- * serial through `canonicalSerial` first. (This function hashes whatever it is given.)
+ * Two spellings that differ only in hyphens are ONE key; the chain accepts only canonical
+ * serials: pass the serial through `canonicalSerial` first. (This function hashes whatever it
+ * is given.)
  */
-export function serialKeyOf(registryId: Hex, serial: string): Hex {
-  return ethers.keccak256(coder.encode(["bytes32", "bytes32"], [registryId, serialHashOf(serial)]));
+export function serialKeyOf(registryId: Hex, serial: string, fieldCount: number = 0): Hex {
+  return ethers.keccak256(coder.encode(["bytes32", "bytes32"], [registryId, serialKeyHashOf(serial, fieldCount)]));
 }
 
 /** PoV fact hash of a serial binding; equals `EnergyApplication.bindFactOf`. */
@@ -371,17 +413,29 @@ export const MAX_SERIAL_LENGTH = 128;
 
 /**
  * True when `serial` is in the canonical form the chain accepts: at least one character, every
- * one of them ASCII `0-9`, `A-Z` or `-`. Mirrors `EnergyCertificate.isCanonicalSerial` exactly
- * (which, like this function, does not look at the length limit).
+ * one of them ASCII `0-9`, `A-Z` or `-`, and a hyphen only between two alphanumeric characters
+ * (none leading, none trailing, never two in a row). Mirrors `EnergyCertificate.isCanonicalSerial`
+ * exactly (which, like this function, does not look at the length limit).
  */
 export function isCanonicalSerial(serial: string): boolean {
   if (typeof serial !== "string" || serial.length === 0) return false;
+  let previousHyphen = true; // as if a hyphen preceded the serial: a leading one is refused
   for (let i = 0; i < serial.length; i++) {
     const c = serial.charCodeAt(i);
-    const ok = (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5a) || c === 0x2d;
-    if (!ok) return false;
+    if (c === 0x2d) {
+      if (previousHyphen) return false; // leading or doubled
+      previousHyphen = true;
+    } else {
+      if (!isSerialAlphanumeric(c)) return false;
+      previousHyphen = false;
+    }
   }
-  return true;
+  return !previousHyphen; // trailing
+}
+
+/** ASCII `0-9` or `A-Z`. */
+function isSerialAlphanumeric(charCode: number): boolean {
+  return (charCode >= 0x30 && charCode <= 0x39) || (charCode >= 0x41 && charCode <= 0x5a);
 }
 
 /**
@@ -410,9 +464,13 @@ export class SerialNotCanonicalError extends Error {
   /** the serial as it was given */
   readonly serial: string;
   /** the error the chain would revert with */
-  readonly errorName: "EmptySerial" | "SerialTooLong" | "SerialNotCanonical";
+  readonly errorName: "EmptySerial" | "SerialTooLong" | "SerialNotCanonical" | "SerialFormatMismatch";
 
-  constructor(serial: string, errorName: "EmptySerial" | "SerialTooLong" | "SerialNotCanonical", detail: string) {
+  constructor(
+    serial: string,
+    errorName: "EmptySerial" | "SerialTooLong" | "SerialNotCanonical" | "SerialFormatMismatch",
+    detail: string
+  ) {
     super(`${errorName}: ${detail}`);
     this.name = "SerialNotCanonicalError";
     this.serial = serial;
@@ -425,12 +483,28 @@ export class SerialNotCanonicalError extends Error {
  * way a registry or a person writes it:
  *   1. leading and trailing whitespace is dropped;
  *   2. ASCII letters are upper-cased;
- *   3. each separator `/`, `_`, `.` becomes `-`, and each run of inner whitespace becomes one `-`.
- * Nothing else is touched and nothing is ever dropped silently: if a character outside the
- * canonical alphabet remains (an accented letter, `#`, `:`, …), or the result is empty or longer
- * than `maxLength` bytes, this throws a `SerialNotCanonicalError`. A canonical serial comes back
- * unchanged. The conversion is an off-chain convention (the chain only refuses what is not
- * canonical): the attestors of a registry must apply the same one, or they sign another serial.
+ *   3. each separator inside the serial — `/`, `_`, `.` and each run of whitespace — becomes `-`;
+ *   4. a run of hyphens becomes one hyphen, and hyphens at the two ends are dropped (the chain
+ *      refuses a leading, trailing or doubled hyphen).
+ * No alphanumeric character is ever dropped or changed, and nothing else is touched: if a
+ * character outside the canonical alphabet remains (an accented letter, `#`, `:`, …), or the
+ * result is empty or longer than `maxLength` bytes, this throws a `SerialNotCanonicalError`. A
+ * canonical serial comes back unchanged. The conversion is an off-chain convention (the chain
+ * only refuses what is not canonical): the attestors of a registry must apply the same one, or
+ * they sign another spelling. Two converters that disagree only on separators still name the
+ * same KEY (`serialKeyOf` ignores hyphens), so the same registry unit cannot be issued twice.
+ *
+ * Two spellings, one key. The chain identifies a serial by `serialKeyHashOf` — keccak256 of the
+ * serial with every hyphen removed (`EnergySerial.keyHash`) — not by its spelling:
+ * `canonicalSerial("IREC 2025/000123")` is `"IREC-2025-000123"`, and that, `"IREC2025000123"`
+ * and `"IREC-2025000123"` are three canonical spellings of ONE key; whichever is bound first, the
+ * others are refused as `SerialAlreadyUsed`. So never compare serials as strings: compare
+ * `serialKeyHashOf(a) === serialKeyHashOf(b)` (or `sameSerialKey(a, b)`), or the keys
+ * `serialKeyOf(registryId, s)` within a registry. Subjects (`bindSubjectOf`, `carbonSubjectOf`)
+ * and the `serialHash` of the rejection events still hash the spelling as submitted. (This holds
+ * for the free format, the default. A registry given a fixed format of n >= 2 fields
+ * (`setRegistryFormat`) keys serials WITH their hyphens and accepts only n fields: pass its
+ * format to `serialKeyHashOf` / `sameSerialKey` / `serialKeyOf`.)
  */
 export function canonicalSerial(raw: string, maxLength: number = MAX_SERIAL_LENGTH): string {
   if (typeof raw !== "string") throw new SerialNotCanonicalError(String(raw), "SerialNotCanonical", "not a string");
@@ -438,14 +512,16 @@ export function canonicalSerial(raw: string, maxLength: number = MAX_SERIAL_LENG
     .trim()
     .replace(/[a-z]/g, (c) => c.toUpperCase())
     .replace(/[/_.]/g, "-")
-    .replace(/\s+/g, "-");
+    .replace(/\s+/g, "-")
+    .replace(/-{2,}/g, "-")
+    .replace(/^-|-$/g, "");
   const problem = serialProblem(serial, maxLength);
   if (problem === "EmptySerial") throw new SerialNotCanonicalError(raw, problem, "the serial is empty");
   if (problem === "SerialTooLong") {
     throw new SerialNotCanonicalError(raw, problem, `the serial is longer than ${maxLength} bytes`);
   }
   if (problem !== null) {
-    const bad = Array.from(serial).filter((ch) => !isCanonicalSerial(ch));
+    const bad = Array.from(serial).filter((ch) => ch !== "-" && !(ch.length === 1 && isSerialAlphanumeric(ch.charCodeAt(0))));
     throw new SerialNotCanonicalError(
       raw,
       problem,
@@ -469,7 +545,7 @@ export function assertCanonicalSerial(serial: string, maxLength: number = MAX_SE
       ? "the serial is empty"
       : problem === "SerialTooLong"
         ? `the serial is longer than ${maxLength} bytes`
-        : `"${serial}" is not in canonical form (0-9, A-Z and "-" only); convert it with canonicalSerial() first`;
+        : `"${serial}" is not in canonical form (0-9, A-Z and "-" only, no leading, trailing or doubled "-"); convert it with canonicalSerial() first`;
   throw new SerialNotCanonicalError(serial, problem, detail);
 }
 

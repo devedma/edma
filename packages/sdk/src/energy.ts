@@ -12,6 +12,8 @@
 
 import { ethers } from "ethers";
 import { ContractClient, callView, contractOf, sendTx, type Runner } from "./base";
+import type { DeploymentFile } from "./types";
+import { deploymentAddress } from "./deployment";
 import {
   toCarbonIssue,
   toCertificate,
@@ -29,6 +31,8 @@ import {
   meterFactOf,
   meterSubjectOf,
   serialKeyOf,
+  fitsSerialFormat,
+  SerialNotCanonicalError,
 } from "./evidence";
 import { simulateVerifyAs } from "./gate";
 import { RoleAdmin } from "./roles";
@@ -162,6 +166,23 @@ export class EnergyClient extends ContractClient {
     this.roles = new RoleAdmin("EnergyApplication", this.address, runner);
   }
 
+  /**
+   * From the address file: `contracts.EnergyApplication`, `contracts.PoVGate`,
+   * `contracts.EnergyLedger`, `contracts.EnergyCertificate`. A missing key throws a
+   * `DeploymentKeyError` naming it.
+   */
+  static fromDeployment(deployment: DeploymentFile, runner: Runner): EnergyClient {
+    return new EnergyClient(
+      {
+        application: deploymentAddress(deployment, ["contracts.EnergyApplication"], "the energy application"),
+        gate: deploymentAddress(deployment, ["contracts.PoVGate"], "the PoV gate"),
+        ledger: deploymentAddress(deployment, ["contracts.EnergyLedger"], "the energy ledger"),
+        certificate: deploymentAddress(deployment, ["contracts.EnergyCertificate"], "the energy certificate"),
+      },
+      runner
+    );
+  }
+
   /** Build a client from the EnergyApplication address alone; gate, ledger and certificate are read from it. */
   static async connect(applicationAddress: Hex, runner: Runner): Promise<EnergyClient> {
     const app = contractOf("EnergyApplication", applicationAddress, runner);
@@ -247,6 +268,41 @@ export class EnergyClient extends ContractClient {
   }
 
   /** Whether serials of this registry id are accepted by `submitCarbonClaim` and `bindSerial`. */
+  /**
+   * The serial format of a registry (`EnergyApplication.registryFormat`): 0 free (default), 1 no
+   * hyphen, n >= 2 exactly n fields with the key hashed as spelled. See `serialKeyHashOf`.
+   */
+  async registryFormat(registryId: Hex, blockTag?: number): Promise<number> {
+    return Number(await this.view("registryFormat", registryId, ...(blockTag === undefined ? [] : [{ blockTag }])));
+  }
+
+  /**
+   * Admin: give a registry a fixed serial format, before its first serial (`RegistryFormatLocked`
+   * after). Emits RegistryFormatSet.
+   */
+  async setRegistryFormat(registryId: Hex, fieldCount: number): Promise<TxResult> {
+    return this.send("setRegistryFormat", registryId, fieldCount);
+  }
+
+  /**
+   * The client-side serial check (unless `skipSerialCheck`): canonical, not too long, fits the
+   * registry's format. Returns the registry's format (read in any case: the fact hash needs it).
+   */
+  private async checkSerial(registryId: Hex, serial: string, options: SerialOptions & { blockTag?: number }): Promise<number> {
+    const format = await this.registryFormat(registryId, options.blockTag);
+    if (!options.skipSerialCheck) {
+      assertCanonicalSerial(serial, await this.maxSerialLength());
+      if (!fitsSerialFormat(serial, format)) {
+        throw new SerialNotCanonicalError(
+          serial,
+          "SerialFormatMismatch",
+          `"${serial}" does not fit the format of its registry (${format === 1 ? "no hyphen allowed" : `exactly ${format} fields, ${format - 1} hyphens`})`
+        );
+      }
+    }
+    return format;
+  }
+
   async registryAllowed(registryId: Hex): Promise<boolean> {
     return this.view("registryAllowed", registryId);
   }
@@ -481,7 +537,7 @@ export class EnergyClient extends ContractClient {
     povHash: Hex,
     options: SerialOptions & { blockTag?: number } = {}
   ): Promise<Claim> {
-    if (!options.skipSerialCheck) assertCanonicalSerial(binding.serial, await this.maxSerialLength());
+    const format = await this.checkSerial(binding.registryId, binding.serial, options);
     const at = options.blockTag === undefined ? {} : { blockTag: options.blockTag };
     const [appId, schemaId] = await Promise.all([this.appId(), this.view("serialBindSchemaId", at)]);
     if (schemaId === ethers.ZeroHash) throw new Error("EnergyApplication has no serial-binding schema configured");
@@ -491,7 +547,7 @@ export class EnergyClient extends ContractClient {
       subject: bindSubjectOf(binding.tokenId, binding.registryId, binding.serial, certificate.programmeType),
       schemaId,
       povHash,
-      factHash: serialKeyOf(binding.registryId, binding.serial),
+      factHash: serialKeyOf(binding.registryId, binding.serial, format),
     };
   }
 
@@ -504,7 +560,7 @@ export class EnergyClient extends ContractClient {
     povHash: Hex,
     options: SerialOptions & { blockTag?: number } = {}
   ): Promise<Claim> {
-    if (!options.skipSerialCheck) assertCanonicalSerial(claim.serial, await this.maxSerialLength());
+    const format = await this.checkSerial(claim.registryId, claim.serial, options);
     const at = options.blockTag === undefined ? {} : { blockTag: options.blockTag };
     const [appId, schemaId] = await Promise.all([this.appId(), this.view("carbonSchemaId", at)]);
     if (schemaId === ethers.ZeroHash) throw new Error("EnergyApplication has no carbon schema configured");
@@ -513,7 +569,7 @@ export class EnergyClient extends ContractClient {
       subject: carbonSubjectOf(claim),
       schemaId,
       povHash,
-      factHash: serialKeyOf(claim.registryId, claim.serial),
+      factHash: serialKeyOf(claim.registryId, claim.serial, format),
     };
   }
 
@@ -768,7 +824,7 @@ export class EnergyClient extends ContractClient {
     attestations: Attestation[],
     options: SerialOptions = {}
   ): Promise<BindSerialResult> {
-    if (!options.skipSerialCheck) assertCanonicalSerial(binding.serial, await this.maxSerialLength());
+    await this.checkSerial(binding.registryId, binding.serial, options);
     const tx = await this.send("bindSerial", binding.tokenId, binding.registryId, binding.serial, povHash, attestations);
     const bound = findEvent(tx.events, "CLESerialBound", "EnergyApplication");
     if (bound) {
@@ -800,7 +856,7 @@ export class EnergyClient extends ContractClient {
     attestations: Attestation[],
     options: SerialOptions & { blockTag?: number } = {}
   ): Promise<SimulatedBindSerial> {
-    if (!options.skipSerialCheck) assertCanonicalSerial(binding.serial, await this.maxSerialLength());
+    await this.checkSerial(binding.registryId, binding.serial, options);
     const blockNumber = options.blockTag ?? (await this.currentBlock());
     const at = { blockTag: blockNumber };
     const r = await this.view("bindSerial", binding.tokenId, binding.registryId, binding.serial, povHash, attestations, at);
@@ -828,7 +884,7 @@ export class EnergyClient extends ContractClient {
     attestations: Attestation[],
     options: SerialOptions = {}
   ): Promise<CarbonClaimResult> {
-    if (!options.skipSerialCheck) assertCanonicalSerial(claim.serial, await this.maxSerialLength());
+    await this.checkSerial(claim.registryId, claim.serial, options);
     const tx = await this.send("submitCarbonClaim", ...this.carbonArgs(claim), povHash, attestations);
     const issued = findEvent(tx.events, "CarbonCertificateIssued", "EnergyApplication");
     if (issued) {
@@ -860,7 +916,7 @@ export class EnergyClient extends ContractClient {
     attestations: Attestation[],
     options: SerialOptions & { blockTag?: number } = {}
   ): Promise<SimulatedCarbonClaim> {
-    if (!options.skipSerialCheck) assertCanonicalSerial(claim.serial, await this.maxSerialLength());
+    await this.checkSerial(claim.registryId, claim.serial, options);
     const blockNumber = options.blockTag ?? (await this.currentBlock());
     const at = { blockTag: blockNumber };
     const r = await this.view("submitCarbonClaim", ...this.carbonArgs(claim), povHash, attestations, at);

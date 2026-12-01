@@ -19,6 +19,7 @@ import { AttestorSigner, isSignedFor } from "./signer";
 import {
   Outcome,
   OrderStatus,
+  LockState,
   type Attestation,
   type Claim,
   type ContractAddresses,
@@ -261,6 +262,22 @@ export class EdmaClient {
 
   async lockedBalanceOf(holder: Hex): Promise<bigint> {
     return this.readEdsd("lockedOf", holder);
+  }
+
+  /**
+   * Sum of the LOCKED locks minted by `controller` (default: this TradeSettlement). A settlement
+   * contract must keep CONTROLLER_ROLE until this is zero.
+   */
+  async lockedByController(controller: Hex = this.addresses.settlement): Promise<bigint> {
+    return this.readEdsd("lockedByController", controller);
+  }
+
+  /**
+   * True once EDSD's admin used `reclaimFor` on `controller` (default: this TradeSettlement):
+   * CONTROLLER_ROLE can never be granted to it again (`ControllerRetired`).
+   */
+  async isRetiredController(controller: Hex = this.addresses.settlement): Promise<boolean> {
+    return this.readEdsd("isRetiredController", controller);
   }
 
   /**
@@ -561,7 +578,8 @@ export class EdmaClient {
    *
    * `settle` itself returns only the outcome (the reason goes into events, which a simulation
    * does not have). The reason is derived, at the same block, the way the contract derives it:
-   *   - order not FUNDED → E_ORDER_NOT_FUNDED; milestone frozen → E_MILESTONE_FROZEN
+   *   - order not FUNDED → E_ORDER_NOT_FUNDED; milestone frozen → E_MILESTONE_FROZEN; the
+   *     milestone's EDSD lock RECLAIMED (`EDSD.reclaimFor`) → E_LOCK_RECLAIMED
    *     (TradeSettlement answers these itself, before asking the gate);
    *   - otherwise the claim TradeSettlement would build is sent to `PoVGate.verify` in an
    *     `eth_call` made AS the TradeSettlement contract (`from` = its address), which returns
@@ -600,7 +618,12 @@ export class EdmaClient {
     let reasonFrom: "application" | "gate" = "application";
     if (order.status !== OrderStatus.FUNDED) reason = "E_ORDER_NOT_FUNDED";
     else if (milestone.frozen) reason = "E_MILESTONE_FROZEN";
-    else {
+    else if (
+      Number((await callView(this.edsd, "EDSD", "getLock", [this.addresses.settlement, subjectOf(orderId, milestoneId), at])).state) ===
+      LockState.RECLAIMED
+    ) {
+      reason = "E_LOCK_RECLAIMED";
+    } else {
       const claim: Claim = { appId, subject: subjectOf(orderId, milestoneId), schemaId: milestone.schemaId, povHash, factHash };
       const verdict = await simulateVerifyAs(this.gate, this.addresses.settlement, claim, attestations, blockNumber);
       if (verdict.outcome !== outcome) {
@@ -685,7 +708,18 @@ export class EdmaClient {
     return this.writeEdsd("rejectRedemption", redemptionId, reason);
   }
 
-  /** PAUSER_ROLE: stop every EDSD movement except reclaim and rejectRedemption. */
+  /**
+   * Default admin of EDSD: burn the LOCKED lock (`controller`, `lockId`) of a controller that
+   * no longer holds CONTROLLER_ROLE — the way to unwind the locks a retired settlement contract
+   * left behind (same effect and event as the controller's own reclaim; works while EDSD is
+   * paused). Reverts `ControllerStillActive` while `controller` holds the role. `refundRef`
+   * is the reference of the off-chain refund (non-zero).
+   */
+  async reclaimFor(controller: Hex, lockId: Hex, refundRef: Hex): Promise<TxResult> {
+    return this.writeEdsd("reclaimFor", controller, lockId, refundRef);
+  }
+
+  /** PAUSER_ROLE: stop every EDSD movement except reclaim, reclaimFor and rejectRedemption. */
   async pauseEdsd(): Promise<TxResult> {
     return this.writeEdsd("pause");
   }

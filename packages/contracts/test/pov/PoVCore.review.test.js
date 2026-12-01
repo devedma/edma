@@ -7,7 +7,7 @@ const { ethers } = require("hardhat");
 const { loadFixture, time } = require("@nomicfoundation/hardhat-network-helpers");
 const {
   id, Outcome, RecordStatus, AttestorStatus,
-  APP_A, APP_B, ROLE_INSPECTOR, ROLE_CARRIER, ORG_4,
+  APP_A, APP_B, ROLE_INSPECTOR, ROLE_CARRIER, ORG_1, ORG_4,
   FACT_BOL, FACT_LOCAL, PURPOSE_ON_BOARD, PURPOSE_CUSTOMS, SCHEMA_ON_BOARD, SCHEMA_GLOBAL,
   schema, makeClaim, attest, deployWithApps,
 } = require("./_fixture");
@@ -92,12 +92,15 @@ describe("PoV core — review of 1 Dec 2026", function () {
       await registry.connect(ownerB).admitAttestor(APP_B, k3.address, id("made-up org 3"), [ROLE_CARRIER]);
       await registry.connect(admin).setFactTypeAttestor(FACT_BOL, k2.address, true);
       const a3 = await attest(gate, k3, squat, ROLE_CARRIER, { consumer: ownerB });
-      expect((await verify(f, ownerB, squat, [a1, a2, a3])).reason).to.equal("E_ATTESTOR_NOT_NETWORK_APPROVED");
+      // (k2 signs again: what it signed before its approval does not count, round 2 L-2)
+      expect((await verify(f, ownerB, squat, [a1, a2, a3])).reason).to.equal("E_SIGNED_WHILE_INACTIVE");
+      const a2b = await attest(gate, k2, squat, ROLE_CARRIER, { consumer: ownerB });
+      expect((await verify(f, ownerB, squat, [a1, a2b, a3])).reason).to.equal("E_ATTESTOR_NOT_NETWORK_APPROVED");
       // with every attestor approved by the network the claim passes
-      expect((await verify(f, ownerB, squat, [a1, a2])).outcome).to.equal(Outcome.PASS);
+      expect((await verify(f, ownerB, squat, [a1, a2b])).outcome).to.equal(Outcome.PASS);
     });
 
-    it("the approval is read at every verification: withdrawn → fails, restored → passes; records already made stay", async function () {
+    it("the approval is read at every verification: withdrawn → fails, restored → what is signed from then on passes; records already made stay", async function () {
       const f = await loadFixture(deployWithApps);
       const { registry, gate, admin, consumer, carrier } = f;
       const first = makeClaim({ schemaId: SCHEMA_GLOBAL });
@@ -115,7 +118,10 @@ describe("PoV core — review of 1 Dec 2026", function () {
       expect(await gate.isValid(firstRes.recordId)).to.equal(true);
 
       await registry.connect(admin).setFactTypeAttestor(FACT_BOL, carrier.address, true);
-      expect((await verify(f, consumer, next, atts)).outcome).to.equal(Outcome.PASS);
+      // what the key signed while the approval was withdrawn stays refused (round 2, L-2) …
+      expect((await verify(f, consumer, next, atts)).reason).to.equal("E_SIGNED_WHILE_INACTIVE");
+      // … a signature made under the restored approval passes
+      expect((await verify(f, consumer, next, await genuineAtts(f, next))).outcome).to.equal(Outcome.PASS);
     });
 
     it("local schemas are unaffected: an application's own, unapproved keys still satisfy them, also on a registered fact type", async function () {
@@ -149,9 +155,11 @@ describe("PoV core — review of 1 Dec 2026", function () {
       const atts = await genuineAtts(f, claim);
       expect((await verify(f, consumer, claim, atts)).reason).to.equal("E_ATTESTOR_NOT_NETWORK_APPROVED");
       await registry.connect(admin).setFactTypeAttestor(FACT_OTHER, f.inspector.address, true);
-      expect((await verify(f, consumer, claim, atts)).reason).to.equal("E_ATTESTOR_NOT_NETWORK_APPROVED");
+      expect((await verify(f, consumer, claim, await genuineAtts(f, claim))).reason).to.equal("E_ATTESTOR_NOT_NETWORK_APPROVED");
       await registry.connect(admin).setFactTypeAttestor(FACT_OTHER, f.carrier.address, true);
-      expect((await verify(f, consumer, claim, atts)).outcome).to.equal(Outcome.PASS);
+      // signed before the approval for THIS fact type: refused; signed under it: passes
+      expect((await verify(f, consumer, claim, atts)).reason).to.equal("E_SIGNED_WHILE_INACTIVE");
+      expect((await verify(f, consumer, claim, await genuineAtts(f, claim))).outcome).to.equal(Outcome.PASS);
     });
 
     it("order of checks: unknown key (3b) before approval (3b2) before suspension (3c)", async function () {
@@ -287,31 +295,39 @@ describe("PoV core — review of 1 Dec 2026", function () {
   });
 
   describe("F-4 signatures from a period in which the key was not active", function () {
-    it("what a key signed while SUSPENDED is not honoured once it is reinstated → FAIL_STALE / E_SIGNED_WHILE_INACTIVE; what it signs afterwards is", async function () {
+    it("what a key signed while SUSPENDED by the application never counts: the key cannot be reinstated (round 2, L-1); the organisation returns with a new key, whose signatures count", async function () {
       const f = await loadFixture(deployWithApps);
-      const { registry, gate, ownerA, consumer, inspector, carrier } = f;
+      const { registry, gate, ownerA, consumer, inspector, carrier, outsider } = f;
 
       await registry.connect(ownerA).setAttestorStatus(APP_A, inspector.address, AttestorStatus.SUSPENDED, "key leak?");
-      // During the suspension whoever holds the key signs a claim…
+      // During the suspension whoever holds the key signs a claim, honestly dated and post-dated…
       const claim = makeClaim({ subject: id("signed during suspension"), factHash: id("fact.suspended") });
+      const now = await time.latest();
       const during = await attest(gate, inspector, claim, ROLE_INSPECTOR);
-      const other = await attest(gate, carrier, claim, ROLE_CARRIER);
+      const postDated = await attest(gate, inspector, claim, ROLE_INSPECTOR, { issuedAt: now + 600, expiresAt: now + 3000 });
+      const other = await attest(gate, carrier, claim, ROLE_CARRIER, { expiresAt: now + 3000 });
       let res = await verify(f, consumer, claim, [during, other]);
       expect(res.outcome).to.equal(Outcome.FAIL_REVOKED);
-      // …the investigation ends, the key is reinstated, and the same signature is refused.
+      // …the investigation ends. The key cannot be made ACTIVE again, so neither signature
+      // can ever count: not now, and not when the clock reaches the post-dated issuedAt.
       await time.increase(10);
-      await registry.connect(ownerA).setAttestorStatus(APP_A, inspector.address, AttestorStatus.ACTIVE, "cleared");
-      const since = await registry.activeSince(APP_A, inspector.address);
-      expect(since).to.equal(BigInt(await time.latest()));
-      expect(BigInt(during.issuedAt)).to.be.lessThan(since);
-      res = await verify(f, consumer, claim, [during, other]);
-      expect(res.outcome).to.equal(Outcome.FAIL_STALE);
-      expect(res.reason).to.equal("E_SIGNED_WHILE_INACTIVE");
+      await expect(registry.connect(ownerA).setAttestorStatus(APP_A, inspector.address, AttestorStatus.ACTIVE, "cleared"))
+        .to.be.revertedWithCustomError(registry, "ReinstatementNotAllowed");
+      expect(await registry.activeSince(APP_A, inspector.address))
+        .to.equal((await registry.getAttestor(APP_A, inspector.address)).admittedAt);
+      await time.increaseTo(now + 600);
+      for (const att of [during, postDated]) {
+        res = await verify(f, consumer, claim, [att, other]);
+        expect(res.outcome).to.equal(Outcome.FAIL_REVOKED);
+        expect(res.reason).to.equal("E_ATTESTOR_NOT_ACTIVE");
+      }
       expect(await gate.recordOf(APP_A, claim.subject)).to.equal(ethers.ZeroHash);
-      // the other attestor's signature is untouched by this: with a fresh one from the
-      // reinstated key the claim passes
-      const fresh = await attest(gate, inspector, claim, ROLE_INSPECTOR);
-      expect(BigInt(fresh.issuedAt)).to.be.greaterThanOrEqual(since);
+      // the other attestor's signature is untouched by this: with a signature of the
+      // organisation's NEW key the claim passes
+      await registry.connect(ownerA).setAttestorStatus(APP_A, inspector.address, AttestorStatus.REVOKED, "replaced");
+      await registry.connect(ownerA).admitAttestor(APP_A, outsider.address, ORG_1, [ROLE_INSPECTOR]);
+      const fresh = await attest(gate, outsider, claim, ROLE_INSPECTOR);
+      expect(BigInt(fresh.issuedAt)).to.be.greaterThanOrEqual(await registry.activeSince(APP_A, outsider.address));
       res = await verify(f, consumer, claim, [fresh, other]);
       expect(res.outcome).to.equal(Outcome.PASS);
     });
@@ -365,7 +381,7 @@ describe("PoV core — review of 1 Dec 2026", function () {
         .to.equal(Outcome.PASS);
     });
 
-    it("boundary and bookkeeping: issuedAt == activeSince passes; only a change BACK to active moves activeSince; a key not admitted reads 0", async function () {
+    it("boundary and bookkeeping: issuedAt == activeSince passes; only the lift of a network suspension moves activeSince; a key not admitted reads 0", async function () {
       const f = await loadFixture(deployWithApps);
       const { registry, gate, admin, ownerA, consumer, inspector, carrier, outsider } = f;
       const admitted = (await registry.getAttestor(APP_A, inspector.address)).admittedAt;
@@ -383,12 +399,14 @@ describe("PoV core — review of 1 Dec 2026", function () {
       await registry.connect(admin).setNetworkSuspended(outsider.address, false, "x");
       expect(await registry.activeSince(APP_A, outsider.address)).to.equal(0n);
 
-      // suspend and reinstate; the claim is signed with issuedAt exactly at the reinstatement
-      await registry.connect(ownerA).setAttestorStatus(APP_A, inspector.address, AttestorStatus.SUSPENDED, "x");
+      // suspend network-wide and lift; the claim is signed with issuedAt exactly at the lift
+      await registry.connect(admin).setNetworkSuspended(inspector.address, true, "x");
       expect(await registry.activeSince(APP_A, inspector.address)).to.equal(admitted);
-      await registry.connect(ownerA).setAttestorStatus(APP_A, inspector.address, AttestorStatus.ACTIVE, "ok");
+      expect(await registry.networkSuspensionLiftedAt(inspector.address)).to.equal(0n);
+      await registry.connect(admin).setNetworkSuspended(inspector.address, false, "ok");
       const since = Number(await registry.activeSince(APP_A, inspector.address));
       expect(since).to.equal(await time.latest());
+      expect(await registry.networkSuspensionLiftedAt(inspector.address)).to.equal(BigInt(since));
       const claim = makeClaim();
       const other = await attest(gate, carrier, claim, ROLE_CARRIER);
       const oneBefore = await attest(gate, inspector, claim, ROLE_INSPECTOR, { issuedAt: since - 1 });
@@ -399,15 +417,15 @@ describe("PoV core — review of 1 Dec 2026", function () {
 
     it("order of checks: role (3d) and the time window (3e–3g) come before the active period (3g2)", async function () {
       const f = await loadFixture(deployWithApps);
-      const { registry, gate, ownerA, consumer, inspector, carrier } = f;
-      await registry.connect(ownerA).setAttestorStatus(APP_A, inspector.address, AttestorStatus.SUSPENDED, "x");
+      const { registry, gate, admin, consumer, inspector, carrier } = f;
+      await registry.connect(admin).setNetworkSuspended(inspector.address, true, "x");
       const claim = makeClaim();
       const now = await time.latest();
       const wrongRole = await attest(gate, inspector, claim, ROLE_CARRIER);
       const expired = await attest(gate, inspector, claim, ROLE_INSPECTOR, { expiresAt: now + 5 });
       const other = await attest(gate, carrier, claim, ROLE_CARRIER);
       await time.increase(10);
-      await registry.connect(ownerA).setAttestorStatus(APP_A, inspector.address, AttestorStatus.ACTIVE, "ok");
+      await registry.connect(admin).setNetworkSuspended(inspector.address, false, "ok");
       expect((await verify(f, consumer, claim, [wrongRole, other])).reason).to.equal("E_ROLE_NOT_ASSIGNED");
       expect((await verify(f, consumer, claim, [expired, other])).reason).to.equal("E_EXPIRED_ATTESTATION");
     });

@@ -235,12 +235,12 @@ describeWithScripts("demo: script/lib/demo.js on a fresh deployment", function (
       expect(await f.certificate.isCanonicalSerial(bad.serial)).to.equal(false);
       expect(await f.certificate.serialUsed(s.energy.serial.registryId, bad.serial)).to.equal(false);
 
-      // 6. the period cap: 250 used of 50,000; one more unit than what is left is refused
+      // 6. the period cap: 250 used of 10,000; one more unit than what is left is refused
       const cap = by("buyback beyond the period cap");
       expect(cap.kind).to.equal("revert");
-      expect(cap.revert).to.equal(`PeriodCapExceeded(${usd(250)}, ${usd(49750) + 1n}, ${usd(50000)})`);
+      expect(cap.revert).to.equal(`PeriodCapExceeded(${usd(250)}, ${usd(9750) + 1n}, ${usd(10000)})`);
       expect(await f.reserve.withdrawnInPeriod()).to.equal(usd(250));
-      expect(await f.reserve.periodAllowance()).to.equal(usd(49750));
+      expect(await f.reserve.periodAllowance()).to.equal(usd(9750));
 
       // 7. the price bound: 250 EDSD need 500 EDM; 1 base unit less is refused
       const price = by("buyback closed below the price bound");
@@ -507,10 +507,10 @@ describeWithScripts("demo: script/lib/demo.js on a fresh deployment", function (
       expect(await f.gate.recordCount()).to.equal(12n);
       expect(second.protections.filter((p) => !p.ok)).to.deep.equal([]);
       expect(second.protections.length).to.equal(7);
-      // the period cap counts both runs' buybacks: 500 of 50,000 used
+      // the period cap counts both runs' buybacks: 500 of 10,000 used
       expect(await f.reserve.withdrawnInPeriod()).to.equal(usd(500));
       expect(second.protections.find((p) => p.name === "buyback beyond the period cap").revert)
-        .to.equal(`PeriodCapExceeded(${usd(500)}, ${usd(49500) + 1n}, ${usd(50000)})`);
+        .to.equal(`PeriodCapExceeded(${usd(500)}, ${usd(9500) + 1n}, ${usd(10000)})`);
       // the fee rate is back at 0.50% after both runs
       expect([...(await f.feeRouter.feeTerms(ethers.ZeroHash, await f.feeRouter.FEE_MILESTONE()))]).to.deep.equal([50n, 150n]);
       expect(second.energy.serial.serial).to.not.equal(f.summary.energy.serial.serial);
@@ -628,7 +628,8 @@ describeWithScripts("demo: script/lib/demo.js on a fresh deployment", function (
     });
 
     it("a reserve whose period allowance is not below one buyback cannot show the period cap: the demo fails that check and says why", async function () {
-      const { deployment } = await deployLib.deployAll(hre, { log: quiet, periodCap: ethers.parseUnits("200000", 6) });
+      // (12,000 per period with at most 10,000 per buyback: 11,750 are left after the demo's 250)
+      const { deployment } = await deployLib.deployAll(hre, { log: quiet, periodCap: ethers.parseUnits("12000", 6) });
       const summary = await demoLib.runDemo(hre, deployment, { log: quiet });
       expect(summary.ok).to.equal(false);
       const cap = summary.protections.find((p) => p.name === "buyback beyond the period cap");

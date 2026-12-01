@@ -11,8 +11,8 @@ import {ICrossDomainMessenger} from "./interfaces/ICrossDomainMessenger.sol";
 /// @notice Spec §2.4 (X-1, X-2), decision D-20: the first export path is a native OP Stack
 ///         message to Ethereum. See IPoVExporter for the integrator documentation.
 /// @dev Deployed on L2. Not upgradeable, no owner. The only privileged action is `setMirror`,
-///      once, by the deployer (the exporter and the mirror reference each other, so one of the
-///      two addresses has to be set after deployment).
+///      once, by the network admin of the gate's registry (the exporter and the mirror reference
+///      each other, so one of the two addresses has to be set after deployment).
 ///
 ///      OP Stack behaviour relied on (optimism/packages/contracts-bedrock, checked in source):
 ///        - `CrossDomainMessenger.sendMessage` records `msg.sender` (this contract) as the
@@ -65,7 +65,6 @@ contract PoVExporter is IPoVExporter {
 
     IPoVGate private immutable _gate;
     ICrossDomainMessenger private immutable _messenger;
-    address private immutable _deployer;
 
     /// @inheritdoc IPoVExporter
     address public mirror;
@@ -83,13 +82,15 @@ contract PoVExporter is IPoVExporter {
         if (address(gate_) == address(0) || address(messenger_) == address(0)) revert ZeroAddress();
         _gate = gate_;
         _messenger = messenger_;
-        _deployer = msg.sender;
     }
 
     // ─── One-time setup ─────────────────────────────────────────────────────────
     /// @inheritdoc IPoVExporter
     function setMirror(address mirror_) external {
-        if (msg.sender != _deployer) revert NotDeployer(msg.sender);
+        // The registry's network admin of the moment, not the deployer: if the mirror is not
+        // set at deployment, the power to set it follows the network admin hand-over instead of
+        // staying with a deployer key for ever.
+        if (msg.sender != _gate.registry().networkAdmin()) revert NotNetworkAdmin(msg.sender);
         if (mirror != address(0)) revert MirrorAlreadySet();
         if (mirror_ == address(0)) revert ZeroAddress();
         mirror = mirror_;

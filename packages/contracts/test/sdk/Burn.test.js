@@ -74,7 +74,8 @@ describe("SDK BurnReserveClient: buyback and burn", function () {
       totalEdmBurnedStray: 0n, totalEdmSunk: 0n, totalEdmDestroyedInSupply: 0n,
       remainingBurnCapacity: e18(400_000_000), burnCapReached: false, burnedBalance: 0n, buybackCount: 0n,
       maxBuybackAmount: MAX_BUYBACK, buybackWindow: WINDOW, periodCap: PERIOD_CAP, periodLength: PERIOD,
-      minEdmPerEdsd: MIN_EDM_PER_EDSD, withdrawnInPeriod: 0n, periodAllowance: PERIOD_CAP, paused: false,
+      minEdmPerEdsd: MIN_EDM_PER_EDSD, withdrawnInPeriod: 0n, periodAllowance: PERIOD_CAP,
+      minBuybackAmount: PERIOD_CAP / 64n, paused: false,
     });
     for (const name of Object.keys(totals).filter((k) => k !== "edsdBalance")) {
       const onChain = await f.reserve[name]();
@@ -535,29 +536,113 @@ describe("SDK BurnReserveClient: buyback and burn", function () {
       });
     });
 
-    it("openBuyback: at most 8 open at once (TooManyOpenBuybacks) and 64 per period (TooManyBuybacksInPeriod)", async function () {
+    it("openBuyback: no dust (BuybackTooSmall), at most 8 open at once (TooManyOpenBuybacks), and 64 per period — reached only together with the cap (TooManyBuybacksInPeriod)", async function () {
       const operator = as(f.operator);
-      await as(f.admin).setPeriodLimit(h.u(100_000), PERIOD);
-      for (let i = 0; i < 8; i++) await operator.openBuyback(h.u(1), f.operator.address, id("t" + i));
-      const tooMany = await expectOpenBlocked([h.u(1), f.operator.address, id("t8")], "TooManyOpenBuybacks");
-      expect(tooMany.simulationError.args).to.deep.equal({ limit: 8n });
+      // The smallest buyback is the period cap / 64: 9.375 EDSD here.
+      const min = await reader.minBuybackAmount();
+      expect(min).to.equal(PERIOD_CAP / 64n);
+      expect(min).to.equal(await f.reserve.minBuybackAmount());
+      const dust = await expectOpenBlocked([min - 1n, f.operator.address, id("dust")], "BuybackTooSmall", {
+        contains: "less than the smallest buyback (9.375 EDSD",
+      });
+      expect(dust.simulationError.args).to.deep.equal({ edsdAmount: min - 1n, min });
+      await expectOpenBlocked([1n, f.operator.address, id("dust")], "BuybackTooSmall");
 
-      // Cancel and reopen until 64 were opened in the period: cancelling gives no slot back.
+      for (let i = 0; i < 8; i++) await operator.openBuyback(min, f.operator.address, id("t" + i));
+      const tooMany = await expectOpenBlocked([min, f.operator.address, id("t8")], "TooManyOpenBuybacks");
+      expect(tooMany.simulationError.args).to.deep.equal({ limit: 8n });
+      expect(await reader.openedInPeriod()).to.equal(8n);
+
+      // Cancel and reopen until 64 were opened in the period: cancelling gives nothing back.
       await operator.approveEdsd(h.u(1000));
       for (let id_ = 1n; id_ <= 8n; id_++) await operator.cancelBuyback(id_, id("rotate"));
       for (let i = 8; i < 64; i++) {
-        const opened = await operator.openBuyback(h.u(1), f.operator.address, id("t" + i));
+        const opened = await operator.openBuyback(min, f.operator.address, id("t" + i));
         await operator.cancelBuyback(opened.id, id("rotate"));
       }
       expect(await reader.buybackCount()).to.equal(64n);
-      expect(await reader.withdrawnInPeriod()).to.equal(h.u(64));
-      // The allowance reads 0 although EDSD is left under the cap: the count is the limit.
+      expect(await reader.openedInPeriod()).to.equal(64n);
+      expect(await reader.openedInPeriod()).to.equal(await f.reserve.openedInPeriod());
+      // 64 buybacks of the smallest size ARE the cap: count and sum are reached together.
+      expect(await reader.withdrawnInPeriod()).to.equal(PERIOD_CAP);
       expect(await reader.periodAllowance()).to.equal(0n);
       expect(await reader.periodAllowance()).to.equal(await f.reserve.periodAllowance());
-      const counted = await expectOpenBlocked([h.u(1), f.operator.address, id("t64")], "TooManyBuybacksInPeriod", {
+      const counted = await expectOpenBlocked([min, f.operator.address, id("t64")], "TooManyBuybacksInPeriod", {
         contains: "64 buybacks were already opened",
       });
       expect(counted.simulationError.args).to.deep.equal({ limit: 64n });
+      // The count binds alone only when the admin raises the cap afterwards: EDSD is left under
+      // the new cap, the allowance still reads 0, and the preflight names the count.
+      await as(f.admin).setPeriodLimit(PERIOD_CAP * 2n, PERIOD);
+      expect(await reader.minBuybackAmount()).to.equal(min * 2n);
+      expect(await reader.withdrawnInPeriod()).to.equal(PERIOD_CAP);
+      expect(await reader.periodAllowance()).to.equal(0n);
+      await expectOpenBlocked([min * 2n, f.operator.address, id("t64")], "TooManyBuybacksInPeriod");
+    });
+
+    it("openBuyback: never more out than the period cap, also after the admin shortened the period (OutstandingAboveCap)", async function () {
+      const operator = as(f.operator);
+      await operator.openBuyback(h.u(400), f.operator.address, id("a"));
+      await operator.openBuyback(h.u(200), f.operator.address, id("b"));
+      expect((await reader.totals()).edsdOutstanding).to.equal(PERIOD_CAP);
+      // Window and period down to one hour: an hour later both buybacks have left the period
+      // but are still open (they keep their 7-day deadline).
+      await as(f.admin).setBuybackWindow(3600);
+      await as(f.admin).setPeriodLimit(PERIOD_CAP, 3600);
+      await time.increase(3601);
+      expect(await reader.withdrawnInPeriod()).to.equal(0n);
+      expect(await reader.openedInPeriod()).to.equal(0n);
+      expect(await reader.periodAllowance()).to.equal(0n);
+      const min = await reader.minBuybackAmount();
+      const blocked = await expectOpenBlocked([min, f.operator.address, id("c")], "OutstandingAboveCap", {
+        contains: "is out in open buybacks",
+      });
+      expect(blocked.simulationError.args).to.deep.equal({ outstanding: PERIOD_CAP, requested: min, cap: PERIOD_CAP });
+      // What came back makes room, and only that much.
+      await operator.approveEdsd(h.u(200));
+      await operator.cancelBuyback(2n, id("back"));
+      expect(await reader.periodAllowance()).to.equal(h.u(200));
+      expect((await operator.checkOpenBuyback(h.u(150), f.operator.address, id("c"))).ok).to.equal(true);
+      await expectOpenBlocked([h.u(201), f.operator.address, id("c")], "OutstandingAboveCap");
+    });
+
+    it("openBuyback: a period shut by opened-and-cancelled buybacks is explained as such, with when it reopens", async function () {
+      const operator = as(f.operator);
+      await operator.approveEdsd(h.u(1000));
+      const first = await operator.openBuyback(h.u(400), f.operator.address, id("x1"));
+      await operator.cancelBuyback(first.id, id("rotate"));
+      const second = await operator.openBuyback(h.u(200), f.operator.address, id("x2"));
+      await operator.cancelBuyback(second.id, id("rotate"));
+      expect(await reader.withdrawnInPeriod()).to.equal(PERIOD_CAP);
+      expect((await reader.totals()).edsdOutstanding).to.equal(0n);
+      const blocked = await expectOpenBlocked([h.u(100), f.operator.address, id("x3")], "PeriodCapExceeded", {
+        contains: "used up by buybacks that were opened and then CANCELLED (2: ids 1, 2, 600.0 EDSD)",
+      });
+      const openedAt = Number((await f.reserve.getBuyback(1n)).openedAt);
+      expect(blocked.shutByCancelledBuybacks).to.deep.equal({ ids: [1n, 2n], count: 2, edsd: h.u(600), reopensAt: openedAt + PERIOD + 1 });
+      expect(blocked.reason).to.contain(new Date((openedAt + PERIOD + 1) * 1000).toISOString());
+      // The views alone tell the same.
+      expect((await reader.checkOpenBuyback(h.u(100), f.operator.address, id("x3"))).shutByCancelledBuybacks).to.deep.equal(blocked.shutByCancelledBuybacks);
+      // From the announced time the chain lets it pass (the first buyback has left the period).
+      await time.increaseTo(blocked.shutByCancelledBuybacks.reopensAt);
+      expect((await operator.checkOpenBuyback(h.u(100), f.operator.address, id("x3"))).ok).to.equal(true);
+      await operator.openBuyback(h.u(100), f.operator.address, id("x3"));
+    });
+
+    it("openBuyback: a period used up by buybacks that are still open is NOT reported as shut by cancellations", async function () {
+      const operator = as(f.operator);
+      await operator.openBuyback(h.u(400), f.operator.address, id("y1"));
+      await operator.openBuyback(h.u(200), f.operator.address, id("y2"));
+      await operator.approveEdsd(h.u(200));
+      await operator.cancelBuyback(2n, id("rotate"));
+      // 400 open + 200 cancelled: 100 more fails the cap; without the cancelled one it would pass.
+      const mixed = await expectOpenBlocked([h.u(100), f.operator.address, id("y3")], "PeriodCapExceeded");
+      expect(mixed.shutByCancelledBuybacks).to.include({ count: 1, edsd: h.u(200) });
+      // 300 more would fail even without the cancelled one: no cancellation explanation.
+      const plain = await reader.checkOpenBuyback(h.u(300), f.operator.address, id("y3"), f.operator.address);
+      expect(plain.errorName).to.equal("PeriodCapExceeded");
+      expect(plain.shutByCancelledBuybacks).to.equal(undefined);
+      expect(plain.reason).to.not.contain("CANCELLED");
     });
 
     /** Same for closeBuyback. */

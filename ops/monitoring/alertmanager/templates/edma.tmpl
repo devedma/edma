@@ -1,0 +1,9 @@
+{{/* LAUNCH: base URL where ops/runbooks/ is browsable (e.g. the repository's web view). */}}
+{{ define "edma.runbook_base" }}https://git.example.invalid/edma-contracts/blob/main/{{ end }}
+
+{{ define "edma.title" }}[{{ .Status | toUpper }}{{ if eq .Status "firing" }}:{{ .Alerts.Firing | len }}{{ end }}] {{ .CommonLabels.alertname }} ({{ .CommonLabels.severity }}){{ end }}
+
+{{ define "edma.text" }}{{ range .Alerts }}*{{ .Annotations.summary }}*
+{{ .Annotations.description }}
+Runbook: {{ template "edma.runbook_base" }}{{ .Annotations.runbook_url }}
+{{ end }}{{ end }}

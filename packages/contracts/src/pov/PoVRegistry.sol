@@ -28,13 +28,14 @@ contract PoVRegistry is IPoVRegistry {
         bool active;
     }
 
-    /// @dev Three slots. Status, `activeSince` and `passCount` share the second one: it is the
+    /// @dev Three slots. Status, `admittedAt` and `passCount` share the second one: it is the
     ///      slot the gate's `attestorContext` reads and `recordPasses` writes on a PASS.
+    ///      `admittedAt` is also the start of the key's active period in the application: a key
+    ///      that left ACTIVE never returns to it (`setAttestorStatus`), so the period never restarts.
     struct AttestorRecord {
         bytes32 orgId;
         PoVTypes.AttestorStatus status; // NONE ⇔ not admitted in this application
         uint64 admittedAt;
-        uint64 activeSince;             // admission, or the last change back to ACTIVE
         uint64 passCount;
         uint64 failCount;
         uint64 reversalCount;
@@ -44,6 +45,13 @@ contract PoVRegistry is IPoVRegistry {
     struct NetworkSuspension {
         bool suspended;
         uint64 liftedAt; // zero if the key was never suspended network-wide
+    }
+
+    /// @dev One slot: the network's approval of a key for a shared fact type and the moment it
+    ///      was last given (a change from not approved to approved).
+    struct FactTypeApproval {
+        bool approved;
+        uint64 since; // zero if the key was never approved for the fact type
     }
 
     /// @inheritdoc IPoVRegistry
@@ -67,7 +75,7 @@ contract PoVRegistry is IPoVRegistry {
     mapping(bytes32 factType => bool) private _factTypes;
     mapping(bytes32 factType => mapping(bytes32 appId => bool)) private _factTypeApps;
     mapping(bytes32 factType => mapping(bytes32 purpose => bool)) private _factPurposes;
-    mapping(bytes32 factType => mapping(address attestor => bool)) private _factTypeAttestors;
+    mapping(bytes32 factType => mapping(address attestor => FactTypeApproval)) private _factTypeAttestors;
 
     // ─── Modifiers ──────────────────────────────────────────────────────────────
     modifier onlyNetworkAdmin() {
@@ -169,19 +177,31 @@ contract PoVRegistry is IPoVRegistry {
     function setFactTypeAttestor(bytes32 factType, address attestor, bool approved) external onlyNetworkAdmin {
         if (!_factTypes[factType]) revert SchemaFactTypeNotRegistered();
         if (attestor == address(0)) revert ZeroAddress();
-        _factTypeAttestors[factType][attestor] = approved;
+        FactTypeApproval storage fa = _factTypeAttestors[factType][attestor];
+        // A new approval starts a new approved period: what the key signed before this moment
+        // (in particular while the approval was withdrawn) does not count under global schemas
+        // of the fact type. Repeating the current state changes nothing but emits again.
+        if (approved && !fa.approved) fa.since = uint64(block.timestamp);
+        fa.approved = approved;
         emit FactTypeAttestorSet(factType, attestor, approved);
     }
 
     /// @inheritdoc IPoVRegistry
     function isFactTypeAttestor(bytes32 factType, address attestor) external view returns (bool) {
-        return _factTypes[factType] && _factTypeAttestors[factType][attestor];
+        return _factTypes[factType] && _factTypeAttestors[factType][attestor].approved;
     }
 
     /// @inheritdoc IPoVRegistry
-    /// @dev Lifting a suspension records the moment: whatever the key signed before it stops
-    ///      counting in every application (see `activeSince`). Repeating the current state changes
-    ///      nothing but emits again.
+    function approvedSince(bytes32 factType, address attestor) external view returns (uint64) {
+        return _factTypeAttestors[factType][attestor].since;
+    }
+
+    /// @inheritdoc IPoVRegistry
+    /// @dev Lifting a suspension records the moment (`networkSuspensionLiftedAt`): whatever the key
+    ///      signed with an `issuedAt` before it stops counting in every application (see
+    ///      `activeSince`). Repeating the current state changes nothing but emits again.
+    ///      RESIDUAL, see IPoVRegistry.setNetworkSuspended: `issuedAt` is chosen by the signer, so
+    ///      a signature made during the suspension and post-dated beyond the lift is honoured.
     function setNetworkSuspended(address attestor, bool suspended, string calldata reason) external onlyNetworkAdmin {
         if (attestor == address(0)) revert ZeroAddress();
         NetworkSuspension storage ns = _networkSuspended[attestor];
@@ -306,7 +326,6 @@ contract PoVRegistry is IPoVRegistry {
         a.orgId = orgId;
         a.status = PoVTypes.AttestorStatus.ACTIVE;
         a.admittedAt = uint64(block.timestamp);
-        a.activeSince = uint64(block.timestamp);
         for (uint256 i = 0; i < roles.length; ++i) {
             if (roles[i] == bytes32(0)) revert ZeroValue();
             _roles[appId][attestor][roles[i]] = true;
@@ -325,10 +344,14 @@ contract PoVRegistry is IPoVRegistry {
         AttestorRecord storage a = _attestors[appId][attestor];
         if (a.status == PoVTypes.AttestorStatus.NONE) revert AttestorNotFound();
         if (a.status == PoVTypes.AttestorStatus.REVOKED) revert AttestorIsRevoked();
-        // Back to ACTIVE: a new active period starts. What the key signed before this moment
-        // (while it was suspended, or earlier) is not honoured by the gate any more.
+        // A key that left ACTIVE never returns to it. The gate can compare an attestation's
+        // `issuedAt` with the start of an active period, but `issuedAt` is written by the signer:
+        // a key that signs while suspended and post-dates the signature would be honoured after
+        // a reinstatement. So there is no reinstatement: the organisation is admitted again with
+        // a NEW key (`admitAttestor`), one it generates for the purpose and that whoever held
+        // the suspended key never had.
         if (status == PoVTypes.AttestorStatus.ACTIVE && a.status != PoVTypes.AttestorStatus.ACTIVE) {
-            a.activeSince = uint64(block.timestamp);
+            revert ReinstatementNotAllowed();
         }
         a.status = status;
         emit AttestorStatusChanged(appId, attestor, status, reason);
@@ -431,12 +454,17 @@ contract PoVRegistry is IPoVRegistry {
     function activeSince(bytes32 appId, address attestor) external view returns (uint64) {
         AttestorRecord storage a = _attestors[appId][attestor];
         if (a.status == PoVTypes.AttestorStatus.NONE) return 0;
-        return _later(a.activeSince, _networkSuspended[attestor].liftedAt);
+        return _later(a.admittedAt, _networkSuspended[attestor].liftedAt);
+    }
+
+    /// @inheritdoc IPoVRegistry
+    function networkSuspensionLiftedAt(address attestor) external view returns (uint64) {
+        return _networkSuspended[attestor].liftedAt;
     }
 
     /// @inheritdoc IPoVRegistry
     /// @dev Storage read per call: the attestor's two first slots, the network suspension slot,
-    ///      the role flag, and (only for a global schema) the fact-type approval.
+    ///      the role flag, and (only for a global schema) the fact-type approval slot.
     function attestorContext(
         bytes32 appId,
         address attestor,
@@ -462,8 +490,15 @@ contract PoVRegistry is IPoVRegistry {
         orgId = a.orgId;
         networkSuspended = ns.suspended;
         holdsRole = _roles[appId][attestor][role];
-        networkApproved = sharedFactType == bytes32(0) || _factTypeAttestors[sharedFactType][attestor];
-        activeSince_ = _later(a.activeSince, ns.liftedAt);
+        activeSince_ = _later(a.admittedAt, ns.liftedAt);
+        if (sharedFactType == bytes32(0)) {
+            networkApproved = true;
+        } else {
+            FactTypeApproval storage fa = _factTypeAttestors[sharedFactType][attestor];
+            networkApproved = fa.approved;
+            // Shared fact: the network's approval has its own period, and the latest start wins.
+            activeSince_ = _later(activeSince_, fa.since);
+        }
     }
 
     /// @inheritdoc IPoVRegistry

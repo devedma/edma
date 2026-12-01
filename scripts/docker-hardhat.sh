@@ -19,10 +19,23 @@
 #            `ops-bedrock_default` and forwards 127.0.0.1:9545 → l2:8545, so the `edma_devnet`
 #            network of hardhat.config.js (http://127.0.0.1:9545) works unchanged.
 #            Add `--network edma_devnet` to the hardhat arguments yourself.
+#   --network <docker network>
+#            Join an existing Docker network other than the devnet's (for example a rehearsal
+#            chain's Compose network), so service names resolve: use them in --env values such as
+#            EDMA_TESTNET_RPC_URL=http://l2-el:8545. No port forwarder is started. Cannot be
+#            combined with --devnet (a container joins one network here). Not to be confused with
+#            Hardhat's own `--network <name>`, which goes AFTER the `--`.
+#            In every mode the container also gets `host.docker.internal` (on Linux hosts through
+#            `--add-host host.docker.internal:host-gateway`; Docker Desktop provides it anyway),
+#            so ports published on the host are reachable the same way on both.
 #   --out <host-dir>
 #            The container's copy of the sources is read-only and thrown away, so scripts
 #            cannot write into the repository. This mounts <host-dir> (created if missing)
 #            writable at /out and sets EDMA_OUT_DIR=/out for the scripts.
+#   --artifacts
+#            With --out: after a successful run, copy the compiled artifacts (artifacts/src, without
+#            build-info) to <host-dir>/artifacts, for tooling that deploys with plain ethers and
+#            has no compiler (testnet/smoke uses it for the stand-in L1 EDM). Use with `-- compile`.
 #   --env NAME=VALUE
 #            Set an environment variable for Hardhat (repeatable),
 #            e.g. --env EDMA_ADDRESSES=/out/addresses.json
@@ -30,15 +43,23 @@
 # Passed through from the caller's environment when set (by name, so a value such as a private
 # key never appears on a command line): REPORT_GAS and the variables of script/Deploy.s.js —
 #   ADMIN_ADDRESS ALLOW_EOA_ADMIN ADMIN_DELAY TREASURY_ADDRESS GUARDIAN_ADDRESS OPERATOR_ADDRESS
+#   REDEEMER_ADDRESS ALLOW_EXPORTER_WITHOUT_MIRROR
 #   APP_OWNER_ADDRESS EDM_ADDRESS BURN_MAX_BUYBACK_EDSD BURN_BUYBACK_WINDOW_SECONDS
 #   BURN_PERIOD_CAP_EDSD BURN_PERIOD_SECONDS BURN_MIN_EDM_PER_EDSD ENERGY_REGISTRIES
 #   ENERGY_PROGRAMMES EDMA_DEMO_ATTESTORS EDMA_L1_RPC_URL EDMA_L1_MESSENGER EDMA_L1_DEPLOYER_KEY
-#   EDMA_L2_MESSENGER, and the public networks of hardhat.config.js:
+#   EDMA_L2_MESSENGER L1_EDSD_ADMIN_ADDRESS L1_EDSD_GUARDIAN_ADDRESS L1_EDSD_ADMIN_DELAY,
+#   the variables of script/bridge —
+#   L1_STANDARD_BRIDGE L2_STANDARD_BRIDGE EDSD_ADDRESS L1_EDSD_NAME L1_EDSD_SYMBOL L1_EDM_ADDRESS
+#   L2_EDM_NAME L2_EDM_SYMBOL EDM_BURN_LEDGER BRIDGE_L2_DEPLOYER_KEY BRIDGE_DEV_INDEX
+#   BRIDGE_PROOF_STEP, and the public networks of hardhat.config.js:
 #   EDMA_TESTNET_RPC_URL EDMA_TESTNET_DEPLOYER_KEY EDMA_MAINNET_RPC_URL EDMA_MAINNET_DEPLOYER_KEY
 # An --env NAME=VALUE overrides a passed-through variable of the same name.
 #
 # The repository's deployments/ directory is visible to scripts (read-only copy) at
 # <repo root>/deployments, where script/demo.js looks for addresses.
+#
+# The repository's ops/ directory (runbooks, monitoring) is mounted read-only at /ops, with
+# EDMA_OPS_DIR=/ops and EDMA_RUNBOOKS_DIR=/ops/runbooks (read by test/ops/00-runbooks.meta.test.js).
 #
 # The SDK: packages/sdk is mounted read-only at /sdk and EDMA_SDK_DIR=/sdk is set (only when
 # packages/sdk exists). It is the live directory, not a copy: /sdk/dist is whatever
@@ -55,6 +76,8 @@
 #   scripts/docker-hardhat.sh --devnet --out /tmp/edma-out -- run script/Deploy.s.js --network edma_devnet
 #   scripts/docker-hardhat.sh --devnet --out /tmp/edma-out -- run script/demo.js --network edma_devnet
 #   scripts/docker-hardhat.sh --only "src test script" -- test        # the full suite, with test/deploy
+#   scripts/docker-hardhat.sh --network edma-rehearsal_default --out /tmp/o \
+#       --env EDMA_TESTNET_RPC_URL=http://l2-el:8545 -- run script/Deploy.s.js --network edma_testnet
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -62,11 +85,13 @@ CONTRACTS="$ROOT/packages/contracts"
 DEVNET_NETWORK="ops-bedrock_default"
 ONLY="src test script"
 DEVNET=false
+NETWORK=""
 OUT_DIR=""
+ARTIFACTS=false
 ENV_ARGS=()
 
 usage() {
-  echo "usage: $0 [--only \"<paths>\"] [--devnet] [--out <host-dir>] [--env NAME=VALUE]... -- <hardhat arguments>" >&2
+  echo "usage: $0 [--only \"<paths>\"] [--devnet | --network <docker network>] [--out <host-dir> [--artifacts]] [--env NAME=VALUE]... -- <hardhat arguments>" >&2
   exit 2
 }
 
@@ -77,9 +102,14 @@ while [ $# -gt 0 ]; do
       ONLY="$2"; shift 2 ;;
     --devnet)
       DEVNET=true; shift ;;
+    --network)
+      [ $# -ge 2 ] || { echo "--network needs the name of a Docker network" >&2; usage; }
+      NETWORK="$2"; shift 2 ;;
     --out)
       [ $# -ge 2 ] || { echo "--out needs a directory" >&2; usage; }
       OUT_DIR="$2"; shift 2 ;;
+    --artifacts)
+      ARTIFACTS=true; shift ;;
     --env)
       [ $# -ge 2 ] || { echo "--env needs NAME=VALUE" >&2; usage; }
       case "$2" in
@@ -102,7 +132,21 @@ if ! docker volume inspect edma-contracts-work >/dev/null 2>&1; then
   exit 1
 fi
 
-DOCKER_ARGS=()
+# Linux hosts have no host.docker.internal unless asked for; on Docker Desktop this is harmless.
+DOCKER_ARGS=(--add-host host.docker.internal:host-gateway)
+
+if $DEVNET && [ -n "$NETWORK" ]; then
+  echo "--devnet and --network cannot be combined (the container joins one network)." >&2
+  exit 2
+fi
+
+if [ -n "$NETWORK" ]; then
+  if ! docker network inspect "$NETWORK" >/dev/null 2>&1; then
+    echo "Docker network '$NETWORK' does not exist (docker network ls shows the names)." >&2
+    exit 1
+  fi
+  DOCKER_ARGS+=(--network "$NETWORK")
+fi
 
 if $DEVNET; then
   if ! docker network inspect "$DEVNET_NETWORK" >/dev/null 2>&1; then
@@ -111,6 +155,11 @@ if $DEVNET; then
     exit 1
   fi
   DOCKER_ARGS+=(--network "$DEVNET_NETWORK")
+fi
+
+if $ARTIFACTS && [ -z "$OUT_DIR" ]; then
+  echo "--artifacts needs --out <host-dir> (the artifacts are copied there)." >&2
+  exit 2
 fi
 
 if [ -n "$OUT_DIR" ]; then
@@ -123,6 +172,13 @@ if [ -d "$ROOT/deployments" ]; then
   DOCKER_ARGS+=(-v "$ROOT/deployments":/host-deployments:ro)
 fi
 
+# The operations directory (runbooks, monitoring), read-only at /ops: test/ops/00-runbooks.meta.test.js
+# finds the runbooks through EDMA_RUNBOOKS_DIR (no `--out ops/runbooks` needed any more; that
+# older form still works).
+if [ -d "$ROOT/ops" ]; then
+  DOCKER_ARGS+=(-v "$ROOT/ops":/ops:ro -e EDMA_OPS_DIR=/ops -e EDMA_RUNBOOKS_DIR=/ops/runbooks)
+fi
+
 SDK_DIR="$ROOT/packages/sdk"
 if [ -d "$SDK_DIR" ]; then
   DOCKER_ARGS+=(-v "$SDK_DIR":/sdk:ro -e EDMA_SDK_DIR=/sdk)
@@ -132,10 +188,14 @@ fi
 # visible in the process list.
 for name in REPORT_GAS \
     ADMIN_ADDRESS ALLOW_EOA_ADMIN ADMIN_DELAY TREASURY_ADDRESS GUARDIAN_ADDRESS OPERATOR_ADDRESS \
+    REDEEMER_ADDRESS ALLOW_EXPORTER_WITHOUT_MIRROR \
     APP_OWNER_ADDRESS EDM_ADDRESS BURN_MAX_BUYBACK_EDSD BURN_BUYBACK_WINDOW_SECONDS \
     BURN_PERIOD_CAP_EDSD BURN_PERIOD_SECONDS BURN_MIN_EDM_PER_EDSD ENERGY_REGISTRIES \
     ENERGY_PROGRAMMES EDMA_DEMO_ATTESTORS EDMA_L1_RPC_URL EDMA_L1_MESSENGER EDMA_L1_DEPLOYER_KEY \
-    EDMA_L2_MESSENGER \
+    EDMA_L2_MESSENGER L1_EDSD_ADMIN_ADDRESS L1_EDSD_GUARDIAN_ADDRESS L1_EDSD_ADMIN_DELAY \
+    L1_STANDARD_BRIDGE L2_STANDARD_BRIDGE EDSD_ADDRESS L1_EDSD_NAME L1_EDSD_SYMBOL L1_EDM_ADDRESS \
+    L2_EDM_NAME L2_EDM_SYMBOL EDM_BURN_LEDGER BRIDGE_L2_DEPLOYER_KEY BRIDGE_DEV_INDEX \
+    BRIDGE_PROOF_STEP \
     EDMA_TESTNET_RPC_URL EDMA_TESTNET_DEPLOYER_KEY EDMA_MAINNET_RPC_URL EDMA_MAINNET_DEPLOYER_KEY; do
   if [ -n "${!name:-}" ]; then
     export "$name"
@@ -152,6 +212,7 @@ docker run --rm \
   -v "$CONTRACTS":/host:ro \
   -e ONLY="$ONLY" \
   -e EDMA_DEVNET="$DEVNET" \
+  -e EDMA_COPY_ARTIFACTS="$ARTIFACTS" \
   -e NODE_PATH=/deps/node_modules \
   node:22 bash -c '
     set -e
@@ -199,5 +260,9 @@ docker run --rm \
 
     set +e
     npx hardhat "$@" 2>&1 | grep -v "^npm notice" | grep -v "injected env"
-    exit ${PIPESTATUS[0]}
+    rc=${PIPESTATUS[0]}
+    if [ "$EDMA_COPY_ARTIFACTS" = "true" ] && [ "$rc" -eq 0 ] && [ -d artifacts/src ]; then
+      mkdir -p /out/artifacts && cp -r artifacts/src /out/artifacts/ && echo "artifacts copied to the --out directory (artifacts/src)"
+    fi
+    exit $rc
   ' _ "$@"

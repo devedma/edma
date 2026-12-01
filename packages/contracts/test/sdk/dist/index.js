@@ -12,6 +12,9 @@
 //   burn.ts      BurnReserveClient: EDM buyback and burn
 //   energy.ts    EnergyClient: devices, meter windows, ETT, CLE and GRO certificates
 //   export.ts    ExporterClient (L2) and MirrorClient (L1): PoV records on Ethereum
+//   bridge.ts    EdsdBridgeClient (EDSD ↔ Ethereum) and EdmClient (L2EDM + L1EDMBurnLedger)
+//   opstack.ts   the OP Stack contracts the bridge tokens use; withdrawal hashes and stages
+//   deployment.ts  reading deployments/<network>/addresses.json (every client's fromDeployment)
 //   abis.ts      the ABIs, generated from the compiled contracts
 var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
     if (k2 === undefined) k2 = k;
@@ -28,8 +31,9 @@ var __exportStar = (this && this.__exportStar) || function(m, exports) {
     for (var p in m) if (p !== "default" && !Object.prototype.hasOwnProperty.call(exports, p)) __createBinding(exports, m, p);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.explainReason = exports.outcomeName = exports.interfaceOf = exports.EdmaRevertError = exports.REASONS = exports.CONTRACT_NAMES = exports.minEdmFor = exports.impliedPrice = exports.SerialNotCanonicalError = exports.assertCanonicalSerial = exports.canonicalSerial = exports.serialProblem = exports.isCanonicalSerial = exports.MAX_SERIAL_LENGTH = exports.maxKWhOf = exports.carbonFactOf = exports.carbonSubjectOf = exports.bindFactOf = exports.bindSubjectOf = exports.meterFactOf = exports.meterSubjectOf = exports.serialKeyOf = exports.serialHashOf = exports.receiptIdOf = exports.recordIdOf = exports.recordHashOf = exports.attestorsHashOf = exports.RECORD_VERSION = exports.RECORD_TYPEHASH = exports.RECORD_TYPE = exports.idOf = exports.uniquenessKeyOf = exports.subjectOf = exports.normalizeBillOfLading = exports.billOfLadingFactHash = exports.povHashOf = exports.sortedSet = exports.canonicalJson = exports.requireConsumer = exports.isSignedFor = exports.recoverAttestor = exports.attestationDigest = exports.domainSeparator = exports.povDomain = exports.POV_DOMAIN_VERSION = exports.POV_DOMAIN_NAME = exports.ATTESTATION_TYPES = exports.ATTESTATION_TYPEHASH = exports.ATTESTATION_TYPE = exports.AttestorSigner = void 0;
-exports.MirrorClient = exports.ExporterClient = exports.EnergyClient = exports.BurnReserveClient = exports.RegistryClient = exports.simulateVerifyAs = exports.GateClient = exports.EdmaClient = exports.roleId = exports.DEFAULT_ADMIN_ROLE = exports.CONTRACT_ROLES = exports.RoleAdmin = exports.contractOf = exports.ContractClient = exports.plainValue = exports.eventSignatures = exports.findEvent = exports.decodeLogs = exports.decodeLog = exports.knownErrorSignatures = exports.isRevert = exports.extractRevertData = exports.decodeError = exports.decodeErrorData = exports.describeOutcome = void 0;
+exports.REASONS = exports.OP_STACK_CONTRACT_NAMES = exports.CONTRACT_NAMES = exports.minEdmFor = exports.impliedPrice = exports.SerialNotCanonicalError = exports.assertCanonicalSerial = exports.canonicalSerial = exports.serialProblem = exports.isCanonicalSerial = exports.MAX_SERIAL_LENGTH = exports.maxKWhOf = exports.carbonFactOf = exports.carbonSubjectOf = exports.bindFactOf = exports.bindSubjectOf = exports.meterFactOf = exports.meterSubjectOf = exports.serialKeyOf = exports.fitsSerialFormat = exports.sameSerialKey = exports.serialKeyHashOf = exports.serialHashOf = exports.receiptIdOf = exports.recordIdOf = exports.recordHashOf = exports.attestorsHashOf = exports.RECORD_VERSION = exports.RECORD_TYPEHASH = exports.RECORD_TYPE = exports.idOf = exports.uniquenessKeyOf = exports.subjectOf = exports.normalizeBillOfLading = exports.billOfLadingFactHash = exports.povHashOf = exports.sortedSet = exports.canonicalJson = exports.requireConsumer = exports.isSignedFor = exports.recoverAttestor = exports.attestationDigest = exports.domainSeparator = exports.povDomain = exports.POV_DOMAIN_VERSION = exports.POV_DOMAIN_NAME = exports.ATTESTATION_TYPES = exports.ATTESTATION_TYPEHASH = exports.ATTESTATION_TYPE = exports.AttestorSigner = void 0;
+exports.DeploymentKeyError = exports.withdrawalStatus = exports.parseWithdrawals = exports.decodeWithdrawalMessage = exports.decodeVersionedNonce = exports.hashCrossDomainMessage = exports.hashWithdrawal = exports.GAME_STATUS = exports.OP_STACK_ABIS = exports.DISPUTE_GAME_ABI = exports.OPTIMISM_PORTAL_ABI = exports.L2_TO_L1_MESSAGE_PASSER_ABI = exports.CROSS_DOMAIN_MESSENGER_ABI = exports.STANDARD_BRIDGE_ABI = exports.DEFAULT_BRIDGE_GAS_LIMIT = exports.L2_TO_L1_MESSAGE_PASSER = exports.L2_CROSS_DOMAIN_MESSENGER = exports.L2_STANDARD_BRIDGE = exports.BridgeRefusedError = exports.EdmClient = exports.EdsdBridgeClient = exports.MirrorClient = exports.ExporterClient = exports.EnergyClient = exports.BurnReserveClient = exports.RegistryClient = exports.simulateVerifyAs = exports.GateClient = exports.EdmaClient = exports.roleId = exports.DEFAULT_ADMIN_ROLE = exports.CONTRACT_ROLES = exports.RoleAdmin = exports.contractOf = exports.ContractClient = exports.plainValue = exports.eventSignatures = exports.findEvent = exports.decodeLogs = exports.decodeLog = exports.knownErrorSignatures = exports.isRevert = exports.extractRevertData = exports.decodeError = exports.decodeErrorData = exports.describeOutcome = exports.explainReason = exports.outcomeName = exports.interfaceOf = exports.EdmaRevertError = void 0;
+exports.edmAddressesFromDeployment = exports.edsdBridgeAddressesFromDeployment = exports.optionalDeploymentAddress = exports.deploymentAddress = void 0;
 __exportStar(require("./types"), exports);
 __exportStar(require("./abis"), exports);
 var signer_1 = require("./signer");
@@ -62,6 +66,9 @@ Object.defineProperty(exports, "recordHashOf", { enumerable: true, get: function
 Object.defineProperty(exports, "recordIdOf", { enumerable: true, get: function () { return evidence_1.recordIdOf; } });
 Object.defineProperty(exports, "receiptIdOf", { enumerable: true, get: function () { return evidence_1.receiptIdOf; } });
 Object.defineProperty(exports, "serialHashOf", { enumerable: true, get: function () { return evidence_1.serialHashOf; } });
+Object.defineProperty(exports, "serialKeyHashOf", { enumerable: true, get: function () { return evidence_1.serialKeyHashOf; } });
+Object.defineProperty(exports, "sameSerialKey", { enumerable: true, get: function () { return evidence_1.sameSerialKey; } });
+Object.defineProperty(exports, "fitsSerialFormat", { enumerable: true, get: function () { return evidence_1.fitsSerialFormat; } });
 Object.defineProperty(exports, "serialKeyOf", { enumerable: true, get: function () { return evidence_1.serialKeyOf; } });
 Object.defineProperty(exports, "meterSubjectOf", { enumerable: true, get: function () { return evidence_1.meterSubjectOf; } });
 Object.defineProperty(exports, "meterFactOf", { enumerable: true, get: function () { return evidence_1.meterFactOf; } });
@@ -80,6 +87,7 @@ Object.defineProperty(exports, "impliedPrice", { enumerable: true, get: function
 Object.defineProperty(exports, "minEdmFor", { enumerable: true, get: function () { return evidence_1.minEdmFor; } });
 var decode_1 = require("./decode");
 Object.defineProperty(exports, "CONTRACT_NAMES", { enumerable: true, get: function () { return decode_1.CONTRACT_NAMES; } });
+Object.defineProperty(exports, "OP_STACK_CONTRACT_NAMES", { enumerable: true, get: function () { return decode_1.OP_STACK_CONTRACT_NAMES; } });
 Object.defineProperty(exports, "REASONS", { enumerable: true, get: function () { return decode_1.REASONS; } });
 Object.defineProperty(exports, "EdmaRevertError", { enumerable: true, get: function () { return decode_1.EdmaRevertError; } });
 Object.defineProperty(exports, "interfaceOf", { enumerable: true, get: function () { return decode_1.interfaceOf; } });
@@ -118,4 +126,32 @@ Object.defineProperty(exports, "EnergyClient", { enumerable: true, get: function
 var export_1 = require("./export");
 Object.defineProperty(exports, "ExporterClient", { enumerable: true, get: function () { return export_1.ExporterClient; } });
 Object.defineProperty(exports, "MirrorClient", { enumerable: true, get: function () { return export_1.MirrorClient; } });
+var bridge_1 = require("./bridge");
+Object.defineProperty(exports, "EdsdBridgeClient", { enumerable: true, get: function () { return bridge_1.EdsdBridgeClient; } });
+Object.defineProperty(exports, "EdmClient", { enumerable: true, get: function () { return bridge_1.EdmClient; } });
+Object.defineProperty(exports, "BridgeRefusedError", { enumerable: true, get: function () { return bridge_1.BridgeRefusedError; } });
+var opstack_1 = require("./opstack");
+Object.defineProperty(exports, "L2_STANDARD_BRIDGE", { enumerable: true, get: function () { return opstack_1.L2_STANDARD_BRIDGE; } });
+Object.defineProperty(exports, "L2_CROSS_DOMAIN_MESSENGER", { enumerable: true, get: function () { return opstack_1.L2_CROSS_DOMAIN_MESSENGER; } });
+Object.defineProperty(exports, "L2_TO_L1_MESSAGE_PASSER", { enumerable: true, get: function () { return opstack_1.L2_TO_L1_MESSAGE_PASSER; } });
+Object.defineProperty(exports, "DEFAULT_BRIDGE_GAS_LIMIT", { enumerable: true, get: function () { return opstack_1.DEFAULT_BRIDGE_GAS_LIMIT; } });
+Object.defineProperty(exports, "STANDARD_BRIDGE_ABI", { enumerable: true, get: function () { return opstack_1.STANDARD_BRIDGE_ABI; } });
+Object.defineProperty(exports, "CROSS_DOMAIN_MESSENGER_ABI", { enumerable: true, get: function () { return opstack_1.CROSS_DOMAIN_MESSENGER_ABI; } });
+Object.defineProperty(exports, "L2_TO_L1_MESSAGE_PASSER_ABI", { enumerable: true, get: function () { return opstack_1.L2_TO_L1_MESSAGE_PASSER_ABI; } });
+Object.defineProperty(exports, "OPTIMISM_PORTAL_ABI", { enumerable: true, get: function () { return opstack_1.OPTIMISM_PORTAL_ABI; } });
+Object.defineProperty(exports, "DISPUTE_GAME_ABI", { enumerable: true, get: function () { return opstack_1.DISPUTE_GAME_ABI; } });
+Object.defineProperty(exports, "OP_STACK_ABIS", { enumerable: true, get: function () { return opstack_1.OP_STACK_ABIS; } });
+Object.defineProperty(exports, "GAME_STATUS", { enumerable: true, get: function () { return opstack_1.GAME_STATUS; } });
+Object.defineProperty(exports, "hashWithdrawal", { enumerable: true, get: function () { return opstack_1.hashWithdrawal; } });
+Object.defineProperty(exports, "hashCrossDomainMessage", { enumerable: true, get: function () { return opstack_1.hashCrossDomainMessage; } });
+Object.defineProperty(exports, "decodeVersionedNonce", { enumerable: true, get: function () { return opstack_1.decodeVersionedNonce; } });
+Object.defineProperty(exports, "decodeWithdrawalMessage", { enumerable: true, get: function () { return opstack_1.decodeWithdrawalMessage; } });
+Object.defineProperty(exports, "parseWithdrawals", { enumerable: true, get: function () { return opstack_1.parseWithdrawals; } });
+Object.defineProperty(exports, "withdrawalStatus", { enumerable: true, get: function () { return opstack_1.withdrawalStatus; } });
+var deployment_1 = require("./deployment");
+Object.defineProperty(exports, "DeploymentKeyError", { enumerable: true, get: function () { return deployment_1.DeploymentKeyError; } });
+Object.defineProperty(exports, "deploymentAddress", { enumerable: true, get: function () { return deployment_1.deploymentAddress; } });
+Object.defineProperty(exports, "optionalDeploymentAddress", { enumerable: true, get: function () { return deployment_1.optionalDeploymentAddress; } });
+Object.defineProperty(exports, "edsdBridgeAddressesFromDeployment", { enumerable: true, get: function () { return deployment_1.edsdBridgeAddressesFromDeployment; } });
+Object.defineProperty(exports, "edmAddressesFromDeployment", { enumerable: true, get: function () { return deployment_1.edmAddressesFromDeployment; } });
 //# sourceMappingURL=index.js.map

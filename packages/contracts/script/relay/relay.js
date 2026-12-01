@@ -1,9 +1,13 @@
 #!/usr/bin/env node
-// EDMA L2 → L1 relayer: proves and finalizes OP Stack withdrawals so that messages sent by
-// PoVExporter on L2 reach PoVMirror on L1. See README.md in this directory.
+// EDMA L2 → L1 relayer: proves and finalizes OP Stack withdrawals so that messages sent on L2
+// reach their target on L1 — PoVExporter → PoVMirror, EDSD through the StandardBridge → L1EDSD,
+// L2EDM.reportBurned → L1EDMBurnLedger. See README.md in this directory.
 //
 //   node relay.js [options] <l2 tx hash>...
 //   node relay.js [options] --all-pending
+//
+// Works against two generations of the L1 contracts and finds out by itself which one it faces
+// (lib.js, "Two generations"; `probeGeneration` and `gameKind` below).
 //
 // Every stage first reads the chain and does only what is still missing, so the script can be
 // stopped and started again at any point (and run by several people at once: the worst case is
@@ -18,7 +22,12 @@ const L = require("./lib");
 // ─── Options ─────────────────────────────────────────────────────────────────
 const USAGE = `usage: relay.js [options] <l2 tx hash>... | --all-pending
 
-  --all-pending           relay every message PoVExporter has sent (scans its events on L2)
+  --all-pending           relay every message of the known sources (scans their events on L2):
+                            export       PoVExporter: records, statuses, attestor lists
+                            edsd-bridge  L2StandardBridge ERC-20 withdrawals of the EDSD token
+                            edm-burn     L2EDM.BurnReported (the burn counter for L1EDMBurnLedger)
+                          a source whose contract address is not known is skipped, and said so
+  --sources <a,b,...>     limit --all-pending to these sources (default: all three)
   --from-block <n>        first L2 block of that scan (default: the deployment's blockNumber, else 0)
   --l1-rpc <url>          L1 RPC            (env EDMA_L1_RPC_URL, default http://l1:8545)
   --l2-rpc <url>          L2 RPC            (env EDMA_L2_RPC_URL, default http://l2:8545)
@@ -28,6 +37,14 @@ const USAGE = `usage: relay.js [options] <l2 tx hash>... | --all-pending
   --l1-messenger <addr>   L1CrossDomainMessenger     (default: from the deployment file)
   --portal <address>      OptimismPortal on L1       (default: read from the L1 messenger)
   --mirror <address>      PoVMirror on L1            (default: from the deployment file)
+  --bridge <file>         bridge-addresses.json of script/bridge (env EDMA_BRIDGE_ADDRESSES): L1EDSD, L2EDM, ledger
+  --edsd <address>        EDSD on L2                 (default: contracts.EDSD of the deployment file)
+  --l1-edsd <address>     L1EDSD on L1               (default: from the bridge file)
+  --l2-edm <address>      L2EDM on L2                (default: from the bridge file, else the deployment's
+                                                      EDM when it answers BURN_LEDGER())
+  --rollup-config <file>  rollup.json of the L2 (env EDMA_ROLLUP_CONFIG): genesis time, block time and
+                          genesis block, to turn the L2 timestamp of a super-root game into a block number
+                          (default: read from L2 blocks 0 and 1, which holds for a chain that starts at 0)
   --status                read-only: print where every withdrawal stands, send nothing
   --no-wait               do what can be done now and exit instead of waiting (exit code 3 if not finished)
   --dump <file>           write everything that was computed (withdrawals, proofs, gas) as JSON
@@ -36,6 +53,8 @@ const USAGE = `usage: relay.js [options] <l2 tx hash>... | --all-pending
 
   The L1 key is read from EDMA_L1_RELAYER_KEY. On the local devnet (L1 chain 900) it defaults to
   account 9 of the public test mnemonic.`;
+
+const SOURCES = ["export", "edsd-bridge", "edm-burn"];
 
 function parseArgs(argv) {
   const o = { txs: [], allPending: false, status: false, noWait: false, poll: 6, gasBuffer: 25 };
@@ -57,6 +76,12 @@ function parseArgs(argv) {
     else if (a === "--l1-messenger") o.l1Messenger = value(i++, a);
     else if (a === "--portal") o.portal = value(i++, a);
     else if (a === "--mirror") o.mirror = value(i++, a);
+    else if (a === "--bridge") o.bridge = value(i++, a);
+    else if (a === "--edsd") o.edsd = value(i++, a);
+    else if (a === "--l1-edsd") o.l1Edsd = value(i++, a);
+    else if (a === "--l2-edm") o.l2Edm = value(i++, a);
+    else if (a === "--sources") o.sources = value(i++, a).split(",").map((x) => x.trim()).filter(Boolean);
+    else if (a === "--rollup-config") o.rollupConfig = value(i++, a);
     else if (a === "--dump") o.dump = value(i++, a);
     else if (a === "--poll") o.poll = Number(value(i++, a));
     else if (a === "--gas-buffer") o.gasBuffer = Number(value(i++, a));
@@ -65,6 +90,13 @@ function parseArgs(argv) {
   }
   if (!Number.isFinite(o.poll) || o.poll <= 0) throw new Error("--poll needs a positive number");
   if (!Number.isFinite(o.gasBuffer) || o.gasBuffer < 0) throw new Error("--gas-buffer needs a number ≥ 0");
+  for (const name of ["exporter", "l1Messenger", "portal", "mirror", "edsd", "l1Edsd", "l2Edm"]) {
+    if (o[name] !== undefined && !ethers.isAddress(o[name])) throw new Error(`not an address: ${o[name]}`);
+  }
+  if (o.sources) {
+    for (const x of o.sources) if (!SOURCES.includes(x)) throw new Error(`unknown source: ${x} (known: ${SOURCES.join(", ")})`);
+    if (o.sources.length === 0) throw new Error("--sources needs at least one source");
+  }
   return o;
 }
 
@@ -80,6 +112,7 @@ const fmtDuration = (ms) => {
   return s >= 60 ? `${Math.floor(s / 60)} min ${s % 60} s` : `${s} s`;
 };
 const firstLine = (e) => String((e && (e.shortMessage || e.message)) || e).split("\n")[0];
+const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
 
 const timings = [];
 async function timed(name, fn) {
@@ -127,6 +160,105 @@ function loadDeployment(file) {
   return { file: null, json: null };
 }
 
+/// Which generation of the L1 contracts this portal belongs to, found by calling it:
+///   "registry"  the portal names an AnchorStateRegistry that answers the game predicates
+///               (op-contracts v9: prefixed errors, the registry decides which games count)
+///   "portal"    it does not (October 2024: the portal itself holds game type and blacklist)
+/// The version string is read for the log only.
+async function probeGeneration(portal, l1, makeRegistry = (address) => new ethers.Contract(address, L.ANCHOR_STATE_REGISTRY_ABI, l1)) {
+  let registryAddr = null;
+  try {
+    registryAddr = await portal.anchorStateRegistry();
+  } catch (_) { /* October 2024: no such function */ }
+  if (registryAddr && registryAddr !== ethers.ZeroAddress) {
+    const registry = makeRegistry(registryAddr);
+    try {
+      await registry.respectedGameType();
+      await registry.retirementTimestamp();
+      return { generation: "registry", registry, registryAddr };
+    } catch (_) { /* an address that is not a registry we know: treat the portal as the authority */ }
+  }
+  return { generation: "portal", registry: null, registryAddr: null };
+}
+
+/// Everything the stage functions need (the relayer's own run and the keeper's L1 leg build the
+/// same thing): contracts, the portal's parameters and which generation it is.
+///   p: { o, l1, l2, signer (null = read-only), l1Messenger (address or null), portal (address or null) }
+async function makeContext(p) {
+  const { o, l1, l2, signer } = p;
+  const [l1ChainId, l2ChainId] = [(await l1.getNetwork()).chainId, (await l2.getNetwork()).chainId];
+  const runner = signer || l1;
+  const messenger = p.l1Messenger ? new ethers.Contract(p.l1Messenger, L.MESSENGER_ABI, runner) : null;
+  let portalAddr = p.portal;
+  if (!portalAddr) {
+    if (!messenger) throw new Error("give the L1 messenger or the portal address");
+    portalAddr = await messenger.portal().catch(() => messenger.PORTAL());
+  }
+  const portal = new ethers.Contract(portalAddr, L.PORTAL_ABI, runner);
+  const factoryAddr = await portal.disputeGameFactory().catch((e) => {
+    throw new Error(
+      `the portal ${portalAddr} has no disputeGameFactory(): this relayer supports OptimismPortal2 (dispute games) only, not the legacy L2OutputOracle portal (${firstLine(e)})`
+    );
+  });
+  const factory = new ethers.Contract(factoryAddr, L.FACTORY_ABI, l1);
+  const gen = await probeGeneration(portal, l1);
+  // On v9 the registry is the authority for the game type and the finality delay; the portal
+  // still answers the same getters (forwarding), which the October 2024 portal answers itself.
+  const authority = gen.registry || portal;
+  const cfg = {
+    l1ChainId, l2ChainId,
+    generation: gen.generation,
+    anchorStateRegistry: gen.registryAddr,
+    portalVersion: await portal.version().catch(() => "?"),
+    respectedGameType: await authority.respectedGameType(),
+    // v9: games created at or before the registry's retirement timestamp are not proper.
+    respectedGameTypeUpdatedAt: gen.registry
+      ? await gen.registry.retirementTimestamp()
+      : await portal.respectedGameTypeUpdatedAt(),
+    proofMaturityDelaySeconds: await portal.proofMaturityDelaySeconds(),
+    disputeGameFinalityDelaySeconds: await authority.disputeGameFinalityDelaySeconds(),
+  };
+  return {
+    o, l1, l2, signer, messenger, portal, factory, cfg, registry: gen.registry,
+    deployment: { file: null, json: null }, exporter: null, mirror: null, known: {},
+    game: (address) => new ethers.Contract(address, L.GAME_ABI, runner),
+    messagePasser: new ethers.Contract(L.L2_TO_L1_MESSAGE_PASSER, L.MESSAGE_PASSER_ABI, l2),
+    resolveTxs: [], gameKinds: new Map(), games: new Map(), timing: null,
+  };
+}
+
+/// The addresses of the bridge tokens, from options, the bridge file and the deployment file.
+/// Any of them may stay null: the source that needs it is then skipped.
+async function knownTokens(o, dep, l2) {
+  let bridge = null;
+  const bridgeFile = o.bridge || process.env.EDMA_BRIDGE_ADDRESSES;
+  if (bridgeFile) {
+    if (!fs.existsSync(bridgeFile)) throw new Error(`bridge file not found: ${bridgeFile}`);
+    bridge = JSON.parse(fs.readFileSync(bridgeFile, "utf8"));
+  } else if (dep && dep.bridge) bridge = dep.bridge; // a deployment file that carries the same section
+  const pick = (...xs) => xs.find((x) => typeof x === "string" && ethers.isAddress(x)) || null;
+  const b = bridge || {};
+  const known = {
+    edsd: pick(o.edsd, b.l1Edsd && b.l1Edsd.remoteToken, dep && dep.contracts && dep.contracts.EDSD),
+    l1Edsd: pick(o.l1Edsd, b.l1Edsd && b.l1Edsd.address, b.L1EDSD),
+    l2Edm: pick(o.l2Edm, b.edm && b.edm.l2Edm && b.edm.l2Edm.address, b.L2EDM),
+    burnLedger: pick(b.edm && b.edm.ledger && b.edm.ledger.address, b.L1EDMBurnLedger),
+    l1Bridge: pick(b.l1Edsd && b.l1Edsd.l1Bridge, b.edm && b.edm.l1Bridge),
+  };
+  if (!known.l2Edm) {
+    // The reserve's EDM is an L2EDM when it names a burn ledger (a plain bridged token does not).
+    const candidate = pick(dep && dep.burn && dep.burn.edm, dep && dep.contracts && dep.contracts.EDM);
+    if (candidate) {
+      const ledger = await new ethers.Contract(candidate, L.L2_EDM_ABI, l2).BURN_LEDGER().catch(() => null);
+      if (ledger !== null) {
+        known.l2Edm = candidate;
+        if (!known.burnLedger && ledger !== ethers.ZeroAddress) known.burnLedger = ledger;
+      }
+    }
+  }
+  return known;
+}
+
 async function setup(o) {
   const l1 = new ethers.JsonRpcProvider(o.l1Rpc || process.env.EDMA_L1_RPC_URL || "http://l1:8545");
   const l2 = new ethers.JsonRpcProvider(o.l2Rpc || process.env.EDMA_L2_RPC_URL || "http://l2:8545");
@@ -154,37 +286,12 @@ async function setup(o) {
     else throw new Error("set EDMA_L1_RELAYER_KEY: the key that pays for the L1 transactions");
   }
   // One nonce counter for the whole run: every transaction is awaited before the next is sent.
-  const runner = signer || l1;
-
-  const messenger = l1MessengerAddr ? new ethers.Contract(l1MessengerAddr, L.MESSENGER_ABI, runner) : null;
-  let portalAddr = o.portal;
-  if (!portalAddr) {
-    portalAddr = await messenger.portal().catch(() => messenger.PORTAL());
-  }
-  const portal = new ethers.Contract(portalAddr, L.PORTAL_ABI, runner);
-  const factoryAddr = await portal.disputeGameFactory().catch((e) => {
-    throw new Error(
-      `the portal ${portalAddr} has no disputeGameFactory(): this relayer supports OptimismPortal2 (fault proofs) only, not the legacy L2OutputOracle portal (${firstLine(e)})`
-    );
-  });
-  const factory = new ethers.Contract(factoryAddr, L.FACTORY_ABI, l1);
-
-  const cfg = {
-    l1ChainId, l2ChainId,
-    portalVersion: await portal.version().catch(() => "?"),
-    respectedGameType: await portal.respectedGameType(),
-    respectedGameTypeUpdatedAt: await portal.respectedGameTypeUpdatedAt(),
-    proofMaturityDelaySeconds: await portal.proofMaturityDelaySeconds(),
-    disputeGameFinalityDelaySeconds: await portal.disputeGameFinalityDelaySeconds(),
-  };
-
-  return {
-    o, l1, l2, signer, messenger, portal, factory, cfg, deployment: dep,
-    exporter: exporterAddr ? new ethers.Contract(exporterAddr, L.EXPORTER_ABI, l2) : null,
-    mirror: mirrorAddr ? new ethers.Contract(mirrorAddr, L.MIRROR_ABI, l1) : null,
-    game: (address) => new ethers.Contract(address, L.GAME_ABI, runner),
-    messagePasser: new ethers.Contract(L.L2_TO_L1_MESSAGE_PASSER, L.MESSAGE_PASSER_ABI, l2),
-  };
+  const ctx = await makeContext({ o, l1, l2, signer, l1Messenger: l1MessengerAddr, portal: o.portal });
+  ctx.deployment = dep;
+  ctx.exporter = exporterAddr ? new ethers.Contract(exporterAddr, L.EXPORTER_ABI, l2) : null;
+  ctx.mirror = mirrorAddr ? new ethers.Contract(mirrorAddr, L.MIRROR_ABI, l1) : null;
+  ctx.known = await knownTokens(o, dep.json, l2);
+  return ctx;
 }
 
 // ─── Transactions ────────────────────────────────────────────────────────────
@@ -200,23 +307,67 @@ async function send(ctx, label, populate) {
 const l1Now = async (ctx) => (await ctx.l1.getBlock("latest")).timestamp;
 
 // ─── Stage 0: what was sent on L2 ────────────────────────────────────────────
+/// The log filters of the --all-pending sources that can be scanned with what is known.
+/// Returns { filters: [{ source, what, address, topics }], skipped: [{ source, why }] }. Pure.
+function pendingSources({ sources = SOURCES, exporter = null, edsd = null, l2Edm = null } = {}) {
+  const pad = (address) => ethers.zeroPadValue(address, 32);
+  const filters = [], skipped = [];
+  for (const source of sources) {
+    if (source === "export") {
+      if (!exporter) skipped.push({ source, why: "no PoVExporter address (--exporter or a deployment file)" });
+      else {
+        filters.push({
+          source, what: `PoVExporter ${exporter}`, address: exporter,
+          topics: [["RecordExported", "StatusExported", "AttestorsExported"].map((n) => L.exporterInterface.getEvent(n).topicHash)],
+        });
+      }
+    } else if (source === "edsd-bridge") {
+      if (!edsd) skipped.push({ source, why: "no EDSD address (--edsd or a deployment file)" });
+      else {
+        // ERC20BridgeInitiated(localToken = EDSD, …) of the L2StandardBridge: every ERC-20 path
+        // of the bridge (bridgeERC20, bridgeERC20To, the legacy withdraw functions) emits it.
+        filters.push({
+          source, what: `L2StandardBridge ${L.L2_STANDARD_BRIDGE}, token EDSD ${edsd}`, address: L.L2_STANDARD_BRIDGE,
+          topics: [L.l2BridgeInterface.getEvent("ERC20BridgeInitiated").topicHash, pad(edsd)],
+        });
+      }
+    } else if (source === "edm-burn") {
+      if (!l2Edm) skipped.push({ source, why: "no L2EDM address (--l2-edm, a bridge file, or a deployment whose EDM is an L2EDM)" });
+      else filters.push({ source, what: `L2EDM ${l2Edm}`, address: l2Edm, topics: [L.l2EdmInterface.getEvent("BurnReported").topicHash] });
+    } else throw new Error(`unknown source: ${source}`);
+  }
+  return { filters, skipped };
+}
+
 async function collectTxHashes(ctx) {
   const hashes = [...ctx.o.txs];
   if (ctx.o.allPending) {
-    if (!ctx.exporter) throw new Error("--all-pending needs the exporter address (--exporter or a deployment file)");
+    const { filters, skipped } = pendingSources({
+      sources: ctx.o.sources || SOURCES, exporter: ctx.exporter ? await ctx.exporter.getAddress() : null,
+      edsd: ctx.known.edsd, l2Edm: ctx.known.l2Edm,
+    });
+    for (const s of skipped) {
+      // A source that was asked for by name must not vanish silently.
+      if (ctx.o.sources) throw new Error(`--sources ${s.source}: ${s.why}`);
+      log(`source ${s.source}: skipped — ${s.why}`);
+    }
+    if (filters.length === 0) throw new Error("--all-pending has nothing to scan: no source address is known (--exporter, --edsd, --l2-edm, or a deployment file)");
     const from = ctx.o.fromBlock ?? (ctx.deployment.json && ctx.deployment.json.blockNumber) ?? 0;
     const latest = await ctx.l2.getBlockNumber();
-    const exporterAddr = await ctx.exporter.getAddress();
-    const topics = ["RecordExported", "StatusExported", "AttestorsExported"].map((n) => L.exporterInterface.getEvent(n).topicHash);
     const CHUNK = 5000;
     const found = [];
-    for (let start = from; start <= latest; start += CHUNK) {
-      const logs = await ctx.l2.getLogs({ address: exporterAddr, topics: [topics], fromBlock: start, toBlock: Math.min(latest, start + CHUNK - 1) });
-      found.push(...logs);
+    for (const f of filters) {
+      let n = 0;
+      for (let start = from; start <= latest; start += CHUNK) {
+        const logs = await ctx.l2.getLogs({ address: f.address, topics: f.topics, fromBlock: start, toBlock: Math.min(latest, start + CHUNK - 1) });
+        found.push(...logs);
+        n += logs.length;
+      }
+      log(`source ${f.source}: ${f.what}: ${n} event(s) in L2 blocks ${from}–${latest}`);
     }
     found.sort((a, b) => a.blockNumber - b.blockNumber || a.index - b.index);
     for (const l of found) if (!hashes.includes(l.transactionHash)) hashes.push(l.transactionHash);
-    log(`PoVExporter ${exporterAddr}: ${found.length} export event(s) in L2 blocks ${from}–${latest}, ${hashes.length} transaction(s)`);
+    log(`${found.length} event(s) in ${hashes.length} L2 transaction(s)`);
   }
   return hashes;
 }
@@ -239,12 +390,13 @@ async function loadItems(ctx, hashes) {
           throw new Error(`L2 transaction ${hash}: the SentMessage log does not match the withdrawal ${p.withdrawalHash}`);
         }
       }
-      const payload = message ? L.decodeMirrorMessage(message.message) : null;
-      items.push({
-        l2TxHash: hash, l2Block: receipt.blockNumber, ...p, message, payload,
-        label: payload ? `${payload.kind} of ${short(payload.recordId)}` : message ? `message to ${message.target}` : `withdrawal to ${p.withdrawal.target}`,
-        txs: {},
-      });
+      // A message counts as an export only when it goes to the mirror this run knows (when it
+      // knows one): the three mirror selectors mean nothing on another target.
+      const forMirror = message && (!ctx.mirror || same(message.target, ctx.mirror.target));
+      const payload = forMirror ? L.decodeMirrorMessage(message.message) : null;
+      const bridge = message && !payload ? L.decodeBridgeMessage(message) : null;
+      const { source, label } = L.describeWithdrawal({ withdrawal: p.withdrawal, message, payload, bridge, known: ctx.known || {} });
+      items.push({ l2TxHash: hash, l2Block: receipt.blockNumber, ...p, message, payload, bridge, source, label: `[${source}] ${label}`, txs: {} });
     }
   }
   items.sort((a, b) => (a.withdrawal.nonce < b.withdrawal.nonce ? -1 : a.withdrawal.nonce > b.withdrawal.nonce ? 1 : 0));
@@ -268,9 +420,10 @@ async function readState(ctx, item) {
     if (timestamp === 0n) continue;
     const game = ctx.game(gameAddr);
     const status = Number(await game.status());
-    const blacklisted = await portal.disputeGameBlacklist(gameAddr);
+    const unusable = await gameRevoked(ctx, gameAddr);
+    const blacklisted = unusable !== null;
     const usable = status !== 1 && !blacklisted;
-    if (!s.proven || (usable && !s.proven.usable)) s.proven = { submitter: who, game: gameAddr, timestamp, gameStatus: status, blacklisted, usable };
+    if (!s.proven || (usable && !s.proven.usable)) s.proven = { submitter: who, game: gameAddr, timestamp, gameStatus: status, blacklisted, unusable, usable };
     if (usable) break;
   }
   if (item.message && messenger) {
@@ -287,15 +440,109 @@ function describeState(item) {
   if (s.finalized && item.message) return s.failed ? "finalized, but the message FAILED on L1 (replay needed)" : "finalized, message state unknown";
   if (s.finalized) return "finalized (done)";
   if (s.proven && s.proven.usable) return `proven against game ${s.proven.game} (${L.GAME_STATUS[s.proven.gameStatus]}), not finalized`;
-  if (s.proven) return `proven against an unusable game ${s.proven.game} (${s.proven.blacklisted ? "blacklisted" : L.GAME_STATUS[s.proven.gameStatus]}): must be proven again`;
+  if (s.proven) return `proven against an unusable game ${s.proven.game} (${s.proven.blacklisted ? s.proven.unusable || "blacklisted" : L.GAME_STATUS[s.proven.gameStatus]}): must be proven again`;
   return "not proven";
 }
 
 // ─── Stage 1: a dispute game that covers the L2 block ────────────────────────
+/// Whether a game was taken out of service after it was created: the reason, or null.
+///   portal generation: the portal's blacklist
+///   registry generation: the registry's blacklist and retirement (a game created at or before
+///                        the retirement timestamp can never be used again)
+async function gameRevoked(ctx, gameAddr) {
+  if (ctx.registry) {
+    if (await ctx.registry.isGameBlacklisted(gameAddr)) return "blacklisted";
+    if (await ctx.registry.isGameRetired(gameAddr)) return "retired by the AnchorStateRegistry";
+    return null;
+  }
+  return (await ctx.portal.disputeGameBlacklist(gameAddr)) ? "blacklisted" : null;
+}
+
+/// The value of a view call, or null when the contract reverts (no such function on this game).
+/// Anything else (the node is unreachable, …) is thrown: it says nothing about the game.
+async function viewOrNull(fn) {
+  try {
+    return await fn();
+  } catch (e) {
+    if (e && (e.code === "CALL_EXCEPTION" || e.code === "BAD_DATA")) return null;
+    throw e;
+  }
+}
+
+/// "output" or "super" (lib.gameKindOf) for a game type, probed once on a game of that type.
+async function gameKind(ctx, gameType, game) {
+  if (!ctx.gameKinds) ctx.gameKinds = new Map();
+  const key = String(gameType);
+  if (ctx.gameKinds.has(key)) return ctx.gameKinds.get(key);
+  const probe = { l2BlockNumber: await viewOrNull(() => game.l2BlockNumber()), l2SequenceNumber: null, rootClaimByChainId: null };
+  if (probe.l2BlockNumber === null) {
+    probe.l2SequenceNumber = await viewOrNull(() => game.l2SequenceNumber());
+    probe.rootClaimByChainId = await viewOrNull(() => game.rootClaimByChainId(ctx.cfg.l2ChainId));
+  }
+  const kind = L.gameKindOf(probe); // throws for a game that fits neither: not cached
+  ctx.gameKinds.set(key, kind);
+  return kind;
+}
+
+/// Genesis time, block time and genesis block of the L2, to map a super game's L2 timestamp to
+/// a block: from --rollup-config (rollup.json), else from L2 blocks 0 and 1.
+async function l2Timing(ctx) {
+  if (ctx.l2Timing) return ctx.l2Timing;
+  const file = (ctx.o && ctx.o.rollupConfig) || process.env.EDMA_ROLLUP_CONFIG;
+  let t;
+  if (file) {
+    const r = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (r.l2_chain_id !== undefined && BigInt(r.l2_chain_id) !== BigInt(ctx.cfg.l2ChainId)) {
+      throw new Error(`the rollup config ${file} is for L2 chain ${r.l2_chain_id}, the L2 RPC is chain ${ctx.cfg.l2ChainId}`);
+    }
+    t = { genesisTime: BigInt(r.genesis.l2_time), blockTime: BigInt(r.block_time), genesisNumber: BigInt(r.genesis.l2.number), source: file };
+  } else {
+    const [b0, b1] = [await ctx.l2.getBlock(0), await ctx.l2.getBlock(1)];
+    if (!b0 || !b1) throw new Error("cannot read L2 blocks 0 and 1 to learn the block time: give --rollup-config");
+    t = { genesisTime: BigInt(b0.timestamp), blockTime: BigInt(b1.timestamp - b0.timestamp), genesisNumber: 0n, source: "L2 blocks 0 and 1" };
+  }
+  if (t.blockTime <= 0n) throw new Error(`L2 block time ${t.blockTime} from ${t.source}: not usable`);
+  ctx.l2Timing = t;
+  return t;
+}
+
+/// The L2 block a game commits to and the output root it claims for it, whatever its kind.
+/// `withRoot` false skips the root (the bisection needs only the block). l2BlockNumber is -1n
+/// for a super game whose timestamp is before the L2 genesis.
+async function gameView(ctx, gameType, address, { withRoot = true } = {}) {
+  const game = ctx.game(address);
+  const kind = await gameKind(ctx, gameType, game);
+  if (kind === "output") {
+    return { kind, contract: game, l2BlockNumber: await game.l2BlockNumber(), rootClaim: withRoot ? await game.rootClaim() : null };
+  }
+  const l2Timestamp = await game.l2SequenceNumber();
+  const t = await l2Timing(ctx);
+  const n = L.l2BlockAtTimestamp(l2Timestamp, t.genesisTime, t.blockTime, t.genesisNumber);
+  return {
+    kind, contract: game, l2Timestamp, l2BlockNumber: n === null ? -1n : n,
+    rootClaim: withRoot ? await game.rootClaimByChainId(ctx.cfg.l2ChainId) : null,
+  };
+}
+
 async function gameAt(ctx, index) {
   const [gameType, timestamp, proxy] = await ctx.factory.gameAtIndex(index);
-  const game = ctx.game(proxy);
-  return { index, gameType, createdAt: timestamp, address: proxy, l2BlockNumber: await game.l2BlockNumber(), rootClaim: await game.rootClaim(), contract: game };
+  const v = await gameView(ctx, gameType, proxy);
+  return { index, gameType, createdAt: timestamp, address: proxy, ...v };
+}
+
+/// Why the portal would not accept a proof against game `g` (from gameAt), or null.
+async function gameRejection(ctx, g) {
+  if (BigInt(g.gameType) !== BigInt(ctx.cfg.respectedGameType)) return `game type ${g.gameType} is not the respected type ${ctx.cfg.respectedGameType}`;
+  if (ctx.registry) {
+    if (!(await ctx.registry.isGameRespected(g.address))) return "not respected by the AnchorStateRegistry";
+    if (!(await ctx.registry.isGameProper(g.address))) return "not proper (blacklisted, retired, or the system is paused)";
+  } else {
+    if (g.createdAt < ctx.cfg.respectedGameTypeUpdatedAt) return "created before the respected game type was set";
+    if (await ctx.portal.disputeGameBlacklist(g.address)) return "blacklisted";
+  }
+  g.status = Number(await g.contract.status());
+  if (g.status === 1) return "CHALLENGER_WINS";
+  return null;
 }
 
 /// The output root of an L2 block, computed from the L2 node (needs the state of that block:
@@ -317,23 +564,37 @@ async function findGame(ctx, l2Block) {
   if (count === 0) return null;
   // Proposals are made in L2 block order, so the first candidate is found by bisection; the
   // forward scan after it copes with games that are not usable (wrong type, invalid, blacklisted).
-  let lo = 0, hi = count; // first index whose l2BlockNumber >= l2Block
+  // A game of a kind this chain cannot use (a super game of other chains) counts as "before".
+  const blockOf = async (index) => {
+    const [gameType, , proxy] = await ctx.factory.gameAtIndex(index);
+    try {
+      return (await gameView(ctx, gameType, proxy, { withRoot: false })).l2BlockNumber;
+    } catch (_) {
+      return -1n;
+    }
+  };
+  let lo = 0, hi = count; // first index whose L2 block >= l2Block
   while (lo < hi) {
     const mid = (lo + hi) >> 1;
-    const [, , proxy] = await ctx.factory.gameAtIndex(mid);
-    if ((await ctx.game(proxy).l2BlockNumber()) >= BigInt(l2Block)) hi = mid;
+    if ((await blockOf(mid)) >= BigInt(l2Block)) hi = mid;
     else lo = mid + 1;
   }
   const SCAN = 50;
   for (let index = lo; index < Math.min(count, lo + SCAN); index++) {
-    const g = await gameAt(ctx, index);
+    let g;
+    try {
+      g = await gameAt(ctx, index);
+    } catch (e) {
+      log(`   ! game ${index}: ${firstLine(e)}: skipped`);
+      continue;
+    }
     if (g.l2BlockNumber < BigInt(l2Block)) continue;
-    if (g.gameType !== ctx.cfg.respectedGameType) continue;
-    if (g.createdAt < ctx.cfg.respectedGameTypeUpdatedAt) continue;
-    if (await ctx.portal.disputeGameBlacklist(g.address)) continue;
-    g.status = Number(await g.contract.status());
-    if (g.status === 1) continue;
+    if (await gameRejection(ctx, g)) continue;
     const local = await outputAt(ctx, g.l2BlockNumber);
+    if (g.kind === "super" && BigInt(local.block.timestamp) !== BigInt(g.l2Timestamp)) {
+      log(`   ! game ${index} (${g.address}) is at L2 time ${g.l2Timestamp}; block ${g.l2BlockNumber} has time ${BigInt(local.block.timestamp)} (genesis or block time wrong: give --rollup-config): skipped`);
+      continue;
+    }
     if (local.outputRoot !== g.rootClaim) {
       log(`   ! game ${index} (${g.address}) claims ${g.rootClaim} for L2 block ${g.l2BlockNumber}, the L2 node gives ${local.outputRoot}: skipped`);
       continue;
@@ -368,21 +629,44 @@ async function buildProof(ctx, item, g) {
   const value = L.verifyStorageProof(out.outputRootProof.messagePasserStorageRoot, item.storageSlot, withdrawalProof);
   if (value !== "0x01") throw new Error(`storage proof of ${item.withdrawalHash} proves the value ${value}, expected 0x01`);
   return {
-    disputeGameIndex: g.index, disputeGame: g.address, l2BlockNumber: g.l2BlockNumber, rootClaim: g.rootClaim,
+    disputeGameIndex: g.index, disputeGame: g.address, gameType: g.gameType, gameKind: g.kind,
+    l2Timestamp: g.l2Timestamp === undefined ? null : g.l2Timestamp, l2BlockNumber: g.l2BlockNumber, rootClaim: g.rootClaim,
     outputRootProof: out.outputRootProof, withdrawalProof,
-    l2Block: { number: out.block.number, hash: out.block.hash, stateRoot: out.block.stateRoot },
+    l2Block: { number: out.block.number, hash: out.block.hash, stateRoot: out.block.stateRoot, timestamp: out.block.timestamp },
+    gameCreatedAt: g.createdAt,
     getProof: { address: out.proof.address, storageHash: out.proof.storageHash, storageProof: out.proof.storageProof },
   };
+}
+
+/// Wait until the L1 has a block after the current one (polls; at most two minutes).
+async function nextL1Block(ctx) {
+  const start = await ctx.l1.getBlockNumber();
+  const deadline = Date.now() + 120_000;
+  while ((await ctx.l1.getBlockNumber()) <= start) {
+    if (Date.now() > deadline) throw new Error(`the L1 produced no block after ${start} for two minutes`);
+    await sleep(1);
+  }
 }
 
 async function prove(ctx, item, g) {
   const proof = await buildProof(ctx, item, g);
   item.proof = proof;
   const args = [item.withdrawal, proof.disputeGameIndex, proof.outputRootProof, proof.withdrawalProof];
-  try {
-    await ctx.portal.proveWithdrawalTransaction.staticCall(...args);
-  } catch (e) {
-    throw new Error(`proveWithdrawalTransaction would revert: ${revertReason(e, ctx.portal.interface)}`);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await ctx.portal.proveWithdrawalTransaction.staticCall(...args);
+      break;
+    } catch (e) {
+      const reason = revertReason(e, ctx.portal.interface);
+      // v9: a proof in the game's own L1 block is refused (InvalidProofTimestamp). The game was
+      // created in the newest block: one more block and the same proof is accepted.
+      if (L.classifyPortalError(reason, "prove") === "next-block" && attempt < 10) {
+        if (attempt === 0) log(`   … ${reason}: the game was created in the newest L1 block; waiting for the next one`);
+        await nextL1Block(ctx);
+        continue;
+      }
+      throw new Error(`proveWithdrawalTransaction would revert: ${reason}`);
+    }
   }
   const receipt = await send(ctx, `proved ${item.label} against game ${g.index} (L2 block ${g.l2BlockNumber})`, () => ctx.portal.proveWithdrawalTransaction(...args));
   item.txs.prove = { hash: receipt.hash, gasUsed: receipt.gasUsed, block: receipt.blockNumber };
@@ -441,6 +725,42 @@ async function finalizeBlocker(ctx, item) {
   } catch (e) {
     return revertReason(e, ctx.portal.interface);
   }
+}
+
+/// What stands between a proven withdrawal (item.state.proven set by readState) and its
+/// finalization, on either generation. Resolves the game when its clocks have run out unless
+/// ctx.o.status is set (read-only). Returns
+///   { kind: "ready" }                          checkWithdrawal passes
+///   { kind: "wait",    blocker, waitSeconds? } a delay or a clock is still running; the portal is paused
+///   { kind: "resolve", blocker }               (read-only only) the game can be resolved now
+///   { kind: "reprove", blocker }               this proof can never be finalized: prove again
+///   { kind: "done",    blocker }               somebody finalized it
+async function finalizeCheck(ctx, item) {
+  const b = await finalizeBlocker(ctx, item);
+  if (!b) return { kind: "ready" };
+  const cls = L.classifyPortalError(b, "finalize");
+  if (cls === "done") return { kind: "done", blocker: b };
+  if (cls === "paused") return { kind: "wait", blocker: `the portal is paused (${b})` };
+  if (cls === "maturity") return { kind: "wait", blocker: `the proof is not old enough yet (${b}; proof maturity delay ${ctx.cfg.proofMaturityDelaySeconds} s)` };
+  if (cls === "reprove" || cls === "unproven") {
+    // v9: a paused system makes every game improper; that is not a reason to prove again.
+    if (await ctx.portal.paused().catch(() => false)) return { kind: "wait", blocker: `the portal is paused (${b})` };
+    return { kind: "reprove", blocker: b };
+  }
+  if (cls === "game") {
+    const game = item.state.proven.game;
+    const r = await tryResolve(ctx, game);
+    if (r.status === 1) return { kind: "reprove", blocker: `game ${game} resolved CHALLENGER_WINS: the proposal was rejected` };
+    if (r.resolvable) return { kind: "resolve", blocker: "the game can be resolved now" };
+    if (r.waitSeconds !== undefined) return { kind: "wait", blocker: `the game's challenge clock has ${r.waitSeconds} s left (${r.claims} claim(s))`, waitSeconds: r.waitSeconds };
+    if (r.status === 2) {
+      const revoked = await gameRevoked(ctx, game);
+      if (revoked) return { kind: "reprove", blocker: `game ${game} is ${revoked}` };
+      return { kind: "wait", blocker: `resolved; waiting for the dispute game finality delay (${ctx.cfg.disputeGameFinalityDelaySeconds} s)` };
+    }
+    return { kind: "wait", blocker: b };
+  }
+  return { kind: "wait", blocker: b };
 }
 
 async function gasWithBuffer(ctx, estimate) {
@@ -627,6 +947,14 @@ async function verifyMirror(ctx, items) {
     row("recordHash*", l2Hash, recomputed); // * recomputed here from the L1 fields
     row("recordVersion", version, await ctx.mirror.recordVersionOf(recordId));
     row("attestorsHash", l2Record[7], await ctx.mirror.attestorsHashOf(recordId));
+    // What the messages delivered, against the gate: the comparison that says whether a status
+    // (a revocation) reached L1. statusOf above also turns REVOKED when a newer record of the
+    // same subject supersedes this one, which is not a delivery.
+    const stored = Number(await ctx.mirror.storedStatusOf(recordId));
+    entry.storedStatus = L.RECORD_STATUS[stored];
+    entry.superseded = await ctx.mirror.isSuperseded(recordId);
+    row("storedStatus", L.RECORD_STATUS[Number(l2Record[10])], L.RECORD_STATUS[stored], false);
+    if (entry.superseded) log("   · superseded on L1 by a newer record of the same subject (statusOf reports REVOKED)");
     entry.receivedAt = (await ctx.mirror.receivedAt(recordId)).toString();
     entry.lastNonce = (await ctx.mirror.lastNonce(recordId)).toString();
     entry.isValidOnL1 = await ctx.mirror.isValid(recordId);
@@ -652,6 +980,35 @@ async function verifyMirror(ctx, items) {
   return report;
 }
 
+// ─── Stage 6b: bridge messages on L1 ─────────────────────────────────────────
+/// For relayed bridge messages: the burn ledger holds at least the reported total, and L1EDSD
+/// never has more supply than the L2 bridge holds in escrow for it.
+async function verifyBridge(ctx, items) {
+  const report = { ok: true, checks: [] };
+  const relayed = items.filter((i) => i.bridge && i.state && i.state.relayed);
+  if (relayed.length === 0) return report;
+  log("");
+  log("Bridge messages on L1");
+  const check = (name, ok, detail) => {
+    report.checks.push({ name, ok, detail });
+    if (!ok) report.ok = false;
+    log(`   ${ok ? "✓" : "✗"} ${name}: ${detail}`);
+  };
+  for (const item of relayed.filter((i) => i.bridge.kind === "burn-report")) {
+    const ledger = new ethers.Contract(item.bridge.ledger, L.BURN_LEDGER_ABI, ctx.l1);
+    const onL1 = await ledger.burnedOnL2();
+    check(`L1EDMBurnLedger ${short(item.bridge.ledger)}.burnedOnL2`, onL1 >= item.bridge.totalBurned,
+      `${L.formatUnits(onL1, 18)} EDM (this report: ${L.formatUnits(item.bridge.totalBurned, 18)})`);
+  }
+  if (relayed.some((i) => i.source === "edsd-bridge") && ctx.known.edsd && ctx.known.l1Edsd) {
+    const supply = await new ethers.Contract(ctx.known.l1Edsd, L.ERC20_ABI, ctx.l1).totalSupply();
+    const escrow = await new ethers.Contract(L.L2_STANDARD_BRIDGE, L.L2_BRIDGE_ABI, ctx.l2).deposits(ctx.known.edsd, ctx.known.l1Edsd);
+    check("L1EDSD supply ≤ EDSD in escrow in the L2StandardBridge", supply <= escrow,
+      `${L.formatUnits(supply, 6)} ≤ ${L.formatUnits(escrow, 6)} EDSD`);
+  }
+  return report;
+}
+
 // ─── Main ────────────────────────────────────────────────────────────────────
 async function main() {
   const o = parseArgs(process.argv.slice(2));
@@ -665,6 +1022,7 @@ async function main() {
 
   log(`L1 chain ${cfg.l1ChainId}, L2 chain ${cfg.l2ChainId}${ctx.signer ? `, relayer ${ctx.signer.address}` : " (read-only)"}`);
   log(`OptimismPortal ${await ctx.portal.getAddress()} (version ${cfg.portalVersion}), DisputeGameFactory ${await ctx.factory.getAddress()}`);
+  log(`L1 contracts: ${cfg.generation === "registry" ? `op-contracts v9 generation (AnchorStateRegistry ${cfg.anchorStateRegistry} decides which games count)` : "October 2024 generation (the portal holds game type and blacklist)"}`);
   log(
     `respected game type ${cfg.respectedGameType}, proof maturity delay ${cfg.proofMaturityDelaySeconds} s, dispute game finality delay ${cfg.disputeGameFinalityDelaySeconds} s`
   );
@@ -702,9 +1060,11 @@ async function main() {
       log("   no usable game yet (--no-wait)");
       unfinished = true;
     } else {
-      const maxClock = await g.contract.maxClockDuration();
-      log(`   game ${g.index} at ${g.address}: L2 block ${g.l2BlockNumber}, root claim ${g.rootClaim}, created ${new Date(Number(g.createdAt) * 1000).toISOString()}, ${L.GAME_STATUS[g.status]}`);
-      log(`   its root claim equals the output root computed from the L2 node; max clock duration ${maxClock} s`);
+      // A game resolved at creation (SuperPermissionedDisputeGame of v9) has no clock at all.
+      const maxClock = g.status === 0 ? await viewOrNull(() => g.contract.maxClockDuration()) : null;
+      const at = g.kind === "super" ? `super-root game at L2 time ${g.l2Timestamp} = L2 block ${g.l2BlockNumber}, output root of chain ${cfg.l2ChainId}` : `L2 block ${g.l2BlockNumber}, root claim`;
+      log(`   game ${g.index} (type ${g.gameType}) at ${g.address}: ${at} ${g.rootClaim}, created ${new Date(Number(g.createdAt) * 1000).toISOString()}, ${L.GAME_STATUS[g.status]}`);
+      log(`   its root claim equals the output root computed from the L2 node${maxClock !== null ? `; max clock duration ${maxClock} s` : ""}`);
       log("");
       log("Stage 2 — prove");
       if (o.status) log("   (--status: not sending)");
@@ -750,22 +1110,13 @@ async function main() {
       let blocker = null;
       let wait = ctx.o.poll;
       for (const item of toFinalize) {
-        const b = await finalizeBlocker(ctx, item);
-        if (!b) continue;
-        blocker = b;
-        if (b.startsWith("ProposalNotValidated")) {
-          const r = await tryResolve(ctx, item.state.proven.game);
-          if (r.status === 1) {
-            throw new Error(`game ${item.state.proven.game} resolved CHALLENGER_WINS: the proposal was rejected. Run the relayer again to prove against another game.`);
-          }
-          if (r.waitSeconds !== undefined) {
-            blocker = `the game's challenge clock has ${r.waitSeconds} s left (${r.claims} claim(s))`;
-            wait = Math.min(Math.max(r.waitSeconds, 1), 30);
-          } else if (r.resolvable) blocker = "the game can be resolved now (--status: not sending)";
-          else blocker = r.status === 2 ? "resolved; waiting for the finality delay" : b;
-        } else if (b.startsWith("Blacklisted") || b.startsWith("InvalidGameType") || b.includes("created before respected game type")) {
-          throw new Error(`the proof of ${item.label} can no longer be finalized (${b}). Run the relayer again to prove against another game.`);
+        const c = await finalizeCheck(ctx, item);
+        if (c.kind === "ready" || c.kind === "done") continue;
+        if (c.kind === "reprove") {
+          throw new Error(`the proof of ${item.label} can no longer be finalized (${c.blocker}). Run the relayer again to prove against another game.`);
         }
+        blocker = c.kind === "resolve" ? `${c.blocker} (--status: not sending)` : c.blocker;
+        if (c.waitSeconds !== undefined) wait = Math.min(Math.max(c.waitSeconds, 1), 30);
         break;
       }
       if (!blocker) break;
@@ -851,7 +1202,7 @@ async function main() {
         const floor = item.message.minGasLimit;
         const pct = ((Number(trace.target.gasUsed) / Number(floor)) * 100).toFixed(1);
         log(`      call into ${item.message.target}: gas used ${fmtGas(trace.target.gasUsed)} of ${fmtGas(trace.target.gasGiven)} given; minGasLimit of the message ${fmtGas(floor)} (${pct}% used)${trace.target.error ? `  REVERTED: ${revertReason({ data: trace.target.output }, L.mirrorInterface)}` : ""}`);
-        gasRows.push({ label: item.label, kind: item.payload ? item.payload.kind : "message", used: trace.target.gasUsed, floor, txGas: item.txs.replay ? item.txs.replay.gasUsed : item.txs.finalize.gasUsed, proveGas: item.txs.prove ? item.txs.prove.gasUsed : null });
+        gasRows.push({ label: item.label, kind: item.payload ? item.payload.kind : item.bridge ? item.bridge.kind : "message", source: item.source, used: trace.target.gasUsed, floor, txGas: item.txs.replay ? item.txs.replay.gasUsed : item.txs.finalize.gasUsed, proveGas: item.txs.prove ? item.txs.prove.gasUsed : null });
       } else if (trace.unavailable) {
         log(`      (no call trace: ${trace.unavailable})`);
       }
@@ -864,6 +1215,9 @@ async function main() {
   }
 
   const verification = await verifyMirror(ctx, items);
+  const bridgeCheck = await verifyBridge(ctx, items);
+  verification.bridge = bridgeCheck;
+  if (!bridgeCheck.ok) verification.ok = false;
 
   log("");
   log("Time per stage");
@@ -880,6 +1234,8 @@ async function main() {
       exporter: ctx.exporter ? await ctx.exporter.getAddress() : null,
       l2Gate: ctx.mirror ? await ctx.mirror.L2_GATE().catch(() => null) : null,
       config: { ...cfg },
+      l2Timing: ctx.l2Timing || null,
+      gameKinds: Object.fromEntries(ctx.gameKinds || []),
       withdrawals: [],
       resolveTxs: ctx.resolveTxs,
       verification,
@@ -891,7 +1247,7 @@ async function main() {
         label: item.label, l2TxHash: item.l2TxHash, l2Block: item.l2Block,
         l2Receipt: { status: receipt.status, blockNumber: receipt.blockNumber, logs: receipt.logs.map((l) => ({ address: l.address, topics: l.topics, data: l.data, logIndex: l.logIndex })) },
         withdrawal: item.withdrawal, withdrawalHash: item.withdrawalHash, storageSlot: item.storageSlot,
-        message: item.message, payload: item.payload, proof: item.proof || null,
+        message: item.message, payload: item.payload, bridge: item.bridge || null, source: item.source, proof: item.proof || null,
         state: item.state, txs: item.txs, trace: item.trace || null,
       });
     }
@@ -907,7 +1263,7 @@ async function main() {
   }
   if (!verification.ok) {
     log("");
-    log("✗ the mirror does not match the L2 gate (see above)");
+    log(`✗ ${bridgeCheck.ok ? "the mirror does not match the L2 gate" : "a bridge check on L1 failed"} (see above)`);
     return 1;
   }
   if (unfinished) {
@@ -931,4 +1287,35 @@ if (require.main === module) {
   );
 }
 
-module.exports = { parseArgs, revertReason };
+// The stage functions are exported for the revocation keeper (script/keeper), which drives
+// the same prove → resolve → finalize path for status messages.
+module.exports = {
+  SOURCES,
+  parseArgs,
+  revertReason,
+  makeContext,
+  probeGeneration,
+  knownTokens,
+  pendingSources,
+  collectTxHashes,
+  gameKind,
+  gameView,
+  gameAt,
+  gameRejection,
+  gameRevoked,
+  l2Timing,
+  waitForGame,
+  finalizeCheck,
+  loadItems,
+  readState,
+  describeState,
+  findGame,
+  prove,
+  tryResolve,
+  finalizeBlocker,
+  finalize,
+  replay,
+  relayOutcome,
+  verifyMirror,
+  verifyBridge,
+};

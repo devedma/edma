@@ -52,6 +52,9 @@ interface IPoVRegistry {
     error AttestorNotFound();
     error AttestorNoRoles();
     error AttestorIsRevoked();
+    /// @dev `setAttestorStatus(…, ACTIVE, …)` on a SUSPENDED key. A key that left ACTIVE in an
+    ///      application never returns to it: admit the organisation again with a new key.
+    error ReinstatementNotAllowed();
     error InvalidAttestorStatus();
 
     // ─── Events ─────────────────────────────────────────────────────────────────
@@ -128,15 +131,40 @@ interface IPoVRegistry {
     ///         `factType`. Only the network admin; the fact type must be registered and
     ///         `attestor` non-zero. An application still admits the key and gives it roles
     ///         (`admitAttestor`); for a global schema the gate additionally requires this
-    ///         approval for every attestation of the claim (IPoVGate.verify, check 3b2).
+    ///         approval for every attestation of the claim (IPoVGate.verify, check 3.b2).
     ///         Otherwise the owner of any allowed application could spend other applications'
     ///         shared facts with keys it admitted itself. The approval is per fact type, not per
     ///         application, and is read at every verification. Local schemas ignore it.
+    ///         The approval has a period: every change from not approved to approved records the
+    ///         moment (`approvedSince`), and under a global schema of the fact type the gate
+    ///         refuses an attestation whose `issuedAt` is earlier (FAIL_STALE,
+    ///         E_SIGNED_WHILE_INACTIVE; IPoVGate.verify, check 3.g2). So what a key signed before
+    ///         it was approved, or while its approval was withdrawn, does not count once the
+    ///         approval is (re)given. Approving an approved key, or withdrawing twice, changes
+    ///         nothing but emits again.
+    ///         RESIDUAL (same as `setNetworkSuspended`): `issuedAt` is written by the signer. A
+    ///         key that signs while its approval is withdrawn and post-dates the signature beyond
+    ///         the moment the approval is restored is honoured from that `issuedAt` on (within the
+    ///         schema's `maxAgeSeconds` and the attestation's own expiry). When the approval was
+    ///         withdrawn because the key may be compromised, do not restore it: approve a new key.
     function setFactTypeAttestor(bytes32 factType, address attestor, bool approved) external;
 
     /// @notice Emergency, network-wide suspension of an attestor key across every application.
-    ///         Lifting it (`suspended` false on a suspended key) restarts the key's active period
-    ///         in every application: see `activeSince`.
+    ///         Only the network admin; `attestor` non-zero. Lifting it (`suspended` false on a
+    ///         suspended key) records the moment (`networkSuspensionLiftedAt`) and restarts the
+    ///         key's active period in every application: the gate refuses every attestation of
+    ///         the key whose `issuedAt` is before the lift (see `activeSince`).
+    ///         RESIDUAL, precisely. The gate compares `issuedAt`, a value the signer writes, not
+    ///         the moment the signature was really made (the chain cannot know it). A signature
+    ///         made DURING the suspension with `issuedAt` set to a time after the lift is
+    ///         therefore honoured once the chain reaches that `issuedAt` (the gate refuses it
+    ///         earlier: E_NOT_YET_VALID), for as long as the schema's `maxAgeSeconds` and the
+    ///         attestation's `expiresAt` allow. Lifting is safe for a suspension that was a
+    ///         precaution or an administrative measure. When the key itself may be compromised,
+    ///         do NOT lift: leave the network suspension in place for good and have every
+    ///         application revoke the key (`setAttestorStatus(…, REVOKED, …)`, final) and admit a
+    ///         new key of the organisation. Inside one application there is no such residual: a
+    ///         key suspended by the application cannot be made ACTIVE again at all.
     function setNetworkSuspended(address attestor, bool suspended, string calldata reason) external;
 
     /// @notice Network admin can deactivate or reactivate an application.
@@ -176,9 +204,15 @@ interface IPoVRegistry {
     ///         here. The key's active period in this application starts now (`activeSince`).
     function admitAttestor(bytes32 appId, address attestor, bytes32 orgId, bytes32[] calldata roles) external;
 
-    /// @notice Suspend, reinstate (ACTIVE) or revoke an attestor within the application.
-    ///         REVOKED is final. NONE is not a valid target. Reinstating a suspended key restarts
-    ///         its active period: what it signed before that moment no longer counts (`activeSince`).
+    /// @notice Suspend or revoke an attestor within the application. Only the application owner.
+    ///         The transitions are one-way: ACTIVE → SUSPENDED, ACTIVE → REVOKED and
+    ///         SUSPENDED → REVOKED. REVOKED is final (`AttestorIsRevoked`), NONE is not a valid
+    ///         target (`InvalidAttestorStatus`), and a SUSPENDED key cannot be set back to ACTIVE
+    ///         (`ReinstatementNotAllowed`): a key could sign while suspended and post-date the
+    ///         signature, and the gate cannot tell. To bring the organisation back, admit a NEW
+    ///         key for it with `admitAttestor` (the old key may be set to REVOKED); the new key's
+    ///         active period starts at its admission. Repeating the current status (ACTIVE on an
+    ///         ACTIVE key, SUSPENDED on a SUSPENDED one) changes nothing but emits again.
     function setAttestorStatus(bytes32 appId, address attestor, PoVTypes.AttestorStatus status, string calldata reason) external;
 
     // ─── Written by the gate ────────────────────────────────────────────────────
@@ -223,12 +257,22 @@ interface IPoVRegistry {
     /// @notice True when the attestor is ACTIVE in the application and not suspended network-wide.
     function isAttestorActive(bytes32 appId, address attestor) external view returns (bool);
     /// @notice Start of the attestor's current active period in the application: the later of
-    ///         (a) its admission or its last change back to ACTIVE in the application and (b) the
-    ///         last time a network-wide suspension of the key was lifted. The gate refuses an
-    ///         attestation with `issuedAt` before this moment (FAIL_STALE, E_SIGNED_WHILE_INACTIVE),
-    ///         so nothing signed before admission or during a suspension counts afterwards.
+    ///         (a) its admission in the application (there is no reinstatement, so this never
+    ///         moves) and (b) the last time a network-wide suspension of the key was lifted. The
+    ///         gate refuses an attestation with `issuedAt` before this moment (FAIL_STALE,
+    ///         E_SIGNED_WHILE_INACTIVE), so nothing dated before admission or before the lift of
+    ///         a network suspension counts afterwards. For a claim under a global schema the gate
+    ///         uses the later of this and `approvedSince(factType, attestor)`.
     ///         Zero for a key that is not admitted in the application.
     function activeSince(bytes32 appId, address attestor) external view returns (uint64);
+    /// @notice The moment the network admin last approved `attestor` for the shared fact type
+    ///         (the last change from not approved to approved by `setFactTypeAttestor`); zero if
+    ///         it never did. It keeps its value while the approval is withdrawn: read
+    ///         `isFactTypeAttestor` for whether the key is approved now.
+    function approvedSince(bytes32 factType, address attestor) external view returns (uint64);
+    /// @notice The last time a network-wide suspension of `attestor` was lifted; zero if none
+    ///         ever was. It says nothing about whether the key is suspended now (`getAttestor`).
+    function networkSuspensionLiftedAt(address attestor) external view returns (uint64);
 
     // ─── Views made for the gate (one call instead of several) ──────────────────
     /// @notice What the gate needs to know before it looks at a claim's attestations.
@@ -253,9 +297,14 @@ interface IPoVRegistry {
     ///                          return values are then empty)
     /// @return networkSuspended the network-wide suspension flag of the key
     /// @return holdsRole        same as `hasRole(appId, attestor, role)`
-    /// @return networkApproved  true when `sharedFactType` is zero; otherwise whether the network
-    ///                          admin approved the key for that fact type (`setFactTypeAttestor`)
-    /// @return activeSince_     same as `activeSince(appId, attestor)`
+    /// @return networkApproved  true when `sharedFactType` is zero; otherwise the approval flag the
+    ///                          network admin set for the key and that fact type
+    ///                          (`setFactTypeAttestor`). Unlike `isFactTypeAttestor` it does NOT
+    ///                          look at whether the fact type is still registered: the gate has
+    ///                          settled that for the whole claim before (check 1b).
+    /// @return activeSince_     `activeSince(appId, attestor)` when `sharedFactType` is zero;
+    ///                          otherwise the later of that and
+    ///                          `approvedSince(sharedFactType, attestor)`
     function attestorContext(bytes32 appId, address attestor, bytes32 role, bytes32 sharedFactType)
         external
         view

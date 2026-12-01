@@ -6,11 +6,15 @@
 #   1. fresh L1 + L2 genesis (chain 900 / 741)
 #   2. L1, L2, op-node, op-batcher, op-proposer
 #   3. the EDMA contracts, deployed and wired: the PoV core, EDSD, FeeRouter,
-#      BurnReserve (with a mock EDM token, a period cap and a price bound),
-#      TradeSettlement, the energy contracts and PoVExporter on L2, and
-#      PoVMirror on L1 (exporter and mirror wired to each other through the
-#      devnet's cross-domain messengers); the purposes of the shared fact
-#      types registered and the demo attestors approved for them by the network
+#      BurnReserve (on L2EDM, a period cap and a price bound), TradeSettlement,
+#      the energy contracts and PoVExporter on L2, and PoVMirror on L1
+#      (exporter and mirror wired to each other through the devnet's
+#      cross-domain messengers); the purposes of the shared fact types
+#      registered and the demo attestors approved for them by the network.
+#      The bridges, through the devnet's StandardBridge: a stand-in L1 EDM and
+#      L1EDMBurnLedger on L1, L2EDM on L2 (EDM bridged from L1, burned for
+#      real by BurnReserve), and L1EDSD on L1 (EDSD's token on Ethereum).
+#      Without the L1 step (--no-mirror) EDM is the fallback MockBridgedEDM
 #   4. Blockscout, re-indexing from block 0
 #
 # TWO COPIES of this script exist and are kept identical by the script itself:
@@ -58,12 +62,20 @@
 #                   flow (meter window, ETT, CLE, serial binding), a
 #                   buyback-and-burn, seven protections shown live as
 #                   rejections, two records exported and one of them revoked;
+#                   with the bridges (unless --no-mirror): the buyback's EDM
+#                   deposited from L1 and burned in supply, the burn counter
+#                   reported towards L1, 5,000 EDSD bridged to L1EDSD, and a
+#                   LOCKED balance refused by the bridge;
 #                   then (unless --no-mirror) script/demo-export-max.js:
 #                   one record with the maximum of 16 attestors, exported
 #   --relay         after the demo, run the L2→L1 relayer for every pending
-#                   export (script/relay/run.sh -- --all-pending) and wait
-#                   until the mirror on L1 matches the gate (a few minutes:
-#                   it waits for the proposer and the devnet's proof delays).
+#                   message (script/relay/run.sh -- --all-pending: exports,
+#                   the EDSD withdrawal to L1EDSD, the L2EDM burn report) and
+#                   wait until the mirror on L1 matches the gate (a few
+#                   minutes: it waits for the proposer and the devnet's proof
+#                   delays); then check on L1 that L1EDSD's supply equals the
+#                   EDSD the L2 bridge escrows for it and that
+#                   L1EDMBurnLedger.burnedOnL2 equals L2EDM.totalBurned.
 #                   Needs --demo; cannot be combined with --no-mirror
 #   --no-explorer   do not reset Blockscout; it is stopped instead, since
 #                   its database only matches the old chain
@@ -109,6 +121,7 @@ DO_DEMO=false
 DO_RELAY=false
 DO_MIRROR=true
 L1_MESSENGER=""
+L1_BRIDGE=""
 # The twelve L2 contracts the deploy script must report (keys of .contracts in addresses.json).
 EDMA_CONTRACTS="PoVRegistry OneClaimLedger PoVGate EDSD FeeRouter TradeSettlement BurnReserve EDM EnergyLedger EnergyCertificate EnergyApplication PoVExporter"
 for arg in "$@"; do
@@ -313,16 +326,25 @@ if $DO_CONTRACTS; then
     L1_MESSENGER="$(jq -r '.L1CrossDomainMessengerProxy // ""' "$DEVNET/addresses.json")"
     [[ "$L1_MESSENGER" =~ ^0x[0-9a-fA-F]{40}$ ]] \
       || die "no L1CrossDomainMessengerProxy address in $DEVNET/addresses.json (needed for PoVMirror; or pass --no-mirror)"
+    # The bridge tokens are deployed against the devnet's L1StandardBridge (a proxy fixed in the state dump).
+    L1_BRIDGE="$(jq -r '.L1StandardBridgeProxy // ""' "$DEVNET/addresses.json")"
+    [[ "$L1_BRIDGE" =~ ^0x[0-9a-fA-F]{40}$ ]] \
+      || die "no L1StandardBridgeProxy address in $DEVNET/addresses.json (needed for the bridge tokens; or pass --no-mirror)"
   fi
   # The deploy script refuses this variable (the burn reserve is now a contract it deploys).
   [ -z "${BURN_RESERVE_ADDRESS:-}" ] || die "BURN_RESERVE_ADDRESS is set in the environment; it is no longer supported — unset it and re-run"
   # docker-hardhat.sh passes the deployment variables of the caller's environment through to
   # Deploy.s.js. The devnet is deployed with the defaults, and the checks below and the demo
-  # rely on them (deployer = admin = operator, default treasury and guardian, mock EDM, no delay).
+  # rely on them (deployer = admin = operator, default treasury and guardian, the stand-in L1 EDM
+  # and its L2EDM, no delay).
   for v in ADMIN_ADDRESS ALLOW_EOA_ADMIN ADMIN_DELAY TREASURY_ADDRESS GUARDIAN_ADDRESS OPERATOR_ADDRESS \
+           REDEEMER_ADDRESS ALLOW_EXPORTER_WITHOUT_MIRROR \
            APP_OWNER_ADDRESS EDM_ADDRESS BURN_MAX_BUYBACK_EDSD BURN_BUYBACK_WINDOW_SECONDS BURN_PERIOD_CAP_EDSD \
            BURN_PERIOD_SECONDS BURN_MIN_EDM_PER_EDSD ENERGY_REGISTRIES ENERGY_PROGRAMMES EDMA_DEMO_ATTESTORS \
-           EDMA_L1_RPC_URL EDMA_L1_MESSENGER EDMA_L1_DEPLOYER_KEY EDMA_L2_MESSENGER EDMA_L2_RPC_URL; do
+           EDMA_L1_RPC_URL EDMA_L1_MESSENGER EDMA_L1_DEPLOYER_KEY EDMA_L2_MESSENGER EDMA_L2_RPC_URL \
+           L1_STANDARD_BRIDGE L2_STANDARD_BRIDGE L1_EDM_ADDRESS L2_EDM_NAME L2_EDM_SYMBOL EDM_BURN_LEDGER \
+           L1_EDSD_NAME L1_EDSD_SYMBOL L1_EDSD_ADMIN_ADDRESS L1_EDSD_GUARDIAN_ADDRESS L1_EDSD_ADMIN_DELAY \
+           EDSD_ADDRESS BRIDGE_L2_DEPLOYER_KEY BRIDGE_DEV_INDEX EDMA_ADDRESSES EDMA_BRIDGE_ADDRESSES; do
     [ -z "${!v:-}" ] || die "$v is set in the environment: it would change the devnet deployment, which is made with the defaults — unset it and re-run"
   done
 fi
@@ -465,11 +487,14 @@ if $DO_CONTRACTS; then
   # so the edma_devnet network of hardhat.config.js works unchanged. The deploy script waits for every
   # transaction, reads every address and role back from chain and exits non-zero if anything is off.
   # With the two EDMA_L1_* variables it also deploys PoVMirror on L1 (reached as l1:8545 on the same
-  # Docker network, with the deployer's key) and wires exporter ↔ mirror.
+  # Docker network, with the deployer's key) and wires exporter ↔ mirror; with L1_STANDARD_BRIDGE the
+  # bridge tokens: StandInL1EDM + L1EDMBurnLedger on L1 and L2EDM on L2 before BurnReserve, and
+  # L1EDSD on L1 after EDSD.
   if $DO_MIRROR; then
-    run_logged "contract deployment (docker-hardhat.sh --devnet -- run script/Deploy.s.js, with PoVMirror on L1)" \
+    run_logged "contract deployment (docker-hardhat.sh --devnet -- run script/Deploy.s.js, with PoVMirror and the bridge tokens on L1)" \
       bash "$HARDHAT_RUNNER" --devnet --out "$DEPLOY_DIR" \
         --env EDMA_L1_RPC_URL=http://l1:8545 --env "EDMA_L1_MESSENGER=$L1_MESSENGER" \
+        --env "L1_STANDARD_BRIDGE=$L1_BRIDGE" \
         -- run script/Deploy.s.js --network edma_devnet
   else
     run_logged "contract deployment (docker-hardhat.sh --devnet -- run script/Deploy.s.js)" \
@@ -512,8 +537,26 @@ if $DO_CONTRACTS; then
     code="$(rpc 8545 eth_getCode "[\"$MIRROR_ADDR\",\"latest\"]" | jq -r '.result // "0x"')" || code="0x"
     [ "${#code}" -gt 2 ] || die "PoVMirror has no code at $MIRROR_ADDR on the new L1 (:8545)"
     echo "  ✓ PoVMirror on L1 at $MIRROR_ADDR, wired to PoVExporter"
+    # The bridge tokens: L2EDM is the reserve's EDM, the three L1 contracts have code on L1.
+    jq -e --arg b "$L1_BRIDGE" '
+        (.bridge | type) == "object"
+        and ((.bridge.l1StandardBridge // "") | ascii_downcase) == ($b | ascii_downcase)
+        and ((.bridge.L2EDM // "") | ascii_downcase) == ((.contracts.EDM // "-") | ascii_downcase)
+        and .burn.edmKind == "L2EDM" and .burn.edmIsMock == false
+        and ([.bridge.L1EDSD, .bridge.L1EDM, .bridge.L1EDMBurnLedger] | all(type == "string" and test("^0x[0-9a-fA-F]{40}$")))
+        and .bridge.edm.l1TokenIsStandIn == true and .bridge.edsd.guardianGranted == true
+      ' "$NEW_ADDRS" >/dev/null 2>&1 \
+      || die "the deploy script wrote no complete bridge section (L1EDSD, the stand-in L1 EDM, L1EDMBurnLedger on L1; L2EDM as the reserve's EDM): $(jq -c '.bridge' "$NEW_ADDRS" | cut -c1-300)"
+    for name in L1EDSD L1EDM L1EDMBurnLedger; do
+      addr="$(jq -r --arg n "$name" '.bridge[$n]' "$NEW_ADDRS")"
+      code="$(rpc 8545 eth_getCode "[\"$addr\",\"latest\"]" | jq -r '.result // "0x"')" || code="0x"
+      [ "${#code}" -gt 2 ] || die "$name has no code at $addr on the new L1 (:8545)"
+    done
+    echo "  ✓ bridges: L2EDM $(jq -r '.bridge.L2EDM' "$NEW_ADDRS") (EDM of BurnReserve) from the stand-in L1 EDM $(jq -r '.bridge.L1EDM' "$NEW_ADDRS")"
+    echo "             L1EDMBurnLedger $(jq -r '.bridge.L1EDMBurnLedger' "$NEW_ADDRS"), L1EDSD $(jq -r '.bridge.L1EDSD' "$NEW_ADDRS") on L1"
   else
     echo "  ⚠ PoVMirror not deployed (--no-mirror): the exporter's mirror is unset, exports revert"
+    echo "  ⚠ no bridge tokens (--no-mirror: no L1 step): EDM is the fallback MockBridgedEDM, bought EDM is sunk, not burned"
   fi
 
   cp "$NEW_ADDRS" "$ADDR_FILE"
@@ -567,8 +610,10 @@ if $DO_DEMO; then
   DEMO_DIR="$TMP/demo"
   mkdir -p "$DEMO_DIR"
   cp "$ADDR_FILE" "$DEMO_DIR/addresses.json"
-  echo "  trade order, energy flow, buyback-and-burn, seven protections, exports and a revocation (a few minutes)..."
-  # EDMA_L1_RPC_URL lets the demo report (not assert) whether the exported record has reached L1.
+  echo "  trade order, energy flow, buyback-and-burn, protections, exports and a revocation, bridges (a few minutes)..."
+  # EDMA_L1_RPC_URL lets the demo report (not assert) whether the exported record has reached L1, and
+  # deposit the buyback's EDM from L1 (with the network's first key: the L1 deployer, which holds
+  # the stand-in L1 EDM).
   run_logged "demo (docker-hardhat.sh --devnet -- run script/demo.js)" \
     bash "$HARDHAT_RUNNER" --devnet --out "$DEMO_DIR" --env EDMA_ADDRESSES=/out/addresses.json \
       --env EDMA_L1_RPC_URL=http://l1:8545 \
@@ -621,6 +666,46 @@ if $DO_RELAY; then
   # relayer starts with a [time] stamp) and the relayer's last line, its verdict on the mirror.
   sed -n '/\] Result$/,/\] Mirror 0x/p' "$RELAY_OUTPUT_FILE" | sed '$d' | sed 's/^/  /' || true
   grep -v '^$' "$RELAY_OUTPUT_FILE" | tail -n 1 | sed 's/^/  /' || true
+
+  if jq -e '(.bridge | type) == "object" and (.bridge.L2EDM | type) == "string"' "$ADDR_FILE" >/dev/null 2>&1; then
+    step "Check the bridges on L1"
+    STATE="the new chain is running, the contracts are deployed, the demo has run and the exports are relayed; only the bridge messages are not confirmed on L1 — no need to reset again: relay them with  bash edma-contracts/packages/contracts/script/relay/run.sh -- --l1-messenger $L1_MESSENGER <l2 tx hash>...  (hashes in demo-log.json, .bridge.toRelay)"
+    EDSD_ADDR="$(jq -r '.contracts.EDSD' "$ADDR_FILE")"
+    L1EDSD_ADDR="$(jq -r '.bridge.L1EDSD' "$ADDR_FILE")"
+    L2BRIDGE_ADDR="$(jq -r '.bridge.l2StandardBridge' "$ADDR_FILE")"
+    L2EDM_ADDR="$(jq -r '.bridge.L2EDM' "$ADDR_FILE")"
+    LEDGER_ADDR="$(jq -r '.bridge.L1EDMBurnLedger' "$ADDR_FILE")"
+    pad() { printf '%064s' "$(echo "${1#0x}" | tr 'A-F' 'a-f')" | tr ' ' 0; }
+    call() { # call <port> <to> <data> → decimal
+      local hex
+      hex="$(rpc "$1" eth_call "[{\"to\":\"$2\",\"data\":\"$3\"},\"latest\"]" | jq -r '.result // ""')"
+      [[ "$hex" =~ ^0x[0-9a-fA-F]+$ ]] || { echo "x"; return 0; }
+      # 256-bit values: compare as normalised hex strings, print decimal when it fits in 63 bits
+      echo "$hex" | sed 's/^0x0*//; s/^$/0/'
+    }
+    bridge_state() {
+      L1_SUPPLY="$(call 8545 "$L1EDSD_ADDR" 0x18160ddd)"
+      L2_ESCROW="$(call 9545 "$L2BRIDGE_ADDR" "0x8f601f66$(pad "$EDSD_ADDR")$(pad "$L1EDSD_ADDR")")"
+      LEDGER_BURNED="$(call 8545 "$LEDGER_ADDR" 0x58e3d9ed)"
+      L2_BURNED="$(call 9545 "$L2EDM_ADDR" 0xd89135cd)"
+    }
+    bridge_ok() { [ "$L1_SUPPLY" = "$L2_ESCROW" ] && [ "$L1_SUPPLY" != "0" ] && [ "$LEDGER_BURNED" = "$L2_BURNED" ] && [ "$L2_BURNED" != "0" ]; }
+    bridge_state
+    if ! bridge_ok; then
+      # --all-pending of an older relayer knows only the exports: relay the demo's bridge messages by hash.
+      HASHES="$(jq -r '(.bridge.toRelay // [])[] | .l2TxHash' "$DEMO_LOG_FILE" | tr '\n' ' ')"
+      [ -n "${HASHES// /}" ] || die "the bridges do not match on L1 (L1EDSD supply 0x$L1_SUPPLY vs escrow 0x$L2_ESCROW; ledger 0x$LEDGER_BURNED vs L2EDM 0x$L2_BURNED) and demo-log.json lists no bridge transaction to relay"
+      echo "  relaying the demo's bridge messages by hash: $HASHES"
+      relay_rc=0
+      # shellcheck disable=SC2086
+      bash "$RELAY_RUNNER" --out "$RELAY_DIR" -- --l1-messenger "$L1_MESSENGER" --dump /out/relay-bridge.json $HASHES >>"$RELAY_OUTPUT_FILE" 2>&1 || relay_rc=$?
+      [ "$relay_rc" -eq 0 ] || { tail -n 30 "$RELAY_OUTPUT_FILE" | sed 's/^/      /' >&2; die "relaying the bridge messages exited $relay_rc"; }
+      bridge_state
+    fi
+    bridge_ok || die "the bridges do not match on L1: L1EDSD.totalSupply 0x$L1_SUPPLY vs L2StandardBridge.deposits(EDSD, L1EDSD) 0x$L2_ESCROW; L1EDMBurnLedger.burnedOnL2 0x$LEDGER_BURNED vs L2EDM.totalBurned 0x$L2_BURNED"
+    echo "  ✓ L1EDSD.totalSupply == L2StandardBridge.deposits(EDSD, L1EDSD) == $((16#$L1_SUPPLY)) (6 decimals)"
+    echo "  ✓ L1EDMBurnLedger.burnedOnL2 == L2EDM.totalBurned == 0x$L2_BURNED (18 decimals)"
+  fi
 fi
 
 STEP="done"
@@ -638,7 +723,7 @@ fi
 if ! $DO_CONTRACTS; then
   echo "    Contracts NOT deployed (--no-contracts): address files are stale"
 elif $DO_RELAY; then
-  echo "    Contracts deployed; demo scenario run; exports relayed to PoVMirror on L1"
+  echo "    Contracts deployed; demo scenario run; exports and bridge messages relayed to L1"
   echo "      (edma-contracts/deployments/devnet/{demo-log,export-max-log,relay-log}.json)"
 elif $DO_DEMO; then
   echo "    Contracts deployed; demo scenario run (edma-contracts/deployments/devnet/demo-log.json)"

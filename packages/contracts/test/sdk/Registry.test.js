@@ -277,7 +277,7 @@ describe("SDK RegistryClient and GateClient: the PoV core", function () {
       expect(e.errorArgs).to.deep.equal({ appId: core.APP_A, schemaId: id("schema.none") });
     });
 
-    it("admitAttestor and setAttestorStatus (suspend, reinstate, revoke is final)", async function () {
+    it("admitAttestor and setAttestorStatus (suspend, no reinstatement, revoke is final)", async function () {
       const admitted = await registryAs(f.ownerA).admitAttestor(core.APP_A, f.outsider.address, core.ORG_4, [core.ROLE_CUSTOMS]);
       expect(admitted.events[0].args).to.deep.equal({
         appId: core.APP_A, attestor: f.outsider.address, orgId: core.ORG_4, roles: [core.ROLE_CUSTOMS],
@@ -293,17 +293,28 @@ describe("SDK RegistryClient and GateClient: the PoV core", function () {
         appId: core.APP_A, attestor: f.outsider.address, status: BigInt(AttestorStatus.SUSPENDED), reason: "audit",
       });
       expect(await registry.isAttestorActive(core.APP_A, f.outsider.address)).to.equal(false);
-      // The active period starts at admission and restarts at every reinstatement.
+      // The active period starts at admission and never restarts: a suspended key cannot be
+      // reinstated (the organisation is admitted again with a new key).
       const admittedAt = (await registry.getAttestor(core.APP_A, f.outsider.address)).admittedAt;
       expect(await registry.activeSince(core.APP_A, f.outsider.address)).to.equal(admittedAt);
-      await registryAs(f.ownerA).setAttestorStatus(core.APP_A, f.outsider.address, AttestorStatus.ACTIVE, "cleared");
-      expect(await registry.isAttestorActive(core.APP_A, f.outsider.address)).to.equal(true);
-      const reinstatedAt = await time.latest();
-      expect(await registry.activeSince(core.APP_A, f.outsider.address)).to.equal(reinstatedAt);
-      expect(reinstatedAt).to.be.greaterThan(admittedAt);
+      e = await revertOf(() => registryAs(f.ownerA).setAttestorStatus(core.APP_A, f.outsider.address, AttestorStatus.ACTIVE, "cleared"));
+      expect(e.errorName).to.equal("ReinstatementNotAllowed");
+      expect(await registry.isAttestorActive(core.APP_A, f.outsider.address)).to.equal(false);
+      expect(await registry.activeSince(core.APP_A, f.outsider.address)).to.equal(admittedAt);
       expect(await registry.activeSince(core.APP_A, f.outsider.address)).to.equal(
         Number(await f.registry.activeSince(core.APP_A, f.outsider.address))
       );
+      // The network's approval for a shared fact type has its own period.
+      expect(await registry.approvedSince(core.FACT_BOL, f.outsider.address)).to.equal(0);
+      expect(await registry.earliestIssuedAt(core.APP_A, f.outsider.address, core.FACT_BOL)).to.equal(admittedAt);
+      await registryAs(f.admin).setFactTypeAttestor(core.FACT_BOL, f.outsider.address, true);
+      const approvedAt = await time.latest();
+      expect(await registry.approvedSince(core.FACT_BOL, f.outsider.address)).to.equal(approvedAt);
+      expect(approvedAt).to.be.greaterThan(admittedAt);
+      expect(await registry.earliestIssuedAt(core.APP_A, f.outsider.address, core.FACT_BOL)).to.equal(approvedAt);
+      expect(await registry.earliestIssuedAt(core.APP_A, f.outsider.address)).to.equal(admittedAt);
+      expect(await registry.earliestIssuedAt(core.APP_B, f.outsider.address, core.FACT_BOL)).to.equal(0); // not admitted there
+      expect((await registry.attestorContext(core.APP_A, f.outsider.address, core.ROLE_CUSTOMS, core.FACT_BOL)).activeSince).to.equal(approvedAt);
       await registryAs(f.ownerA).setAttestorStatus(core.APP_A, f.outsider.address, AttestorStatus.REVOKED, "fraud");
       expect((await registry.getAttestor(core.APP_A, f.outsider.address)).status).to.equal(AttestorStatus.REVOKED);
       e = await revertOf(() => registryAs(f.ownerA).setAttestorStatus(core.APP_A, f.outsider.address, AttestorStatus.ACTIVE, "back"));
@@ -421,6 +432,8 @@ describe("SDK RegistryClient and GateClient: the PoV core", function () {
       await registryAs(f.admin).setNetworkSuspended(f.inspector.address, false, "rotated");
       const liftedAt = await time.latest();
       expect(await registry.activeSince(core.APP_A, f.inspector.address)).to.equal(liftedAt);
+      expect(await registry.networkSuspensionLiftedAt(f.inspector.address)).to.equal(liftedAt);
+      expect(await registry.networkSuspensionLiftedAt(f.carrier.address)).to.equal(0);
       expect(await registry.activeSince(core.APP_A, f.inspector.address)).to.equal(
         Number(await f.registry.activeSince(core.APP_A, f.inspector.address))
       );

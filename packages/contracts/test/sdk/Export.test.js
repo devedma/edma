@@ -81,7 +81,9 @@ describe("SDK ExporterClient and MirrorClient: PoV records on L1", function () {
     const exported = await exporterAs(f.stranger).exportRecord(recordId); // anyone; default gas limit
     expect(exported).to.include({ recordId, nonce: 1, status: RecordStatus.VALID });
     expect(exported.recordHash).to.equal(await f.gate.recordHash(recordId));
-    expect(exported.events[exported.events.length - 1]).to.include({ contract: "PoVExporter", name: "RecordExported" });
+    expect(sdk.findEvent(exported.events, "RecordExported")).to.include({ contract: "PoVExporter" });
+    // Since 0.5.0 the messenger's SentMessage is decoded too (OP Stack ABI), after the exporter's event.
+    expect(exported.events.map((e) => `${e.contract}.${e.name}`).slice(-2)).to.deep.equal(["PoVExporter.RecordExported", "CrossDomainMessenger.SentMessage"]);
     expect(sdk.findEvent(exported.events, "RecordExported").args.sender).to.equal(f.stranger.address);
     expect(await exporter.exportCount(recordId)).to.equal(1);
     expect(await exporter.lastExportedStatus(recordId)).to.equal(RecordStatus.VALID);
@@ -214,6 +216,93 @@ describe("SDK ExporterClient and MirrorClient: PoV records on L1", function () {
     expect((await f.l2Messenger.sentMessage(2)).minGasLimit).to.equal(f.MIN_RECORD_GAS + 1n);
   });
 
+  it("statusDetail: reported and stored status together — superseded first, the revocation delivered later", async function () {
+    const subject = id("detail.subject");
+    const r1 = await X.passClaim(f, { subject, factHash: id("detail.fact.1") });
+    await exporterAs(f.stranger).exportRecord(r1);
+    await f.relay(0);
+    let d = await mirror.statusDetail(r1);
+    expect(d).to.include({
+      recordId: r1, status: RecordStatus.VALID, storedStatus: RecordStatus.VALID, superseded: false,
+      revocationDelivered: false, revokedBySupersession: false, revokedAsAmbiguous: false,
+    });
+    expect(d.blockNumber).to.equal(await ethers.provider.getBlockNumber());
+
+    // Revoked on L2, a new record of the same subject verified later and mirrored; r1's own revocation not sent.
+    await new GateClient(gateAddr, f.ownerA).revoke(r1, "superseded");
+    await time.increase(10);
+    const r2 = await X.passClaim(f, { subject, factHash: id("detail.fact.2"), povHash: id("detail.evidence.2") });
+    await exporterAs(f.stranger).exportRecord(r2);
+    await f.relay(1);
+    d = await mirror.statusDetail(r1);
+    expect(d).to.include({
+      status: RecordStatus.REVOKED, storedStatus: RecordStatus.VALID, superseded: true,
+      revocationDelivered: false, revokedBySupersession: true, revokedAsAmbiguous: false,
+    });
+    // Each value equals the contract's own view at that block.
+    expect(d.status).to.equal(Number(await f.mirror.statusOf(r1)));
+    expect(d.storedStatus).to.equal(Number(await f.mirror.storedStatusOf(r1)));
+    expect(d.superseded).to.equal(await f.mirror.isSuperseded(r1));
+    // The exporter still calls it stale: only storedStatus says why.
+    expect(await exporter.isStatusStale(r1)).to.equal(true);
+
+    await exporterAs(f.stranger).exportStatus(r1);
+    await f.relay(2);
+    d = await mirror.statusDetail(r1);
+    expect(d).to.include({
+      status: RecordStatus.REVOKED, storedStatus: RecordStatus.REVOKED, superseded: true,
+      revocationDelivered: true, revokedBySupersession: false, revokedAsAmbiguous: false,
+    });
+    expect(await mirror.statusDetail(r2)).to.include({ status: RecordStatus.VALID, storedStatus: RecordStatus.VALID, superseded: false });
+    // Pinned to an earlier block, the earlier answer.
+    expect((await mirror.statusDetail(r1, d.blockNumber - 2)).storedStatus).to.equal(RecordStatus.VALID);
+  });
+
+  it("statusDetail: two stored-VALID records of one L2 block fail closed (revokedAsAmbiguous) until the revocation arrives", async function () {
+    const { network } = require("hardhat");
+    const subject = id("ambiguous.subject");
+    const claimA = X.makeClaim({ subject });
+    const claimB = X.makeClaim({ subject, factHash: id("ambiguous.fact.2") });
+    const sign = async (claim) => [
+      await X.attest(f.gate, f.inspector, claim, X.ROLE_INSPECTOR),
+      await X.attest(f.gate, f.carrier, claim, X.ROLE_CARRIER),
+    ];
+    const [attsA, attsB] = [await sign(claimA), await sign(claimB)];
+    const recA = (await f.gate.connect(f.consumer).verify.staticCall(claimA, attsA)).recordId;
+    // verify A, revoke A, verify B — one L2 block, so A and B carry the same verifiedAt.
+    await network.provider.send("evm_setAutomine", [false]);
+    const txs = [];
+    try {
+      const o = (i) => ({ gasLimit: 3_000_000, gasPrice: ethers.parseUnits(String(200 - 10 * i), "gwei") });
+      txs.push(await f.gate.connect(f.consumer).verify(claimA, attsA, o(0)));
+      txs.push(await f.exporter.connect(f.stranger).exportRecord(recA, f.MIN_RECORD_GAS, o(1)));
+      txs.push(await f.gate.connect(f.ownerA).revoke(recA, "wrong fact", o(2)));
+      txs.push(await f.gate.connect(f.consumer).verify(claimB, attsB, o(3)));
+      await network.provider.send("evm_mine");
+    } finally {
+      await network.provider.send("evm_setAutomine", [true]);
+    }
+    const receipts = await Promise.all(txs.map((t) => t.wait()));
+    expect(new Set(receipts.map((r) => r.blockNumber)).size).to.equal(1);
+    const recB = sdk.findEvent(sdk.decodeLogs(receipts[3]), "ClaimPassed").args.recordId;
+    expect(recB).to.not.equal(recA);
+    await exporterAs(f.stranger).exportRecord(recB);
+    await f.relay(0);
+    await f.relay(1);
+    for (const r of [recA, recB]) {
+      const d = await mirror.statusDetail(r);
+      expect(d, r).to.include({
+        status: RecordStatus.REVOKED, storedStatus: RecordStatus.VALID, superseded: false,
+        revocationDelivered: false, revokedBySupersession: false, revokedAsAmbiguous: true,
+      });
+      expect(d.status).to.equal(Number(await f.mirror.statusOf(r)));
+    }
+    await exporterAs(f.stranger).exportStatus(recA);
+    await f.relay(2);
+    expect(await mirror.statusDetail(recA)).to.include({ status: RecordStatus.REVOKED, revocationDelivered: true, revokedAsAmbiguous: false });
+    expect(await mirror.statusDetail(recB)).to.include({ status: RecordStatus.VALID, storedStatus: RecordStatus.VALID, revokedAsAmbiguous: false });
+  });
+
   it("an explicit gas limit one below the chain's floor is refused by the chain; the default is exactly the floor", async function () {
     const recordId = await X.passClaim(f);
     const floor = Number(await f.exporter.MIN_RECORD_GAS_LIMIT());
@@ -316,7 +405,7 @@ describe("SDK ExporterClient and MirrorClient: PoV records on L1", function () {
     e = await revertOf(() => exporterAs(f.deployer).setMirror(f.stranger.address));
     expect(e.errorName).to.equal("MirrorAlreadySet");
     e = await revertOf(() => stranger.setMirror(f.stranger.address));
-    expect(e.errorName).to.equal("NotDeployer");
+    expect(e.errorName).to.equal("NotNetworkAdmin");
     expect(e.errorArgs).to.deep.equal({ caller: f.stranger.address });
 
     let message = "";
@@ -324,7 +413,7 @@ describe("SDK ExporterClient and MirrorClient: PoV records on L1", function () {
     expect(message).to.contain("PoVExporter.exportRecord needs a signer");
   });
 
-  it("setMirror: before it exports revert MirrorNotSet; the deployer sets it once", async function () {
+  it("setMirror: before it exports revert MirrorNotSet; the registry's network admin sets it once", async function () {
     const fresh = await (await ethers.getContractFactory("PoVExporter", f.deployer)).deploy(
       gateAddr, await f.l2Messenger.getAddress()
     );
@@ -364,6 +453,6 @@ describe("SDK ExporterClient and MirrorClient: PoV records on L1", function () {
     const decoded = sdk.decodeError(caught);
     expect(decoded.name).to.equal("NotMessenger");
     expect(decoded.args).to.deep.equal({ caller: f.stranger.address });
-    expect(decoded.contracts).to.deep.equal(["PoVMirror"]);
+    expect(decoded.contracts).to.deep.equal(["PoVMirror", "L1EDMBurnLedger"]); // same error, same selector
   });
 });

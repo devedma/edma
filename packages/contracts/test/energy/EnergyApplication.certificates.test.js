@@ -452,9 +452,10 @@ describe("EnergyApplication — certificates", function () {
       await expectBindRejected(f, b, foreign, Outcome.FAIL_SIG, "E_ATTESTOR_UNKNOWN");
 
       const ev = await bindEvidence(f, b);
-      await f.registry.connect(f.appOwner).setAttestorStatus(ENERGY_APP, f.registryAtt.address, AttestorStatus.SUSPENDED, "audit");
+      // (a network-wide suspension: it can be lifted again; an application's suspension cannot)
+      await f.registry.connect(f.netAdmin).setNetworkSuspended(f.registryAtt.address, true, "audit");
       await expectBindRejected(f, b, ev, Outcome.FAIL_REVOKED, "E_ATTESTOR_NOT_ACTIVE");
-      await f.registry.connect(f.appOwner).setAttestorStatus(ENERGY_APP, f.registryAtt.address, AttestorStatus.ACTIVE, "ok");
+      await f.registry.connect(f.netAdmin).setNetworkSuspended(f.registryAtt.address, false, "ok");
 
       await f.registry.connect(f.appOwner).deactivateSchema(ENERGY_APP, SCHEMA_BIND);
       await expectBindRejected(f, b, ev, Outcome.FAIL_INCOMPLETE, "E_SCHEMA_NOT_FOUND");
@@ -741,13 +742,14 @@ describe("EnergyApplication — certificates", function () {
       await expectCarbonRejected(f, p, expired, Outcome.FAIL_STALE, "E_EXPIRED_ATTESTATION");
 
       const ev = await carbonEvidence(f, p);
-      await f.registry.connect(f.appOwner).setAttestorStatus(ENERGY_APP, f.registryAtt.address, AttestorStatus.SUSPENDED, "audit");
+      // (a network-wide suspension: it can be lifted again; an application's suspension cannot)
+      await f.registry.connect(f.netAdmin).setNetworkSuspended(f.registryAtt.address, true, "audit");
       const res = await carbonResult(f, p, ev);
       expect(res.issued).to.equal(false);
       expect(res.outcome).to.equal(BigInt(Outcome.FAIL_REVOKED));
       await expect(submitCarbon(f, p, ev)).to.emit(f.app, "CarbonClaimRejected");
       expect(await f.certificate.certificateCount()).to.equal(0n);
-      await f.registry.connect(f.appOwner).setAttestorStatus(ENERGY_APP, f.registryAtt.address, AttestorStatus.ACTIVE, "ok");
+      await f.registry.connect(f.netAdmin).setNetworkSuspended(f.registryAtt.address, false, "ok");
 
       await f.registry.connect(f.appOwner).deactivateSchema(ENERGY_APP, SCHEMA_CARBON);
       await expectCarbonRejected(f, p, ev, Outcome.FAIL_INCOMPLETE, "E_SCHEMA_NOT_FOUND");
@@ -960,10 +962,10 @@ describe("EnergyApplication — certificates", function () {
       await expect(submitCarbon(f, again, await carbonEvidence(f, again))).to.be.revertedWithCustomError(f.app, "SerialAlreadyUsed");
     });
 
-    it("the canonical alphabet is exactly 0-9, A-Z and '-': every other single byte is refused, in binding too", async function () {
+    it("the canonical alphabet is exactly 0-9, A-Z and '-' (a hyphen only between two alphanumeric characters): every other single byte is refused, in binding too", async function () {
       const f = await loadFixture(withETT);
       await f.app.connect(f.producer).mintCLE(1, PROG_REC);
-      const allowed = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-";
+      const allowed = "0123456789-ABCDEFGHIJKLMNOPQRSTUVWXYZ";
       expect(await f.certificate.isCanonicalSerial(allowed)).to.equal(true);
       expect(await f.certificate.isCanonicalSerial("")).to.equal(false);
       const cert = f.certificate.interface;
@@ -982,6 +984,12 @@ describe("EnergyApplication — certificates", function () {
       for (const ch of ["/", ":", "@", "[", "a", "z", " ", ",", ".", "_"]) {
         const b = binding(1, REG_IREC, `IREC${ch}1`);
         await expect(submitBind(f, b, await bindEvidence(f, b)), `'${ch}'`).to.be.revertedWithCustomError(f.app, "SerialNotCanonical");
+      }
+      // The hyphen is a separator: none at the start, none at the end, never two in a row.
+      for (const serial of ["-", "--", "-IREC-1", "IREC-1-", "IREC--1", "-IREC-1-"]) {
+        expect(await f.certificate.isCanonicalSerial(serial), serial).to.equal(false);
+        const b = binding(1, REG_IREC, serial);
+        await expect(submitBind(f, b, await bindEvidence(f, b)), serial).to.be.revertedWithCustomError(f.app, "SerialNotCanonical");
       }
       await expect((await bindOk(f, 1, REG_IREC, "IREC-09-AZ")).tx).to.emit(f.app, "CLESerialBound");
     });

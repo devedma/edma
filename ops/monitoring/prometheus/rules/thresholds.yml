@@ -1,0 +1,62 @@
+# Alert thresholds as recording rules: change a number here, not in alerts.yml.
+# Defaults are for Sepolia (12 s L1 blocks) and the EDMA testnet (2 s L2 blocks) with the launch
+# values of docs/EDMA_L2_Testnet_Migration_Plan.md §5.2: batcher max-channel-duration 150 L1 blocks
+# (30 min), sequencer window 3600 L1 blocks (12 h), proposal interval 3600 s, permissioned proofs
+# with 7-day proof maturity. The reasoning for each value is in ../../README.md, "Thresholds".
+# `for:` durations stay in alerts.yml (Prometheus cannot take them from a series).
+groups:
+  - name: edma-thresholds
+    interval: 1m
+    rules:
+      # ── Chain ──
+      - record: edma:threshold:unsafe_head_max_age_seconds
+        expr: vector(60)            # 30 missed 2 s blocks
+      - record: edma:threshold:safe_head_max_age_seconds
+        expr: vector(3600)          # 2 × max channel duration (2 × 1800 s)
+      - record: edma:threshold:safe_head_critical_age_seconds
+        expr: vector(7200)          # plan §5.2 "alert at 2 h of safe-head lag"; the window is 12 h
+      - record: edma:threshold:finalized_head_max_age_seconds
+        expr: vector(5400)          # safe threshold + L1 finality (2 epochs ≈ 13 min) + margin
+      - record: edma:threshold:batch_max_age_seconds
+        expr: vector(3600)          # 2 × max channel duration: one missed channel is tolerated
+      - record: edma:threshold:proposal_max_age_seconds
+        expr: vector(7800)          # 2 × proposal interval (3600 s) + 10 min
+      - record: edma:threshold:l1_head_max_age_seconds
+        expr: vector(120)           # 10 Sepolia slots without a new head from the provider
+      # ── Balances (ETH on L1 unless noted) ──
+      - record: edma:threshold:batcher_min_balance_eth
+        expr: vector(0.3)           # plan §2.4: hold 1.0, alert at 0.3
+      - record: edma:threshold:batcher_critical_balance_eth
+        expr: vector(0.1)
+      - record: edma:threshold:proposer_min_balance_eth
+        expr: vector(0.15)          # plan §2.4: hold 0.5, alert at 0.15
+      - record: edma:threshold:proposer_critical_balance_eth
+        expr: vector(0.05)
+      - record: edma:threshold:keeper_l1_min_balance_eth
+        expr: vector(0.2)           # keeper compose default EDMA_KEEPER_MIN_L1_BALANCE_ETH
+      - record: edma:threshold:keeper_l2_min_balance_eth
+        expr: vector(0.01)          # keeper default minL2BalanceEth
+      - record: edma:threshold:relayer_min_balance_eth
+        expr: vector(0.1)           # ~5 prove+finalize pairs at 30 gwei (keeper README gas table)
+      - record: edma:threshold:operator_l2_min_balance_eth
+        expr: vector(0.005)         # L2 gas for buybacks and burn reports
+      # ── Keeper ──
+      - record: edma:threshold:keeper_tick_max_age_seconds
+        expr: vector(300)           # keeper README "keeper down"
+      - record: edma:threshold:keeper_revocation_max_age_seconds
+        expr: vector(630000)        # 7 d proof maturity + 1 h proposal + 6 h margin (keeper README)
+      # ── Infrastructure ──
+      - record: edma:threshold:l1_rpc_error_ratio
+        expr: vector(0.05)
+      - record: edma:threshold:public_rpc_max_latency_seconds
+        expr: vector(1.5)
+      - record: edma:threshold:tls_cert_min_seconds
+        expr: vector(1209600)       # 14 days; ACME renews at 30 days left
+      - record: edma:threshold:disk_used_warn_ratio
+        expr: vector(0.80)
+      - record: edma:threshold:disk_used_critical_ratio
+        expr: vector(0.90)
+      - record: edma:threshold:clock_max_offset_seconds
+        expr: vector(0.5)
+      - record: edma:threshold:chain_head_future_seconds
+        expr: vector(15)            # a head more than 15 s "in the future" means our clock is behind

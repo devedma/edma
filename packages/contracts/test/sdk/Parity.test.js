@@ -325,7 +325,10 @@ describe("SDK parity with the contracts", function () {
     let app, ledger, certificate;
     const DEVICE = id("device.1");
     const REG = id("registry.VERRA");
-    const SERIALS = ["VCS-1", "", "9344-82392411-82392660-VCS-VCU-262-VER-BR-14-1686-01012025-31122025-0", "séria-ü-✓"];
+    const SERIALS = [
+      "VCS-1", "", "9344-82392411-82392660-VCS-VCU-262-VER-BR-14-1686-01012025-31122025-0", "séria-ü-✓",
+      "VCS1", "V-C-S-1", "-VCS--1-", "-", "---", "A", "ü-", "a-b",
+    ];
 
     before(async function () {
       ledger = await (await ethers.getContractFactory("EnergyLedger")).deploy(admin.address);
@@ -348,6 +351,34 @@ describe("SDK parity with the contracts", function () {
       expect(meterSubjectOf(DEVICE, supplier.address, 1, 2, 10n)).to.not.equal(meterSubjectOf(DEVICE, attestor.address, 1, 2, 10n));
     });
 
+    it("registry formats: serialKeyOf(…, fieldCount), serialKeyHashOf and fitsSerialFormat follow the application's registryFormat", async function () {
+      const FIXED = id("registry.FIXED3");
+      const NOHYPHEN = id("registry.ONEFIELD");
+      await app.connect(admin).setRegistryFormat(FIXED, 3);
+      await app.connect(admin).setRegistryFormat(NOHYPHEN, 1);
+      expect(await app.registryFormat(FIXED)).to.equal(3n);
+      for (const [reg, format] of [[REG, 0], [NOHYPHEN, 1], [FIXED, 3]]) {
+        expect(Number(await app.registryFormat(reg))).to.equal(format);
+        for (const serial of ["AB-1-23", "AB-12-3", "AB123", "AB-123", "A-B-C-D"]) {
+          const onChain = await app.bindFactOf(reg, serial);
+          expect(serialKeyOf(reg, serial, format), `${format} ${serial}`).to.equal(onChain);
+          expect(bindFactOf(reg, serial, format)).to.equal(onChain);
+          expect(carbonFactOf(reg, serial, format)).to.equal(await app.carbonFactOf(reg, serial));
+        }
+      }
+      // Fixed format (n >= 2): hyphens count — two units; free format: one key.
+      expect(sdk.sameSerialKey("AB-1-23", "AB-12-3", 3)).to.equal(false);
+      expect(await app.bindFactOf(FIXED, "AB-1-23")).to.not.equal(await app.bindFactOf(FIXED, "AB-12-3"));
+      expect(sdk.sameSerialKey("AB-1-23", "AB-12-3")).to.equal(true);
+      expect(await app.bindFactOf(REG, "AB-1-23")).to.equal(await app.bindFactOf(REG, "AB-12-3"));
+      expect(sdk.serialKeyHashOf("AB-1-23", 3)).to.equal(ethers.keccak256(ethers.toUtf8Bytes("AB-1-23")));
+      expect(sdk.serialKeyHashOf("AB123", 1)).to.equal(sdk.serialKeyHashOf("AB123"));
+      // Which spellings each format accepts (the chain refuses the others: SerialFormatMismatch).
+      expect(["AB-1-23", "AB-12-3", "AB123", "A-B-C-D"].map((x) => sdk.fitsSerialFormat(x, 3))).to.deep.equal([true, true, false, false]);
+      expect(["AB-1-23", "AB123"].map((x) => sdk.fitsSerialFormat(x, 1))).to.deep.equal([false, true]);
+      expect(["AB-1-23", "AB123"].map((x) => sdk.fitsSerialFormat(x, 0))).to.deep.equal([true, true]);
+    });
+
     it("serialKeyOf / bindFactOf / carbonFactOf equal the three on-chain functions", async function () {
       for (const serial of SERIALS) {
         const onChain = await certificate.serialKey(REG, serial);
@@ -356,6 +387,63 @@ describe("SDK parity with the contracts", function () {
         expect(carbonFactOf(REG, serial)).to.equal(await app.carbonFactOf(REG, serial));
         expect(bindFactOf(REG, serial)).to.equal(onChain);
         expect(serialHashOf(serial)).to.equal(ethers.keccak256(ethers.toUtf8Bytes(serial)));
+      }
+      // The hyphen does not take part in the key: every hyphenation of one serial is one key,
+      // on-chain and in the SDK; any other difference is another key.
+      const key = await certificate.serialKey(REG, "VCS-1");
+      for (const same of ["VCS1", "V-C-S-1", "-VCS--1-"]) {
+        expect(await certificate.serialKey(REG, same)).to.equal(key);
+        expect(serialKeyOf(REG, same)).to.equal(key);
+      }
+      expect(serialKeyOf(REG, "VCS-2")).to.not.equal(key);
+      expect(serialKeyOf(REG, "vcs-1")).to.not.equal(key);
+      expect(serialKeyOf(id("registry.I-REC"), "VCS-1")).to.not.equal(key);
+      expect(serialKeyOf(REG, "-")).to.equal(serialKeyOf(REG, ""));
+      // Two spellings, one key: compare serials by key (sameSerialKey), never as strings.
+      const typed = sdk.canonicalSerial("irec 2025/000123");
+      expect(typed).to.equal("IREC-2025-000123");
+      for (const other of ["IREC2025000123", "IREC-2025000123", sdk.canonicalSerial("IREC_2025_000123")]) {
+        expect(sdk.sameSerialKey(typed, other), other).to.equal(true);
+        expect(await certificate.serialKey(REG, other)).to.equal(await certificate.serialKey(REG, typed));
+        expect(sdk.serialKeyHashOf(other)).to.equal(sdk.serialKeyHashOf(typed));
+      }
+      for (const other of ["IREC-2025-000124", "irec-2025-000123"]) {
+        expect(sdk.sameSerialKey(typed, other), other).to.equal(false);
+        expect(await certificate.serialKey(REG, other)).to.not.equal(await certificate.serialKey(REG, typed));
+      }
+      expect(serialKeyOf(REG, "VCS-1")).to.equal(
+        ethers.keccak256(ethers.AbiCoder.defaultAbiCoder().encode(["bytes32", "bytes32"], [REG, ethers.keccak256(ethers.toUtf8Bytes("VCS1"))]))
+      );
+    });
+
+    it("isCanonicalSerial equals EnergyCertificate.isCanonicalSerial byte for byte, hyphen rules included", async function () {
+      const cases = [
+        "A", "0", "Z9", "A-B", "A-B-C", "IREC-BR-2025-000123", "9344-82392411-82392660-VCS-VCU-262-VER-BR-14-1686-01012025-31122025-0",
+        "", "-", "--", "-A", "A-", "A--B", "-A-", "A-B-", "--A", "A---B", "a", "A B", "A_B", "A/B", "A.B", "é", "A-é", "A\n", " A", "A ",
+        "A".repeat(200), "A-".repeat(64) + "A", "A-".repeat(64),
+      ];
+      for (const serial of cases) {
+        expect(sdk.isCanonicalSerial(serial), JSON.stringify(serial)).to.equal(await certificate.isCanonicalSerial(serial));
+      }
+      for (const ok of ["A", "A-B", "IREC-BR-2025-000123"]) expect(sdk.isCanonicalSerial(ok), ok).to.equal(true);
+      for (const bad of ["", "-", "--", "-A", "A-", "A--B", "a", "A B"]) expect(sdk.isCanonicalSerial(bad), bad).to.equal(false);
+    });
+
+    it("canonicalSerial: outer whitespace trimmed, inner whitespace and / _ . written as '-', runs of '-' collapsed and trimmed — and the result is canonical on-chain", async function () {
+      const conversions = [
+        ["  irec 2025/000123 ", "IREC-2025-000123"], ["vcs / vcu_262.ver", "VCS-VCU-262-VER"], ["-abc--123-", "ABC-123"],
+        ["a . b", "A-B"], ["__x__", "X"], ["9344-82392411", "9344-82392411"], ["A\tB\nC", "A-B-C"],
+      ];
+      for (const [raw, expected] of conversions) {
+        const converted = sdk.canonicalSerial(raw);
+        expect(converted, JSON.stringify(raw)).to.equal(expected);
+        expect(await certificate.isCanonicalSerial(converted)).to.equal(true);
+        expect(sdk.canonicalSerial(converted)).to.equal(converted); // idempotent
+      }
+      // Converters that disagree on separators still name the same key.
+      expect(serialKeyOf(REG, sdk.canonicalSerial("vcs / vcu"))).to.equal(serialKeyOf(REG, "VCSVCU"));
+      for (const bad of ["", "   ", "-", " / ", "é", "A#B"]) {
+        expect(() => sdk.canonicalSerial(bad), JSON.stringify(bad)).to.throw(sdk.SerialNotCanonicalError);
       }
     });
 

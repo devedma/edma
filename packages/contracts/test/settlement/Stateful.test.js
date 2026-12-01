@@ -25,6 +25,7 @@ const PERIOD_CAP = u(10_000);
 const PERIOD = 2 * 86400;
 const WINDOW = 86400;
 const MIN_EDM_PER_EDSD = e(4);
+const MIN_BUYBACK = (PERIOD_CAP + 63n) / 64n; // the smallest buyback: ceil(periodCap / 64)
 const minEdm = (edsd) => (edsd * MIN_EDM_PER_EDSD + 999_999n) / 1_000_000n;
 
 /// The fee arithmetic of FeeRouter.computeFee and its tier table, written out again here so that
@@ -211,6 +212,7 @@ describe("Stateful / orders, fees and buybacks under every interleaving of settl
       expect(outstanding, `${label}: outstanding == open buybacks`).to.equal(openModel);
       expect(outstanding <= PERIOD_CAP, `${label}: outstanding <= period cap`).to.equal(true);
       expect((await reserve.withdrawnInPeriod()) <= PERIOD_CAP, `${label}: withdrawnInPeriod <= cap`).to.equal(true);
+      expect(outstanding <= PERIOD_CAP, `${label}: outstanding <= cap`).to.equal(true);
       expect(await reserve.totalEdsdCovered(), `${label}: covered`).to.equal(covered);
       expect(await reserve.totalEdsdReturned(), `${label}: returned`).to.equal(returned);
       expect(await reserve.totalEdsdWithdrawn(), `${label}: withdrawn`).to.equal(openModel + covered + returned);
@@ -420,10 +422,14 @@ describe("Stateful / orders, fees and buybacks under every interleaving of settl
             counts.buybackOpen++;
           } else {
             // Refused for one of the documented reasons, never for anything else.
-            expect(error, label).to.be.oneOf(["BuybackTooLarge", "BuybackOverdue", "TooManyOpenBuybacks",
+            // (OutstandingAboveCap is not among them: with unchanged limits and a window no longer
+            // than the period, PeriodCapExceeded or BuybackOverdue always comes first.)
+            expect(error, label).to.be.oneOf(["BuybackTooLarge", "BuybackTooSmall", "BuybackOverdue", "TooManyOpenBuybacks",
               "PeriodCapExceeded", "TooManyBuybacksInPeriod", "InsufficientReserve", "EnforcedPause"]);
             if (error === "EnforcedPause") expect(paused.edsd, label).to.equal(true);
             if (error === "BuybackTooLarge") expect(amount > MAX_BUYBACK, label).to.equal(true);
+            if (error === "BuybackTooSmall") expect(amount < MIN_BUYBACK, label).to.equal(true);
+            else expect(amount >= MIN_BUYBACK, label).to.equal(true); // too small is refused before anything else here
             if (error === "PeriodCapExceeded") counts.periodCapRefused++;
             if (error === "BuybackOverdue") counts.overdueRefused++;
           }

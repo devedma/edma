@@ -61,7 +61,9 @@ interface IPoVExporter {
 
     // ─── Errors ─────────────────────────────────────────────────────────────────
     error ZeroAddress();
-    error NotDeployer(address caller);
+    /// @dev `setMirror` called by an address that is not the network admin of the gate's
+    ///      registry. Same signature as in IPoVRegistry and IPoVGate.
+    error NotNetworkAdmin(address caller);
     error MirrorAlreadySet();
     error MirrorNotSet();
     /// @notice The gate holds no record with this id.
@@ -72,8 +74,13 @@ interface IPoVExporter {
     error GasLimitTooHigh(uint32 given, uint32 maximum);
 
     // ─── One-time setup ─────────────────────────────────────────────────────────
-    /// @notice Fix the address of the mirror on L1. Callable once, by the deployer; afterwards
-    ///         the deployer has no power over the exporter. Exports revert until this is done.
+    /// @notice Fix the address of the mirror on L1. Callable once, by the network admin of the
+    ///         gate's registry (`IPoVGate.registry().networkAdmin()`, read at the call: during a
+    ///         deployment that is still the deployer, after the hand-over it is the multisig);
+    ///         afterwards nobody has any power over the exporter. Exports revert until this is
+    ///         done. Nothing on L2 can check the address: the caller must pass a `PoVMirror`
+    ///         whose `EXPORTER()` is this contract, on the L1 of this rollup. A wrong address
+    ///         cannot be corrected (deploy a new exporter and mirror).
     function setMirror(address mirror) external;
 
     // ─── Export ─────────────────────────────────────────────────────────────────

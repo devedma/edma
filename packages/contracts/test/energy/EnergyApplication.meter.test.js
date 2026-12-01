@@ -972,17 +972,9 @@ describe("EnergyApplication — setup, devices and meter windows", function () {
       const w = await nextWindow(f, DEVICE_1, 1000);
       const ev = await meterEvidence(f, w);
 
-      await f.registry.connect(f.appOwner).setAttestorStatus(ENERGY_APP, f.meterOp.address, AttestorStatus.SUSPENDED, "audit");
+      await f.registry.connect(f.netAdmin).setNetworkSuspended(f.meterOp.address, true, "key compromise");
       let res = await windowResult(f, w, ev);
       expect(res.minted).to.equal(false);
-      expect(res.outcome).to.equal(BigInt(Outcome.FAIL_REVOKED));
-      await expect(submitWindow(f, w, ev))
-        .to.emit(f.app, "MeterWindowRejected")
-        .withArgs(DEVICE_1, w.windowStart, w.windowEnd, 1000n, Outcome.FAIL_REVOKED, "E_ATTESTOR_NOT_ACTIVE");
-      await f.registry.connect(f.appOwner).setAttestorStatus(ENERGY_APP, f.meterOp.address, AttestorStatus.ACTIVE, "cleared");
-
-      await f.registry.connect(f.netAdmin).setNetworkSuspended(f.meterOp.address, true, "key compromise");
-      res = await windowResult(f, w, ev);
       expect(res.outcome).to.equal(BigInt(Outcome.FAIL_REVOKED));
       await submitWindow(f, w, ev);
       expect(await f.ledger.totalMinted()).to.equal(0n);
@@ -997,6 +989,20 @@ describe("EnergyApplication — setup, devices and meter windows", function () {
         .withArgs(DEVICE_1, w.windowStart, w.windowEnd, 1000n, Outcome.FAIL_STALE, "E_SIGNED_WHILE_INACTIVE");
       // … and a fresh attestation mints.
       await expect(submitWindow(f, w, await meterEvidence(f, w))).to.emit(f.app, "MeterWindowMinted");
+
+      // Suspended by the application: refused, and the key cannot be made ACTIVE again.
+      const w2 = await nextWindow(f, DEVICE_1, 1000);
+      const ev2 = await meterEvidence(f, w2);
+      await f.registry.connect(f.appOwner).setAttestorStatus(ENERGY_APP, f.meterOp.address, AttestorStatus.SUSPENDED, "audit");
+      res = await windowResult(f, w2, ev2);
+      expect(res.minted).to.equal(false);
+      expect(res.outcome).to.equal(BigInt(Outcome.FAIL_REVOKED));
+      await expect(submitWindow(f, w2, ev2))
+        .to.emit(f.app, "MeterWindowRejected")
+        .withArgs(DEVICE_1, w2.windowStart, w2.windowEnd, 1000n, Outcome.FAIL_REVOKED, "E_ATTESTOR_NOT_ACTIVE");
+      await expect(
+        f.registry.connect(f.appOwner).setAttestorStatus(ENERGY_APP, f.meterOp.address, AttestorStatus.ACTIVE, "cleared")
+      ).to.be.revertedWithCustomError(f.registry, "ReinstatementNotAllowed");
     });
 
     it("a deactivated schema", async function () {

@@ -26,8 +26,30 @@ import {PoVTypes} from "../libraries/PoVTypes.sol";
 /// Delay. The mirror is always behind the L2. A record appears on L1 only after someone exported
 /// it and the message was proven, finalized and relayed (days on a mainnet configuration). The
 /// same is true for a revocation: a record revoked on L2 keeps reading VALID here until someone
-/// exports the new status and that message is finalized. Consumers that cannot tolerate this
-/// window must add their own delay or dispute period.
+/// exports the new status and that message is finalized — or until a LATER record of the same
+/// subject is mirrored (see "Superseded records"). Consumers that cannot tolerate this window
+/// must add their own delay or dispute period.
+///
+/// Superseded records. On L2 a subject has at most one VALID record at a time and gets a new one
+/// only after the previous one was revoked. So when the mirror holds, for one (appId, subject),
+/// a record with a higher `verifiedAt` than record R, it can itself prove that R was revoked on
+/// L2, whether or not R's revocation message ever arrived. `statusOf`, `isValid` and `getRecord`
+/// therefore report R as REVOKED from that moment on (`isSuperseded(R)` is true). The status as
+/// delivered by messages stays readable (`storedStatusOf`), and no event is emitted for the
+/// change: an indexer that follows `StatusMirrored` alone must apply the same rule on every
+/// `RecordMirrored` of the subject.
+///
+/// Ambiguous records (fail closed). Two records of one subject verified in the same L2 block
+/// carry the same `verifiedAt` and do not supersede each other. If the mirror holds, among the
+/// subject's records with the highest `verifiedAt` (the "top group"), MORE THAN ONE whose stored
+/// status is VALID, then on L2 all but at most one of them were revoked and the mirror cannot
+/// tell which: `statusOf`, `isValid` and `getRecord` report EVERY stored-VALID member of the top
+/// group as REVOKED for as long as that holds (`isSuperseded` stays false for them; `storedStatusOf`
+/// still says VALID). When the missing revocation(s) arrive and exactly one stored-VALID member
+/// is left, that one reads VALID again. This is the only case in which a record the mirror
+/// reported REVOKED can later read VALID; it never happens to a record whose revocation was
+/// delivered or that is superseded. An indexer that follows `StatusMirrored` alone must apply
+/// this rule too.
 ///
 /// Limit: a pause of the rollup's L1 contracts stops revocations too. `L1CrossDomainMessenger.
 /// relayMessage` reverts while the rollup is paused (`SuperchainConfig.paused()`), and so do
@@ -152,13 +174,35 @@ interface IPoVMirror {
     function receiveAttestors(bytes32 recordId, address[] calldata attestors, bytes32[] calldata roles) external;
 
     // ─── Views for L1 consumers ─────────────────────────────────────────────────
-    /// @notice The mirrored record, with its latest known status. All zero (status NONE) while
-    ///         the record's fields are not known on L1.
+    /// @notice The mirrored record, with its status as `statusOf` reports it. All zero (status
+    ///         NONE) while the record's fields are not known on L1.
     function getRecord(bytes32 recordId) external view returns (PoVTypes.Record memory);
-    /// @notice NONE while the record is not known; otherwise VALID or REVOKED.
+    /// @notice NONE while the record is not known; otherwise VALID or REVOKED. REVOKED when a
+    ///         revocation message was delivered for the record; when the record is stored as
+    ///         VALID but superseded (a record of the same (appId, subject) with a higher
+    ///         `verifiedAt` is mirrored, which proves this one was revoked on L2); AND, failing
+    ///         closed, when the record is stored as VALID, has the subject's highest mirrored
+    ///         `verifiedAt`, and at least one OTHER record of the subject with that same
+    ///         `verifiedAt` is also stored as VALID (at most one of them is VALID on L2 and the
+    ///         mirror cannot tell which). In that last case it reads VALID again once the other
+    ///         records' revocations are delivered (see "Ambiguous records").
     function statusOf(bytes32 recordId) external view returns (PoVTypes.RecordStatus);
-    /// @notice True only if the record is known and its latest known status is VALID.
+    /// @notice True only if `statusOf(recordId)` is VALID: the record is known, no revocation of
+    ///         it was delivered, no later record of its subject is mirrored, and no other record
+    ///         of its subject with the same `verifiedAt` is stored as VALID. A consumer that acts
+    ///         on one subject should also require `recordOf(appId, subject) == recordId`.
     function isValid(bytes32 recordId) external view returns (bool);
+    /// @notice The status of the record as the delivered messages left it, without the
+    ///         superseded rule: NONE while the record is not known, VALID until a revocation
+    ///         message for this very record was delivered, REVOKED after. For indexers and for
+    ///         comparing with the exporter (`PoVExporter.isStatusStale`); consumers that pay out
+    ///         must use `statusOf` / `isValid`.
+    function storedStatusOf(bytes32 recordId) external view returns (PoVTypes.RecordStatus);
+    /// @notice True when the record is known and a record of the same (appId, subject) with a
+    ///         higher `verifiedAt` is mirrored. `statusOf` then reports REVOKED whatever
+    ///         `storedStatusOf` says. False for the members of an ambiguous top group (same
+    ///         `verifiedAt`), which `statusOf` may still report REVOKED (see "Ambiguous records").
+    function isSuperseded(bytes32 recordId) external view returns (bool);
     /// @notice True once the record's fields were received.
     function isKnown(bytes32 recordId) external view returns (bool);
     /// @notice The gate's `recordHash` for the record: the identity of the record across
@@ -176,7 +220,7 @@ interface IPoVMirror {
     function recordVersionOf(bytes32 recordId) external view returns (uint8);
     /// @notice The record the mirror holds for (appId, subject); zero if none is mirrored. The
     ///         counterpart of `IPoVGate.recordOf` on L2. It can name a REVOKED record: always
-    ///         check the status of what this returns, and prefer a record id you already know.
+    ///         check the status of what this returns. It never names a superseded record.
     /// @dev On L2 a subject has at most one VALID record at a time and gets a new one only after
     ///      the previous one was revoked; the gate's `recordOf` names the one created last. The
     ///      mirror does not see creation order, only `verifiedAt` (an L2 block time, equal for
@@ -188,7 +232,11 @@ interface IPoVMirror {
     ///           on the mirror or not);
     ///        2. if exactly one of them is VALID on the mirror, return it;
     ///        3. otherwise (all REVOKED; or several VALID, which means a revocation has not
-    ///           arrived yet) return the one with the numerically lowest record id.
+    ///           arrived yet) return the one with the numerically lowest record id. In the
+    ///           "several VALID" case the record returned is reported REVOKED by `statusOf` /
+    ///           `isValid` (fail closed, see "Ambiguous records"), like every other stored-VALID
+    ///           member of the group, until the missing revocations arrive; then rule 2 applies
+    ///           and the survivor is returned and reads VALID.
     ///      Agreement with L2: once the gate's current record of the subject is mirrored and
     ///      every revocation of the subject's records has been delivered, this returns what
     ///      `IPoVGate.recordOf` returns on L2 — with one exception. If the subject's last record

@@ -279,8 +279,12 @@ function bindSubject(tokenId, registryId, serial, programmeType) {
   );
 }
 
+/// keccak256 of the serial with its hyphens removed: the hyphen is a separator, not part of a
+/// serial's identity (EnergySerial.keyHash). Subjects keep `serialHash`, the spelling as signed.
+const serialKeyHash = (serial) => ethers.keccak256(ethers.toUtf8Bytes(serial.split("-").join("")));
+
 function carbonFact(registryId, serial) {
-  return ethers.keccak256(coder.encode(["bytes32", "bytes32"], [registryId, serialHash(serial)]));
+  return ethers.keccak256(coder.encode(["bytes32", "bytes32"], [registryId, serialKeyHash(serial)]));
 }
 
 const serialKey = carbonFact;
@@ -561,7 +565,7 @@ module.exports = {
   DEVICE_1, DEVICE_2, DEVICE_3, META_1,
   REG_VERRA, REG_IREC, PROG_REC, PROG_GO, PROG_VCU, DEVICE_POWER, CLE_MINT_REASON, HOUR, DAY,
   meterSchema, carbonSchema, bindSchema, deployBare, deployFixture, registerDevice, producerOf, programmeOf,
-  meterSubject, meterFact, serialHash, carbonSubject, carbonFact, serialKey, bindSubject,
+  meterSubject, meterFact, serialHash, serialKeyHash, carbonSubject, carbonFact, serialKey, bindSubject,
   povOfWindow, win, nextWindow, meterClaim, meterEvidence, submitWindow, windowResult, mintWindow,
   hintOf, windowList,
   povOfBind, binding, bindClaim, bindEvidence, submitBind, bindResult, bindOk,

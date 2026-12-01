@@ -19,8 +19,12 @@ pragma solidity 0.8.24;
 ///         `setApplication`. There is no admin role to hand over, renounce or lose.
 ///
 ///         Registry reference (registry id + serial; both or neither). A serial is accepted only
-///         in its canonical spelling: ASCII `0-9`, `A-Z` and `-`, 1..MAX_SERIAL_LENGTH bytes
-///         (see `isCanonicalSerial`); anything else reverts with `SerialNotCanonical`.
+///         in its canonical spelling: ASCII `0-9`, `A-Z` and `-`, 1..MAX_SERIAL_LENGTH bytes, a
+///         hyphen only between two alphanumeric characters (none leading, trailing or doubled;
+///         see `isCanonicalSerial`); anything else reverts with `SerialNotCanonical`. A serial
+///         must also fit its registry's format, read from the application (`registryFormatOf`;
+///         `SerialFormatMismatch` otherwise). The key of a serial ignores its hyphens in the
+///         default free format and keeps them in a fixed format of n >= 2 fields (`serialKey`).
 ///           GRO  mandatory, given at mint; the PoV record `recordId` vouches for it.
 ///           CLE  never given at mint. A CLE is minted WITHOUT an external registry binding; a
 ///                serial can be attached later, once, through `bindSerial`, which the application
@@ -38,9 +42,18 @@ pragma solidity 0.8.24;
 ///
 ///         Invariants:
 ///           C-1  a (registryId, serial) pair belongs to at most one certificate, of either
-///                family, for ever (retirement does not free it). Serials are compared byte for
-///                byte, and only canonical serials are stored, so letter case, whitespace and
-///                other punctuation cannot make a second key for the same serial.
+///                family, for ever (retirement does not free it). Serials are compared by
+///                their alphanumeric characters, byte for byte, hyphens ignored, and only
+///                canonical serials are stored, so letter case, whitespace, other punctuation
+///                and the placing of separators cannot make a second key for the same serial
+///                (`ABC-123`, `AB-C123` and `ABC123` are one key; the certificate stores the
+///                spelling that was submitted first) — in the default FREE format. A registry
+///                given a fixed format of n >= 2 fields (application admin,
+///                `setRegistryFormat`, before its first serial) keys the serial WITH its hyphens
+///                and accepts only spellings with exactly n - 1 hyphens, so `AB-1-23` and
+///                `AB-12-3` are two keys there and a respelling with another hyphen count is
+///                refused. In the free format two serials that differ only in where a hyphen
+///                stands are one key (documented limit of that format).
 ///                KNOWN LIMIT: a serial that names a range of units is one opaque string. Two
 ///                different strings with overlapping ranges are two keys; refusing the second is
 ///                a duty of the registry attestor, off-chain. Likewise two registry ids that
@@ -129,8 +142,12 @@ interface IEnergyCertificate {
     error NotCLE(uint256 tokenId);
     error SerialAlreadyBound(uint256 tokenId);
     error SerialTooLong(uint256 length, uint256 max);
-    /// @dev The serial has a byte outside `0-9`, `A-Z`, `-`.
+    /// @dev The serial has a byte outside `0-9`, `A-Z`, `-`, or a hyphen that is leading,
+    ///      trailing or doubled.
     error SerialNotCanonical();
+    /// @dev The canonical serial does not fit its registry's format (`registryFormatOf`):
+    ///      format 1 allows no hyphen, format n >= 2 exactly n - 1 hyphens.
+    error SerialFormatMismatch(bytes32 registryId, uint8 fieldCount);
     /// @dev `tokenId` is the certificate that holds the serial. Same layout as
     ///      IEnergyApplication.SerialAlreadyUsed.
     error SerialAlreadyUsed(bytes32 registryId, string serial, uint256 tokenId);
@@ -181,17 +198,29 @@ interface IEnergyCertificate {
     /// @notice Certificate data. Reverts for a token that does not exist.
     function getCertificate(uint256 tokenId) external view returns (Certificate memory);
     function isRetired(uint256 tokenId) external view returns (bool);
-    /// @notice True when a certificate (of either family, retired or not) holds this serial.
+    /// @notice True when a certificate (of either family, retired or not) holds this serial under
+    ///         any hyphenation (the lookup is by `serialKey`).
     function serialUsed(bytes32 registryId, string calldata serial) external view returns (bool);
-    /// @notice Token holding this serial, or 0.
+    /// @notice Token holding this serial (under any hyphenation), or 0. The spelling the token
+    ///         stores is in `getCertificate(tokenId).serial`.
     function tokenOfSerial(bytes32 registryId, string calldata serial) external view returns (uint256);
-    /// @notice True when `serial` is non-empty and made only of ASCII `0-9`, `A-Z` and `-`
-    ///         (upper case only, no whitespace). It does not look at the length limit.
+    /// @notice True when `serial` is in canonical spelling: non-empty, made only of ASCII `0-9`,
+    ///         `A-Z` and `-` (upper case only, no whitespace), not starting or ending with `-`
+    ///         and without two `-` in a row. It does not look at the length limit.
     function isCanonicalSerial(string calldata serial) external pure returns (bool);
-    /// @notice keccak256(abi.encode(registryId, keccak256(bytes(serial)))). Serials are compared
-    ///         byte for byte; only canonical serials are ever stored. The function itself hashes
-    ///         whatever it is given.
-    function serialKey(bytes32 registryId, string calldata serial) external pure returns (bytes32);
+    /// @notice keccak256(abi.encode(registryId, keccak256(S))). For a registry in the FREE format
+    ///         (`registryFormatOf(registryId) == 0`, the default) and in format 1, S is the bytes
+    ///         of `serial` with every hyphen (0x2D) removed: two canonical spellings that differ
+    ///         only in hyphens have the same key. For a registry of format n >= 2, S is the bytes
+    ///         of `serial` as given, hyphens included (`AB-1-23` and `AB-12-3` are two keys).
+    ///         The function hashes whatever it is given (it checks neither canonicity nor format).
+    /// @dev `view` (it was `pure` before per-registry formats): it reads the format from the
+    ///      application. Same selector and arguments.
+    function serialKey(bytes32 registryId, string calldata serial) external view returns (bytes32);
+    /// @notice The serial format of `registryId` as read from the application
+    ///         (`EnergyApplication.registryFormat`): 0 free, 1 no hyphen, n >= 2 exactly n fields.
+    ///         0 while the application is not set.
+    function registryFormatOf(bytes32 registryId) external view returns (uint8);
     /// @notice Certificates ever minted (the highest token id).
     function certificateCount() external view returns (uint256);
     function countOf(Family family) external view returns (uint256);

@@ -1,0 +1,387 @@
+# EDMA L2 testnet — alert rules. Thresholds come from thresholds.yml (edma:threshold:*).
+# Every alert carries `severity` (critical | warning) and `runbook_url` = ops/runbooks/<alertname>.md
+# (repository-relative; Alertmanager's template prefixes the base URL, see ../../alertmanager).
+# Metric sources: edma_* from chain-exporter (this directory), edma_keeper_* from the keeper,
+# op_* from the OP Stack services, node_* from node-exporter, probe_* from blackbox.
+groups:
+  # ───────────────────────────── chain ─────────────────────────────
+  - name: edma-chain
+    rules:
+      - alert: SequencerStopped
+        expr: edma_l2_head_age_seconds{type="unsafe"} > scalar(edma:threshold:unsafe_head_max_age_seconds)
+        for: 1m
+        labels: { severity: critical, component: sequencer }
+        annotations:
+          summary: "Sequencer stopped producing blocks"
+          description: "The newest L2 block is {{ $value | humanizeDuration }} old (2 s block time)."
+          runbook_url: ops/runbooks/SequencerStopped.md
+
+      - alert: SafeHeadNotAdvancing
+        expr: edma_l2_head_age_seconds{type="safe"} > scalar(edma:threshold:safe_head_max_age_seconds)
+        for: 5m
+        labels: { severity: warning, component: batcher }
+        annotations:
+          summary: "L2 safe head is not advancing"
+          description: "The safe head is {{ $value | humanizeDuration }} old: batches are not reaching L1 or are not being derived."
+          runbook_url: ops/runbooks/SafeHeadNotAdvancing.md
+
+      - alert: SafeHeadSequencingWindowRisk
+        expr: edma_l2_head_age_seconds{type="safe"} > scalar(edma:threshold:safe_head_critical_age_seconds)
+        for: 5m
+        labels: { severity: critical, component: batcher }
+        annotations:
+          summary: "Safe head lag threatens the sequencing window"
+          description: "The safe head is {{ $value | humanizeDuration }} old. Unbatched blocks are reorged out after the 12 h sequencing window."
+          runbook_url: ops/runbooks/SafeHeadSequencingWindowRisk.md
+
+      - alert: FinalizedHeadNotAdvancing
+        expr: edma_l2_head_age_seconds{type="finalized"} > scalar(edma:threshold:finalized_head_max_age_seconds)
+        for: 10m
+        labels: { severity: warning, component: op-node }
+        annotations:
+          summary: "L2 finalized head is not advancing"
+          description: "The finalized head is {{ $value | humanizeDuration }} old (L1 finality or derivation stalled)."
+          runbook_url: ops/runbooks/FinalizedHeadNotAdvancing.md
+
+      - alert: BatcherBehind
+        expr: edma_batcher_last_batch_age_seconds > scalar(edma:threshold:batch_max_age_seconds)
+        for: 5m
+        labels: { severity: warning, component: batcher }
+        annotations:
+          summary: "No batch landed on L1 recently"
+          description: "The last batch transaction landed {{ $value | humanizeDuration }} ago (max channel duration 30 min)."
+          runbook_url: ops/runbooks/BatcherBehind.md
+
+      - alert: BatcherBalanceLow
+        expr: edma_account_balance_ether{role="batcher",chain="l1"} < scalar(edma:threshold:batcher_min_balance_eth)
+        for: 10m
+        labels: { severity: warning, component: batcher }
+        annotations:
+          summary: "Batcher balance low"
+          description: "Batcher {{ $labels.address }} holds {{ $value }} ETH on L1."
+          runbook_url: ops/runbooks/BatcherBalanceLow.md
+
+      - alert: BatcherOutOfFunds
+        expr: edma_account_balance_ether{role="batcher",chain="l1"} < scalar(edma:threshold:batcher_critical_balance_eth)
+        for: 2m
+        labels: { severity: critical, component: batcher }
+        annotations:
+          summary: "Batcher nearly out of funds"
+          description: "Batcher {{ $labels.address }} holds {{ $value }} ETH on L1; batches stop when it is empty."
+          runbook_url: ops/runbooks/BatcherOutOfFunds.md
+
+      - alert: ProposerBehind
+        expr: |
+          edma_proposal_age_seconds > scalar(edma:threshold:proposal_max_age_seconds)
+          or (edma_dispute_games_total == 0 and on() edma_l2_head_number{type="safe"} > 3600)
+        for: 10m
+        labels: { severity: warning, component: proposer }
+        annotations:
+          summary: "No recent proposal (dispute game)"
+          description: "The newest dispute game is {{ $value | humanizeDuration }} old, or none exists although the chain is past block 3600. Withdrawals and exports cannot be proven past it."
+          runbook_url: ops/runbooks/ProposerBehind.md
+
+      - alert: ProposerBalanceLow
+        expr: edma_account_balance_ether{role="proposer",chain="l1"} < scalar(edma:threshold:proposer_min_balance_eth)
+        for: 10m
+        labels: { severity: warning, component: proposer }
+        annotations:
+          summary: "Proposer balance low"
+          description: "Proposer {{ $labels.address }} holds {{ $value }} ETH on L1."
+          runbook_url: ops/runbooks/ProposerBalanceLow.md
+
+      - alert: ProposerOutOfFunds
+        expr: edma_account_balance_ether{role="proposer",chain="l1"} < scalar(edma:threshold:proposer_critical_balance_eth)
+        for: 2m
+        labels: { severity: critical, component: proposer }
+        annotations:
+          summary: "Proposer nearly out of funds"
+          description: "Proposer {{ $labels.address }} holds {{ $value }} ETH on L1; proposals stop when it is empty."
+          runbook_url: ops/runbooks/ProposerOutOfFunds.md
+
+  # ───────────────────────────── keeper and other operational keys ─────────────────────────────
+  - name: edma-keeper
+    rules:
+      - alert: KeeperDown
+        expr: |
+          up{job="keeper"} == 0
+          or edma_keeper_status == 2
+          or ((time() - edma_keeper_last_tick_timestamp_seconds) > scalar(edma:threshold:keeper_tick_max_age_seconds) and edma_keeper_last_tick_timestamp_seconds > 0)
+        for: 5m
+        labels: { severity: critical, component: keeper }
+        annotations:
+          summary: "Revocation keeper down or failing"
+          description: "The keeper is unreachable, reports `failing`, or has not completed a pass for 5 minutes: revocations are not travelling to L1."
+          runbook_url: ops/runbooks/KeeperDown.md
+
+      - alert: KeeperDegraded
+        expr: edma_keeper_status == 1
+        for: 30m
+        labels: { severity: warning, component: keeper }
+        annotations:
+          summary: "Revocation keeper degraded"
+          description: "The keeper reports `degraded` (budget rail, low balance or L1 paused); see its /status."
+          runbook_url: ops/runbooks/KeeperDegraded.md
+
+      - alert: KeeperRevocationStuck
+        expr: edma_keeper_oldest_pending_revocation_age_seconds > scalar(edma:threshold:keeper_revocation_max_age_seconds)
+        for: 10m
+        labels: { severity: warning, component: keeper }
+        annotations:
+          summary: "Oldest pending revocation too old"
+          description: "A revocation has waited {{ $value | humanizeDuration }} to become effective on L1 (expected about 7 days on Sepolia)."
+          runbook_url: ops/runbooks/KeeperRevocationStuck.md
+
+      - alert: KeeperExportStuck
+        expr: edma_keeper_records_awaiting_export > 0
+        for: 15m
+        labels: { severity: warning, component: keeper }
+        annotations:
+          summary: "Revoked records not exported from L2"
+          description: "{{ $value }} revoked record(s) have waited 15 minutes for exportStatus on L2."
+          runbook_url: ops/runbooks/KeeperExportStuck.md
+
+      - alert: KeeperBudgetRefusing
+        expr: edma_keeper_budget_refusing == 1
+        for: 1h
+        labels: { severity: warning, component: keeper }
+        annotations:
+          summary: "Keeper refuses to send (budget rail)"
+          description: "A budget rail on {{ $labels.chain }} has held back the keeper for an hour (gas price above the cap or the daily limit used up)."
+          runbook_url: ops/runbooks/KeeperBudgetRefusing.md
+
+      - alert: KeeperBalanceLow
+        expr: |
+          edma_keeper_balance_low == 1
+          or edma_account_balance_ether{role="keeper",chain="l1"} < scalar(edma:threshold:keeper_l1_min_balance_eth)
+          or edma_account_balance_ether{role="keeper",chain="l2"} < scalar(edma:threshold:keeper_l2_min_balance_eth)
+        for: 10m
+        labels: { severity: warning, component: keeper }
+        annotations:
+          summary: "Keeper balance low"
+          description: "The keeper key is below its alarm level on {{ $labels.chain }}."
+          runbook_url: ops/runbooks/KeeperBalanceLow.md
+
+      - alert: KeeperBridgeAlert
+        expr: edma_keeper_bridge_alerts > 0
+        for: 0m
+        labels: { severity: critical, component: bridge }
+        annotations:
+          summary: "Keeper reports a bridge alert: {{ $labels.kind }}"
+          description: "The keeper's bridge check reports {{ $value }} × {{ $labels.kind }}."
+          runbook_url: ops/runbooks/KeeperBridgeAlert.md
+
+      - alert: OperationalAccountBalanceLow
+        expr: |
+          edma_account_balance_ether{role="relayer",chain="l1"} < scalar(edma:threshold:relayer_min_balance_eth)
+          or edma_account_balance_ether{role="operator",chain="l2"} < scalar(edma:threshold:operator_l2_min_balance_eth)
+        for: 10m
+        labels: { severity: warning, component: accounts }
+        annotations:
+          summary: "{{ $labels.role }} balance low on {{ $labels.chain }}"
+          description: "{{ $labels.address }} holds {{ $value }} ETH."
+          runbook_url: ops/runbooks/OperationalAccountBalanceLow.md
+
+  # ───────────────────────────── EDMA contracts ─────────────────────────────
+  - name: edma-protocol
+    rules:
+      - alert: EdmaContractPaused
+        expr: edma_contract_paused == 1
+        for: 0m
+        labels: { severity: critical, component: contracts }
+        annotations:
+          summary: "{{ $labels.contract }} is paused"
+          description: "{{ $labels.contract }} on {{ $labels.chain }} reports paused() = true."
+          runbook_url: ops/runbooks/EdmaContractPaused.md
+
+      - alert: EdmaBridgeSupplyInvariantViolated
+        expr: edma_invariant_ok{invariant="l1edsd_supply_le_escrow"} == 0
+        for: 0m
+        labels: { severity: critical, component: bridge }
+        annotations:
+          summary: "L1EDSD supply exceeds the EDSD escrowed on L2"
+          description: "L1EDSD.totalSupply() > L2StandardBridge.deposits(EDSD, L1EDSD): unbacked EDSD exists on L1."
+          runbook_url: ops/runbooks/EdmaBridgeSupplyInvariantViolated.md
+
+      - alert: EdmaBurnLedgerInvariantViolated
+        expr: edma_invariant_ok{invariant="burn_ledger_le_l2_burned"} == 0
+        for: 0m
+        labels: { severity: critical, component: bridge }
+        annotations:
+          summary: "L1 burn ledger exceeds L2EDM.totalBurned"
+          description: "L1EDMBurnLedger.burnedOnL2() > L2EDM.totalBurned(): the ledger reports burns that did not happen."
+          runbook_url: ops/runbooks/EdmaBurnLedgerInvariantViolated.md
+
+      - alert: EdmaBurnReportNotSent
+        expr: edma_l2edm_unreported_burned > 0
+        for: 1d
+        labels: { severity: warning, component: keeper }
+        annotations:
+          summary: "EDM burned on L2 but not reported for a day"
+          description: "{{ $value }} EDM burned on L2 have no reportBurned message yet."
+          runbook_url: ops/runbooks/EdmaBurnReportNotSent.md
+
+      - alert: EdmaAdminTransferPending
+        expr: max by (contract, chain) (edma_pending_admin_transfer) == 1 or max by (app) (edma_pending_application_transfer) == 1
+        for: 0m
+        labels: { severity: warning, component: governance }
+        annotations:
+          summary: "Admin hand-over pending: {{ $labels.contract }}{{ $labels.app }}"
+          description: "A default-admin or ownership transfer has been started and not accepted. Expected only during a planned hand-over."
+          runbook_url: ops/runbooks/EdmaAdminTransferPending.md
+
+      - alert: EdmaExportedStatusStale
+        expr: edma_pov_exporter_stale_statuses > 0
+        for: 30m
+        labels: { severity: warning, component: keeper }
+        annotations:
+          summary: "Exported records with a stale status on L1"
+          description: "{{ $value }} exported record(s) changed status on L2 and no status message was sent for 30 minutes."
+          runbook_url: ops/runbooks/EdmaExportedStatusStale.md
+
+      - alert: EdmaContractReadFailing
+        expr: edma_contract_read_ok == 0
+        for: 15m
+        labels: { severity: warning, component: monitoring }
+        annotations:
+          summary: "Cannot read {{ $labels.contract }}.{{ $labels.read }}"
+          description: "The read reverts or the address has no code: wrong address in the deployment file, or a contract changed."
+          runbook_url: ops/runbooks/EdmaContractReadFailing.md
+
+  # ───────────────────────────── RPC, endpoints, host ─────────────────────────────
+  - name: edma-infra
+    rules:
+      - alert: L1RpcDown
+        expr: edma_rpc_up{chain="l1"} == 0
+        for: 2m
+        labels: { severity: critical, component: l1-provider }
+        annotations:
+          summary: "L1 RPC unreachable"
+          description: "The L1 provider has not answered for 2 minutes. Batcher, proposer, op-node and keeper depend on it."
+          runbook_url: ops/runbooks/L1RpcDown.md
+
+      - alert: L1RpcErrors
+        expr: |
+          label_replace(
+            sum(rate(edma_rpc_errors_total{chain="l1"}[10m])) / clamp_min(sum(rate(edma_rpc_requests_total{chain="l1"}[10m])), 1e-9)
+              > scalar(edma:threshold:l1_rpc_error_ratio), "source", "chain-exporter", "", "")
+          or label_replace(
+            sum(rate(op_node_default_rpc_client_responses_total{error!~"<nil>|<not found>"}[10m])) / clamp_min(sum(rate(op_node_default_rpc_client_responses_total[10m])), 1e-9)
+              > scalar(edma:threshold:l1_rpc_error_ratio), "source", "op-node", "", "")
+          or label_replace(sum by (job) (increase(op_batcher_default_txmgr_rpc_error_count[10m])) > 5, "source", "op-batcher", "", "")
+          or label_replace(sum by (job) (increase(op_proposer_default_txmgr_rpc_error_count[10m])) > 5, "source", "op-proposer", "", "")
+        for: 10m
+        labels: { severity: warning, component: l1-provider }
+        annotations:
+          summary: "L1 RPC errors ({{ $labels.source }})"
+          description: "Error ratio or count of L1 RPC calls seen by {{ $labels.source }} is above the threshold."
+          runbook_url: ops/runbooks/L1RpcErrors.md
+
+      - alert: L1HeadStale
+        expr: edma_chain_head_age_seconds{chain="l1"} > scalar(edma:threshold:l1_head_max_age_seconds)
+        for: 5m
+        labels: { severity: warning, component: l1-provider }
+        annotations:
+          summary: "L1 provider is behind"
+          description: "The newest L1 block the provider returns is {{ $value | humanizeDuration }} old."
+          runbook_url: ops/runbooks/L1HeadStale.md
+
+      - alert: L2RpcDown
+        expr: edma_rpc_up{chain=~"l2|rollup"} == 0
+        for: 2m
+        labels: { severity: critical, component: node }
+        annotations:
+          summary: "Internal {{ $labels.chain }} RPC unreachable"
+          description: "The sequencer's op-reth (l2) or op-node (rollup) RPC does not answer the exporter."
+          runbook_url: ops/runbooks/L2RpcDown.md
+
+      - alert: PublicRpcDown
+        expr: probe_success{job=~"blackbox-public-rpc|blackbox-public-rpc-health"} == 0
+        for: 3m
+        labels: { severity: critical, component: public-rpc }
+        annotations:
+          summary: "Public RPC down: {{ $labels.instance }}"
+          description: "The external probe fails (DNS, TLS, proxy, replica, or wrong chain id)."
+          runbook_url: ops/runbooks/PublicRpcDown.md
+
+      - alert: PublicRpcSlow
+        expr: probe_duration_seconds{job="blackbox-public-rpc"} > scalar(edma:threshold:public_rpc_max_latency_seconds)
+        for: 10m
+        labels: { severity: warning, component: public-rpc }
+        annotations:
+          summary: "Public RPC slow"
+          description: "eth_chainId through the public endpoint takes {{ $value }} s."
+          runbook_url: ops/runbooks/PublicRpcSlow.md
+
+      - alert: ExplorerDown
+        expr: probe_success{job="blackbox-explorer"} == 0
+        for: 5m
+        labels: { severity: warning, component: explorer }
+        annotations:
+          summary: "Explorer unreachable"
+          description: "{{ $labels.instance }} does not answer with 2xx."
+          runbook_url: ops/runbooks/ExplorerDown.md
+
+      - alert: TlsCertificateExpiringSoon
+        expr: (probe_ssl_earliest_cert_expiry - time()) < scalar(edma:threshold:tls_cert_min_seconds)
+        for: 1h
+        labels: { severity: warning, component: public-rpc }
+        annotations:
+          summary: "TLS certificate of {{ $labels.instance }} expires soon"
+          description: "Expires in {{ $value | humanizeDuration }}; ACME renewal is not working."
+          runbook_url: ops/runbooks/TlsCertificateExpiringSoon.md
+
+      - alert: DiskFilling
+        expr: |
+          (1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs|nsfs"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs|nsfs"})
+            > scalar(edma:threshold:disk_used_warn_ratio)
+          or predict_linear(node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs|nsfs"}[6h], 24 * 3600) < 0
+        for: 15m
+        labels: { severity: warning, component: host }
+        annotations:
+          summary: "Disk filling on {{ $labels.mountpoint }}"
+          description: "{{ $labels.mountpoint }} is above the warning level or will be full within 24 h at the current rate."
+          runbook_url: ops/runbooks/DiskFilling.md
+
+      - alert: DiskAlmostFull
+        expr: |
+          (1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs|nsfs"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|ramfs|nsfs"})
+            > scalar(edma:threshold:disk_used_critical_ratio)
+        for: 5m
+        labels: { severity: critical, component: host }
+        annotations:
+          summary: "Disk almost full on {{ $labels.mountpoint }}"
+          description: "{{ $labels.mountpoint }} is {{ $value | humanizePercentage }} used; op-reth and Prometheus stop when it is full."
+          runbook_url: ops/runbooks/DiskAlmostFull.md
+
+      - alert: ClockSkew
+        expr: |
+          abs(node_timex_offset_seconds) > scalar(edma:threshold:clock_max_offset_seconds)
+          or node_timex_sync_status == 0
+          or edma_chain_head_age_seconds < -scalar(edma:threshold:chain_head_future_seconds)
+        for: 10m
+        labels: { severity: warning, component: host }
+        annotations:
+          summary: "Host clock skewed or not synchronised"
+          description: "NTP offset or sync status is bad, or chain heads are timestamped in our future. The sequencer stamps blocks with this clock."
+          runbook_url: ops/runbooks/ClockSkew.md
+
+      - alert: ScrapeTargetDown
+        expr: up{job!~"blackbox-.*|keeper"} == 0
+        for: 5m
+        labels: { severity: warning, component: monitoring }
+        annotations:
+          summary: "Scrape target down: {{ $labels.job }} {{ $labels.instance }}"
+          description: "Prometheus cannot scrape {{ $labels.instance }} (service down or metrics not enabled)."
+          runbook_url: ops/runbooks/ScrapeTargetDown.md
+
+      - alert: ChainExporterFailing
+        expr: |
+          (time() - edma_exporter_last_pass_timestamp_seconds) > 120
+          or edma_exporter_section_ok == 0
+        for: 15m
+        labels: { severity: warning, component: monitoring }
+        annotations:
+          summary: "Chain exporter failing ({{ $labels.section }})"
+          description: "The EDMA chain exporter has not completed a pass for 2 minutes, or a section keeps failing: chain alerts above may be blind."
+          runbook_url: ops/runbooks/ChainExporterFailing.md

@@ -5,6 +5,7 @@
 //   verifyWiring(hre, deployment, opts) read every address and role back from chain; throws on mismatch
 //   optionsFromEnv(hre)                 the options of deployAll, from environment variables
 //   publicNetworkRefusals(facts)        the safety rails: why a deployment on a public network is refused
+//   operatingKeyRefusals(facts)         the rule on operator and redeemer (public network, or any hand-over)
 const { ethers: E } = require("ethers");
 const {
   APP_NAME, APP_ID, FACT_TYPES, ROLES, PURPOSES, SCHEMA_IDS, SCHEMA_ROLES, MAX_AGE_SECONDS,
@@ -13,8 +14,12 @@ const {
   tradeFactTypesOfRole, energyFactTypesOfRole,
   devWallet, TRADE_DEMO_ATTESTORS, ENERGY_DEMO_ATTESTORS, LOCAL_CHAIN_IDS, L2_MESSENGER, id,
 } = require("./common");
+const B = require("../bridge/lib");
+const { bridgeOptionsFromEnv, resolveBridge, bridgeSection, verifyBridge } = require("./bridge");
 
-const DEFAULT_MAX_BUYBACK = E.parseUnits("50000", 6); // EDSD one buyback may take out
+// One buyback is at least periodCap / 64 (BurnReserve.minBuybackAmount): with a cap of 10,000 EDSD
+// the smallest buyback is 156.25 EDSD, small enough for the fees of one demo order (250 EDSD).
+const DEFAULT_MAX_BUYBACK = E.parseUnits("10000", 6); // EDSD one buyback may take out
 const DEFAULT_BUYBACK_WINDOW = 7 * 24 * 3600;         // seconds a buyback has to be closed
 const DEFAULT_PERIOD_CAP = DEFAULT_MAX_BUYBACK;       // EDSD all buybacks opened in one period may take out
 const DEFAULT_PERIOD_LENGTH = 30 * 24 * 3600;         // seconds of that period
@@ -50,10 +55,29 @@ function demoAttestors() {
 /// (empty: nothing to refuse). Pure: deployAll gathers the facts from the chain and calls it.
 ///
 ///   chainId, adminDelay (seconds), admin (the final admin), adminHasCode (code size > 0 there),
-///   allowEoaAdmin (ALLOW_EOA_ADMIN=1), demoAttestors, edmGiven, minEdmPerEdsdGiven
+///   allowEoaAdmin (ALLOW_EOA_ADMIN=1), demoAttestors, edmGiven (EDM_ADDRESS, or the bridge leg
+///   that deploys L2EDM), minEdmPerEdsdGiven,
+///   deployer, operator, redeemer (addresses; operator / redeemer null when not given),
+///   mirrorDeployed (the L1 step is part of this run), allowExporterWithoutMirror
+///   (ALLOW_EXPORTER_WITHOUT_MIRROR=1)
 function publicNetworkRefusals(f) {
   if (LOCAL_CHAIN_IDS.includes(Number(f.chainId))) return [];
-  const why = [];
+  const why = [...operatingKeyRefusals(f)];
+  if (f.deployer && same(f.admin, f.deployer)) {
+    why.push(
+      `the deployer ${f.deployer} would stay the admin of every contract: on a public network the deployer's key ` +
+        "must end the run with no power of its own. Set ADMIN_ADDRESS to the final admin (a multisig; or a " +
+        "single key other than the deployer together with ALLOW_EOA_ADMIN=1)"
+    );
+  }
+  if (!f.mirrorDeployed && !f.allowExporterWithoutMirror) {
+    why.push(
+      "the L1 step is missing (EDMA_L1_RPC_URL and EDMA_L1_MESSENGER): PoVExporter would be deployed with its " +
+        "one-time setMirror unused, left for the network admin to call later with an address nothing on L2 can " +
+        "check. Give the L1 variables so that PoVMirror is deployed and wired in this run, or set " +
+        "ALLOW_EXPORTER_WITHOUT_MIRROR=1 to accept an exporter without a mirror explicitly"
+    );
+  }
   if (BigInt(f.adminDelay) === 0n) {
     why.push(
       "ADMIN_DELAY is 0: a handover of the default admin would take effect at once. Set ADMIN_DELAY to the " +
@@ -71,13 +95,45 @@ function publicNetworkRefusals(f) {
     why.push(`the demo attestors are public development keys: refusing to admit them on chain ${f.chainId}`);
   }
   if (!f.edmGiven) {
-    why.push("EDM_ADDRESS is required: a mock EDM token (MockBridgedEDM) is never deployed on a public network");
+    why.push(
+      "EDM_ADDRESS is required (an EDM token that exists on this chain), or L1_STANDARD_BRIDGE with L1_EDM_ADDRESS so that " +
+        "L2EDM is deployed in this run: a mock EDM token (MockBridgedEDM) is never deployed on a public network"
+    );
   }
   if (!f.minEdmPerEdsdGiven) {
     why.push(
       "BURN_MIN_EDM_PER_EDSD is required: the least EDM the reserve accepts per EDSD is a market fact and has " +
         "no default on a public network (without it every buyback reverts PriceBoundNotSet)"
     );
+  }
+  return why;
+}
+
+/// The rule on the operating keys. It applies on every public network and, on any network,
+/// whenever the admin is handed over (final admin ≠ deployer): the deployer's key is a hot key
+/// that must end the run with no power at all, so the operator (TradeSettlement, BurnReserve,
+/// EnergyApplication) and the EDSD redeemer must be named, each in its own variable, and neither
+/// may be the deployer. Returns the reasons to refuse (empty: nothing to refuse). Pure.
+///
+///   chainId, deployer, admin (the final admin), operator, redeemer (null / undefined: not given)
+function operatingKeyRefusals(f) {
+  const isLocal = LOCAL_CHAIN_IDS.includes(Number(f.chainId));
+  const handover = Boolean(f.deployer) && Boolean(f.admin) && !same(f.admin, f.deployer);
+  if (isLocal && !handover) return [];
+  const where = isLocal ? "when the admin is handed over (ADMIN_ADDRESS is not the deployer)" : `on chain ${f.chainId}`;
+  const why = [];
+  for (const [what, envName, value, power] of [
+    ["operator", "OPERATOR_ADDRESS", f.operator, "create, fund and cancel orders, run buybacks and register meter devices"],
+    ["redeemer", "REDEEMER_ADDRESS", f.redeemer, "settle and reject EDSD redemptions"],
+  ]) {
+    if (!value) {
+      why.push(
+        `${envName} is required ${where}: without it the deployer's key would stay ${what} (it could ${power}) ` +
+          "after the admin has been handed over"
+      );
+    } else if (f.deployer && same(value, f.deployer)) {
+      why.push(`${envName} is the deployer ${f.deployer}: the deployer's key must keep no operating role (${what})`);
+    }
   }
   return why;
 }
@@ -125,6 +181,13 @@ function optionsFromEnv(hre, env = process.env) {
     options.allowEoaAdmin = true;
   }
   if (env.OPERATOR_ADDRESS) options.operator = addressOption(env.OPERATOR_ADDRESS, "OPERATOR_ADDRESS");
+  if (env.REDEEMER_ADDRESS) options.redeemer = addressOption(env.REDEEMER_ADDRESS, "REDEEMER_ADDRESS");
+  if (env.ALLOW_EXPORTER_WITHOUT_MIRROR !== undefined && env.ALLOW_EXPORTER_WITHOUT_MIRROR !== "") {
+    if (env.ALLOW_EXPORTER_WITHOUT_MIRROR !== "1") {
+      throw new Error(`ALLOW_EXPORTER_WITHOUT_MIRROR must be 1 (or unset), got: ${env.ALLOW_EXPORTER_WITHOUT_MIRROR}`);
+    }
+    options.allowExporterWithoutMirror = true;
+  }
   if (env.APP_OWNER_ADDRESS) options.appOwner = addressOption(env.APP_OWNER_ADDRESS, "APP_OWNER_ADDRESS");
   if (env.EDM_ADDRESS) options.edm = addressOption(env.EDM_ADDRESS, "EDM_ADDRESS");
   if (env.EDMA_L2_MESSENGER) options.l2Messenger = addressOption(env.EDMA_L2_MESSENGER, "EDMA_L2_MESSENGER");
@@ -196,6 +259,9 @@ function optionsFromEnv(hre, env = process.env) {
       rpcUrl: env.EDMA_L1_RPC_URL,
     };
   }
+  // Bridge leg (L2EDM + L1EDMBurnLedger, L1EDSD): only with L1_STANDARD_BRIDGE.
+  const bridge = bridgeOptionsFromEnv(env);
+  if (bridge) options.bridge = bridge;
   return options;
 }
 
@@ -214,18 +280,38 @@ function optionsFromEnv(hre, env = process.env) {
 ///                        accept each (after the admin delay); until then the deployer is admin.
 ///   allowEoaAdmin        public networks only: accept a final admin without code (a single key)
 ///   treasury, guardian   addresses (default: signers #5 and #6; required when the network has fewer)
-///   operator             operator of TradeSettlement, EnergyApplication and BurnReserve, and EDSD
-///                        redeemer (default: the deployer)
+///   operator             operator of TradeSettlement, EnergyApplication and BurnReserve (default:
+///                        the deployer). REQUIRED, and not the deployer, on a public network and
+///                        whenever `admin` is not the deployer: see operatingKeyRefusals
+///   redeemer             holder of EDSD's REDEEMER_ROLE (default: the operator). REQUIRED, and
+///                        not the deployer, in the same cases as `operator`
+///   allowExporterWithoutMirror   public networks only: accept a run without `l1` (the exporter's
+///                        one-time setMirror then stays with the network admin)
 ///   appOwner             new owner of both PoV applications (default: `admin`). When it is not
 ///                        the deployer the applications are configured by the deployer and then
 ///                        handed over with the two-step transfer (the new owner must call
 ///                        acceptApplication)
 ///   adminDelay           seconds, for every AccessControlDefaultAdminRules contract (default 0;
 ///                        0 is refused on a public network)
-///   edm                  address of the EDM token on this chain; default: deploy MockBridgedEDM
-///                        (refused on a public network)
-///   maxBuybackAmount, buybackWindow   BurnReserve bounds per buyback (default 50,000 EDSD, 7 days)
-///   periodCap, periodLength           BurnReserve bound per period (default 50,000 EDSD per 30 days)
+///   edm                  address of an EDM token that already exists on this chain. Without it:
+///                        with `bridge`, L2EDM is deployed (EDM bridged from L1 through the
+///                        StandardBridge, burned by its holder for real); without `bridge`, the
+///                        fallback MockBridgedEDM is deployed (a run with no L1 at all; refused on
+///                        a public network)
+///   bridge               { l1Bridge, l2Bridge?, l1Edm?, l2EdmName?, l2EdmSymbol?, withLedger?,
+///                          l1EdsdName?, l1EdsdSymbol?, l1EdsdAdmin?, l1EdsdGuardian?, l1EdsdAdminDelay? }
+///                        needs `l1`. Deploys, through script/bridge/lib.js: L1EDMBurnLedger on L1
+///                        and L2EDM on L2 BEFORE BurnReserve (unless `edm` is given), and L1EDSD on
+///                        L1 after EDSD exists. `l1Bridge` is the rollup's L1StandardBridge PROXY.
+///                        Without `l1Edm` a stand-in L1 EDM is deployed — local chains only; on a
+///                        public network `l1Edm`, both pairs of names, `withLedger`, a non-zero
+///                        delay, an L1EDSD admin with code on L1 that is not the L1 deployer, and a
+///                        separate guardian are required (bridgeRefusals). Defaults of L1EDSD:
+///                        admin = `admin` (the L1 deployer when the deployer stays admin),
+///                        guardian = `guardian`, delay = `adminDelay`
+///   maxBuybackAmount, buybackWindow   BurnReserve bounds per buyback (default 10,000 EDSD, 7 days)
+///   periodCap, periodLength           BurnReserve bound per period (default 10,000 EDSD per 30 days).
+///                        The smallest buyback follows from the cap: periodCap / 64
 ///   minEdmPerEdsd        least EDM base units per whole EDSD a buyback may be closed at (default
 ///                        2 EDM on local chains; required on a public network)
 ///   energyRegistries, energyProgrammes   names of the registries EnergyApplication accepts
@@ -260,6 +346,7 @@ async function deployAll(hre, options = {}) {
   const finalAdmin = options.admin ? addressOption(options.admin, "admin") : admin;
   const allowEoaAdmin = options.allowEoaAdmin === true;
   const operator = options.operator ? addressOption(options.operator, "operator") : admin;
+  const redeemer = options.redeemer ? addressOption(options.redeemer, "redeemer") : operator;
   const appOwner = options.appOwner ? addressOption(options.appOwner, "application owner") : finalAdmin;
   const adminDelay = BigInt(options.adminDelay ?? 0);
   if (adminDelay < 0n || adminDelay > MAX_UINT48) throw new Error(`admin delay out of range: ${adminDelay}`);
@@ -279,11 +366,36 @@ async function deployAll(hre, options = {}) {
   const refusals = publicNetworkRefusals({
     chainId, adminDelay, admin: finalAdmin, allowEoaAdmin,
     adminHasCode: isLocal ? true : (await ethers.provider.getCode(finalAdmin)) !== "0x",
-    demoAttestors: withDemoAttestors, edmGiven: Boolean(options.edm), minEdmPerEdsdGiven: options.minEdmPerEdsd !== undefined,
+    demoAttestors: withDemoAttestors, edmGiven: Boolean(options.edm) || Boolean(options.bridge),
+    minEdmPerEdsdGiven: options.minEdmPerEdsd !== undefined,
+    deployer: admin, operator: options.operator ? operator : null, redeemer: options.redeemer ? redeemer : null,
+    mirrorDeployed: Boolean(options.l1), allowExporterWithoutMirror: options.allowExporterWithoutMirror === true,
   });
+  // The rule on the operating keys also holds on a local chain when the admin is handed over.
+  if (isLocal) {
+    refusals.push(...operatingKeyRefusals({
+      chainId, deployer: admin, admin: finalAdmin,
+      operator: options.operator ? operator : null, redeemer: options.redeemer ? redeemer : null,
+    }));
+  }
+  // The bridge leg: both chains are read and its own rails applied, still before anything is sent.
+  let plan = null;
+  if (options.bridge) {
+    if (!options.l1) throw new Error("the bridge tokens need the L1: give `l1` (EDMA_L1_RPC_URL and EDMA_L1_MESSENGER) together with `bridge`");
+    plan = await resolveBridge(hre, {
+      bridge: options.bridge, chainId, l2Provider: ethers.provider, l1Signer: options.l1.signer,
+      l1Messenger: addressOption(options.l1.messenger, "L1 messenger"), l2Messenger,
+      edmGiven: options.edm ? addressOption(options.edm, "EDM token") : null,
+      deployer: admin, finalAdmin, guardian, adminDelay, allowEoaAdmin,
+    });
+    refusals.push(...plan.refusals);
+  }
   if (refusals.length > 0) {
     throw new Error(`deployment on chain ${chainId} REFUSED (${refusals.length}):\n  - ${refusals.join("\n  - ")}`);
   }
+  // True when the deployer's key must end the run with no power of its own: every public
+  // network, and every run that hands the admin over.
+  const deployerRetires = !isLocal || !same(finalAdmin, admin);
   if (same(guardian, admin) || same(guardian, finalAdmin)) {
     throw new Error("the guardian must be a different account from the admin (it is the fast pause key)");
   }
@@ -302,11 +414,20 @@ async function deployAll(hre, options = {}) {
   if (!same(finalAdmin, admin)) log(`  final admin   ${finalAdmin}  (every admin power is handed over to it; it must accept)`);
   log(`  balance       ${ethers.formatEther(await ethers.provider.getBalance(admin))} ETH`);
   log(`  operator      ${operator}`);
+  log(`  redeemer      ${redeemer}`);
   log(`  guardian      ${guardian}  (pause only)`);
   log(`  treasury      ${treasury}`);
   log(`  admin delay   ${adminDelay} s`);
   log(`  buybacks      at most ${E.formatUnits(maxBuybackAmount, 6)} EDSD each, ${E.formatUnits(periodCap, 6)} EDSD per ${periodLength} s, at least ${E.formatUnits(minEdmPerEdsd, 18)} EDM per EDSD`);
-  log(`  EDM token     ${options.edm ? options.edm : "none given → a mock (MockBridgedEDM) is deployed"}`);
+  log(`  EDM token     ${options.edm
+    ? `${options.edm} (given)`
+    : plan
+      ? `L2EDM is deployed, bridged from ${plan.l1Edm ? `EDM ${plan.l1Edm} on L1` : "a STAND-IN L1 EDM deployed here (local chains only)"}`
+      : "NO L1 BRIDGE GIVEN → the fallback mock (MockBridgedEDM) is deployed: not a bridged token, nothing is really burned"}`);
+  if (plan) {
+    log(`  bridge        L1StandardBridge ${plan.l1Bridge} (L1 chain ${plan.l1ChainId}) ↔ L2StandardBridge ${plan.l2Bridge}`);
+    log(`  L1EDSD        admin ${plan.l1EdsdAdmin}, guardian ${plan.l1EdsdGuardian}, admin delay ${plan.l1EdsdAdminDelay} s (on L1)`);
+  }
   log(`  L1 mirror     ${options.l1 ? `deploy through ${options.l1.rpcUrl || "the given L1 signer"}` : "not deployed (mirror left unset)"}`);
 
   const deploy = async (name, args = [], signer = deployer) => {
@@ -342,14 +463,34 @@ async function deployAll(hre, options = {}) {
   const edsdAddr = await edsd.getAddress();
   const feeRouter = await deploy("FeeRouter", [admin, adminDelay]);
 
-  step("EDM token and BurnReserve");
+  step(plan && plan.deploysEdm ? "EDM: L1EDMBurnLedger on L1, L2EDM on L2 (bridged EDM with a real burn); then BurnReserve" : "EDM token and BurnReserve");
   let edmAddr;
   let edmIsMock = false;
+  let edmKind = "given";
+  let edmBridge = null; // result of deployEdmBridge
   if (options.edm) {
     edmAddr = addressOption(options.edm, "EDM token");
     if ((await ethers.provider.getCode(edmAddr)) === "0x") throw new Error(`the EDM token ${edmAddr} has no code on chain ${chainId}`);
-    log(`     · EDM token given: ${edmAddr}`);
+    if (plan && plan.givenEdm) edmKind = "L2EDM";
+    log(`     · EDM token given: ${edmAddr}${plan ? (plan.givenEdm ? " (an L2EDM of this bridge)" : " (NOT an L2EDM of this bridge: nothing about EDM is recorded in the bridge section)") : ""}`);
+  } else if (plan) {
+    // EDM as it really exists on L2: minted and burned by the L2StandardBridge for deposits and
+    // withdrawals, and burnable by its holder — which is what BurnReserve does on a close.
+    edmBridge = await B.deployEdmBridge(hre, {
+      l1Signer: options.l1.signer, l2Signer: deployer, l2Provider: ethers.provider, l1Bridge: plan.l1Bridge, l2Bridge: plan.l2Bridge,
+      l1Edm: plan.l1Edm, name: plan.l2EdmName, symbol: plan.l2EdmSymbol, withLedger: plan.withLedger,
+      keys: { l1KeyGiven: true, l2KeyGiven: true }, log: (m) => log(`   ${m}`),
+    });
+    edmAddr = edmBridge.l2Edm.address;
+    edmKind = "L2EDM";
+    if (edmBridge.l1Edm.standIn) log(`     → StandInL1EDM (L1 chain ${plan.l1ChainId}): ${edmBridge.l1Edm.address}  (tx ${edmBridge.l1Edm.deployTx})`);
+    if (edmBridge.ledger) log(`     → L1EDMBurnLedger (L1 chain ${plan.l1ChainId}): ${edmBridge.ledger.address}  (tx ${edmBridge.ledger.deployTx})`);
+    log(`     → L2EDM: ${edmAddr}  (tx ${edmBridge.l2Edm.deployTx})`);
+    log(`     ✓ ${edmBridge.checks.length} checks of the EDM pair passed`);
   } else {
+    log("     ! NO L1 BRIDGE: deploying the fallback MockBridgedEDM. It is not bridged from anywhere and its holders cannot");
+    log("       burn it, so BurnReserve moves bought EDM to its sink instead of destroying it. Local runs without an L1 only.");
+    edmKind = "MockBridgedEDM";
     // Stand-in for EDM as it will exist on L2 (an OptimismMintableERC20): only the "bridge" mints,
     // holders cannot burn, so BurnReserve destroys through its sink. The deployer plays the bridge.
     const edm = await deploy("MockBridgedEDM", [admin]);
@@ -392,7 +533,7 @@ async function deployAll(hre, options = {}) {
   const OPERATOR_ROLE = await settlement.OPERATOR_ROLE();
   await send("PoVRegistry.setConsumer(trade app, TradeSettlement)", registry.setConsumer(APP_ID, settlementAddr, true));
   await send("EDSD.grantRole(CONTROLLER_ROLE, TradeSettlement)", edsd.grantRole(CONTROLLER_ROLE, settlementAddr));
-  await send("EDSD.grantRole(REDEEMER_ROLE, operator)", edsd.grantRole(REDEEMER_ROLE, operator));
+  await send("EDSD.grantRole(REDEEMER_ROLE, redeemer)", edsd.grantRole(REDEEMER_ROLE, redeemer));
   await send("EDSD.grantRole(PAUSER_ROLE, guardian)", edsd.grantRole(PAUSER_ROLE, guardian));
   await send("TradeSettlement.grantRole(OPERATOR_ROLE, operator)", settlement.grantRole(OPERATOR_ROLE, operator));
   await send("TradeSettlement.grantRole(PAUSER_ROLE, guardian)", settlement.grantRole(await settlement.PAUSER_ROLE(), guardian));
@@ -502,6 +643,30 @@ async function deployAll(hre, options = {}) {
     log("     · no L1 given: PoVMirror is not deployed and the exporter's mirror stays unset (exports revert MirrorNotSet)");
   }
 
+  // ── L1EDSD (EDSD on Ethereum) ─────────────────────────────────────────────
+  let bridge = null;
+  if (plan) {
+    step("L1EDSD on L1: the representation of EDSD for the rollup's StandardBridge");
+    const l1Edsd = await B.deployL1EDSD(hre, {
+      l1Signer: options.l1.signer, l2Provider: ethers.provider, l1Bridge: plan.l1Bridge, l2Bridge: plan.l2Bridge, edsd: edsdAddr,
+      name: plan.l1EdsdName, symbol: plan.l1EdsdSymbol, admin: plan.l1EdsdAdmin, adminDelay: plan.l1EdsdAdminDelay,
+      guardian: plan.l1EdsdGuardian, allowEoaAdmin, keys: { l1KeyGiven: true }, log: (m) => log(`   ${m}`),
+    });
+    log(`     → L1EDSD (L1 chain ${plan.l1ChainId}): ${l1Edsd.address}  (tx ${l1Edsd.deployTx})  "${l1Edsd.name}" / ${l1Edsd.symbol}`);
+    log(`     ✓ ${l1Edsd.checks.length} checks of L1EDSD passed`);
+    for (const p of l1Edsd.pending) log(`     ! STILL TO DO: ${p}`);
+    let given = null;
+    let limits = null;
+    if (edmKind === "L2EDM") {
+      const token = await ethers.getContractAt("L2EDM", edmAddr);
+      limits = { min: Number(await token.MIN_REPORT_GAS_LIMIT()), max: Number(await token.MAX_REPORT_GAS_LIMIT()) };
+      if (plan.givenEdm) {
+        given = { ...plan.givenEdm, l1TokenHasBurnSelector: await B.hasBurnSelector(options.l1.signer.provider, plan.givenEdm.l1Token) };
+      }
+    }
+    bridge = bridgeSection(plan, { edsd: edsdAddr, l1Edsd, edm: edmBridge, given, limits });
+  }
+
   // ── Hand the applications over (two-step) ─────────────────────────────────
   const handover = !same(appOwner, admin);
   if (handover) {
@@ -525,6 +690,30 @@ async function deployAll(hre, options = {}) {
     log(`       EnergyApplication (not before ${adminDelay} s from now) and PoVRegistry.acceptNetworkAdmin;`);
     log(`       until then the deployer ${admin} is the admin. EnergyLedger and EnergyCertificate keep the deployer`);
     log("       as their (immutable) admin: its only power was to name the energy application, once, and is used up.");
+  }
+
+  // ── The deployer's key keeps nothing ──────────────────────────────────────
+  // Last step of a run on a public network or with a hand-over: the deployer gives up every
+  // role it still holds. With the rule on operator and redeemer it holds none; this makes it so
+  // whatever the options were, and verifyWiring reads it back. (DEFAULT_ADMIN_ROLE cannot be
+  // renounced: it leaves the deployer when the final admin accepts the hand-over started above.)
+  if (deployerRetires) {
+    step("The deployer renounces every role it still holds");
+    let renounced = 0;
+    for (const [name, contract, roleNames] of [
+      ["EDSD", edsd, ["CONTROLLER_ROLE", "REDEEMER_ROLE", "PAUSER_ROLE"]],
+      ["TradeSettlement", settlement, ["OPERATOR_ROLE", "PAUSER_ROLE"]],
+      ["BurnReserve", burnReserve, ["OPERATOR_ROLE", "PAUSER_ROLE"]],
+      ["EnergyApplication", energyApp, ["OPERATOR_ROLE", "PAUSER_ROLE"]],
+    ]) {
+      for (const roleName of roleNames) {
+        const role = await contract[roleName]();
+        if (!(await contract.hasRole(role, admin))) continue;
+        await send(`${name}.renounceRole(${roleName}) by the deployer`, contract.renounceRole(role, admin));
+        renounced += 1;
+      }
+    }
+    log(`     · ${renounced === 0 ? "nothing to renounce: the deployer holds no operating role" : `${renounced} role(s) renounced`}`);
   }
 
   const contracts = {
@@ -554,7 +743,7 @@ async function deployAll(hre, options = {}) {
     blockNumber: block.number,
     contracts,
     accounts: {
-      admin, pendingAdmin: adminHandover ? finalAdmin : null, operator, redeemer: operator, guardian, treasury,
+      admin, pendingAdmin: adminHandover ? finalAdmin : null, operator, redeemer, guardian, treasury,
       applicationOwner: admin, pendingApplicationOwner: handover ? appOwner : null,
     },
     config: {
@@ -563,10 +752,14 @@ async function deployAll(hre, options = {}) {
       buybackWindow: Number(buybackWindow),
       demoAttestors: withDemoAttestors,
       allowEoaAdmin,
+      // The deployer's key must hold no role and no admin power of its own (hand-overs it
+      // started excepted): true on a public network and whenever the admin is handed over.
+      deployerRetires,
+      allowExporterWithoutMirror: options.allowExporterWithoutMirror === true,
     },
     // Access-control grants: contract → role name → holders. Read back by verifyWiring.
     roles: {
-      EDSD: { DEFAULT_ADMIN_ROLE: [admin], CONTROLLER_ROLE: [settlementAddr], REDEEMER_ROLE: [operator], PAUSER_ROLE: [guardian] },
+      EDSD: { DEFAULT_ADMIN_ROLE: [admin], CONTROLLER_ROLE: [settlementAddr], REDEEMER_ROLE: [redeemer], PAUSER_ROLE: [guardian] },
       FeeRouter: { DEFAULT_ADMIN_ROLE: [admin] },
       TradeSettlement: { DEFAULT_ADMIN_ROLE: [admin], OPERATOR_ROLE: [operator], PAUSER_ROLE: [guardian] },
       BurnReserve: { DEFAULT_ADMIN_ROLE: [admin], OPERATOR_ROLE: [operator], PAUSER_ROLE: [guardian] },
@@ -600,6 +793,9 @@ async function deployAll(hre, options = {}) {
     burn: {
       edm: edmAddr,
       edmIsMock,
+      // "L2EDM": bridged from L1, burned in supply by BurnReserve (the sink stays empty);
+      // "MockBridgedEDM": the fallback of a run without an L1; "given": some other token.
+      edmKind,
       sink: await burnReserve.sink(),
       maxBuybackAmount: maxBuybackAmount.toString(),
       buybackWindow: Number(buybackWindow),
@@ -613,6 +809,8 @@ async function deployAll(hre, options = {}) {
       mirror: l1 ? l1.PoVMirror : null,
       l1,
     },
+    // The bridge tokens (null: none deployed in this run). See script/lib/bridge.js, bridgeSection.
+    bridge,
   };
 
   step("Verify the wiring by reading it back from chain");
@@ -741,6 +939,99 @@ async function verifyWiring(hre, deployment, options = {}) {
     await isTrue(`${name}: operator has OPERATOR_ROLE`, async () => contract.hasRole(await contract.OPERATOR_ROLE(), acc.operator));
   }
 
+  // One-time setters: none may be left unused. An unset one stays callable (by the deployer for
+  // the ledger and the two energy contracts, by the network admin for the registry and the
+  // exporter) and whoever calls it decides what the contract obeys.
+  const isSet = (label, fn) => read(label, fn, (a) => E.isAddress(a) && !same(a, E.ZeroAddress), "a non-zero address");
+  await isSet("one-time setter used: OneClaimLedger.setGate", () => ledger.gate());
+  await isSet("one-time setter used: PoVRegistry.setGate", () => registry.gate());
+  await isSet("one-time setter used: EnergyLedger.setApplication", () => energyLedger.application());
+  await isSet("one-time setter used: EnergyCertificate.setApplication", () => energyCertificate.application());
+  const publicChain = !LOCAL_CHAIN_IDS.includes(chainId);
+  if (publicChain && !deployment.config?.allowExporterWithoutMirror) {
+    await isSet("one-time setter used: PoVExporter.setMirror (required on a public network)", () => exporter.mirror());
+  } else if (!(deployment.export || {}).mirror) {
+    log("     · PoVExporter.setMirror is unused: the registry's network admin can still call it, once");
+  }
+
+  // EDSD locks belong to their controller: a controller keeps CONTROLLER_ROLE until its locks
+  // are all released or reclaimed (IEDSD, migration rule). Every locked EDSD must therefore
+  // belong to a controller the deployment lists (each of which was checked above to hold the role).
+  const controllers = ((deployment.roles || {}).EDSD || {}).CONTROLLER_ROLE || [];
+  await read(
+    "EDSD: every locked EDSD belongs to a listed controller that holds CONTROLLER_ROLE (no stranded locks)",
+    async () => {
+      let sum = 0n;
+      for (const controller of controllers) sum += await edsd.lockedByController(controller);
+      return [sum, await edsd.totalLocked()];
+    },
+    ([sum, total]) => sum === total, "the listed controllers' locks to add up to totalLocked"
+  );
+
+  // The deployer's key. On a public network, and whenever the admin was handed over, it must
+  // hold no role anywhere and be neither network admin nor application owner — except for the
+  // hand-overs it started and the new holder has not accepted yet, which are listed.
+  const retired = deployment.config?.deployerRetires ?? (publicChain || Boolean(acc.pendingAdmin));
+  if (retired) {
+    const deployer = deployment.deployer;
+    const pending = [];
+    const nonAdminRoles = { EDSD: ["CONTROLLER_ROLE", "REDEEMER_ROLE", "PAUSER_ROLE"], FeeRouter: [] };
+    check("the deployer is not the operator", !same(acc.operator, deployer), `operator ${acc.operator}`);
+    check("the deployer is not the redeemer", !same(acc.redeemer, deployer), `redeemer ${acc.redeemer}`);
+    check("the deployer is not the guardian", !same(acc.guardian, deployer), `guardian ${acc.guardian}`);
+    for (const [name, contract] of Object.entries(acContracts)) {
+      for (const roleName of nonAdminRoles[name] || ["OPERATOR_ROLE", "PAUSER_ROLE"]) {
+        await isFalse(`${name}: the deployer does not hold ${roleName}`, async () => contract.hasRole(await contract[roleName](), deployer));
+      }
+      // The default admin cannot be renounced: either it has left the deployer already, or a
+      // hand-over to the final admin is pending.
+      await read(
+        `${name}: the deployer is not the default admin (or its hand-over to ${acc.pendingAdmin || "the final admin"} is pending)`,
+        async () => [await contract.defaultAdmin(), (await contract.pendingDefaultAdmin())[0]],
+        ([current, next]) => {
+          if (!same(current, deployer)) return true;
+          const ok = Boolean(acc.pendingAdmin) && same(next, acc.pendingAdmin);
+          if (ok) pending.push(`${name}.acceptDefaultAdminTransfer() by ${acc.pendingAdmin}`);
+          return ok;
+        },
+        "another admin, or a pending hand-over"
+      );
+    }
+    await read(
+      "PoVRegistry: the deployer is not the network admin (or its hand-over is pending)",
+      async () => [await registry.networkAdmin(), await registry.pendingNetworkAdmin()],
+      ([current, next]) => {
+        if (!same(current, deployer)) return true;
+        const ok = Boolean(acc.pendingAdmin) && same(next, acc.pendingAdmin);
+        if (ok) pending.push(`PoVRegistry.acceptNetworkAdmin() by ${acc.pendingAdmin}`);
+        return ok;
+      },
+      "another network admin, or a pending hand-over"
+    );
+    for (const [appName, appId] of [["trade", (deployment.trade || {}).appId], ["energy", (deployment.energy || {}).appId]]) {
+      await read(
+        `PoVRegistry: the deployer does not own the ${appName} application (or its hand-over is pending)`,
+        async () => [await registry.applicationOwner(appId), await registry.pendingApplicationOwner(appId)],
+        ([current, next]) => {
+          if (!same(current, deployer)) return true;
+          const ok = Boolean(acc.pendingApplicationOwner) && same(next, acc.pendingApplicationOwner);
+          if (ok) pending.push(`PoVRegistry.acceptApplication(${appName}) by ${acc.pendingApplicationOwner}`);
+          return ok;
+        },
+        "another owner, or a pending hand-over"
+      );
+    }
+    await read(
+      "PoVRegistry: the deployer is not the guardian",
+      () => registry.guardian(), (g) => !same(g, deployer), "another guardian"
+    );
+    if (pending.length > 0) {
+      log(`     ! ${pending.length} hand-over(s) pending — until each is accepted the deployer ${deployer} still holds that power:`);
+      for (const p of pending) log(`         · ${p}`);
+    }
+    checks.pendingHandovers = pending;
+  }
+
   // Fees and the burn reserve
   const fee = (deployment.fees || {}).milestone || {};
   check("the deployment records the milestone fee terms", Number.isInteger(fee.rateBps) && Number.isInteger(fee.cumulativeCapBps), "no fees.milestone entry");
@@ -765,6 +1056,11 @@ async function verifyWiring(hre, deployment, options = {}) {
   await read("BurnReserve.periodLength", () => burnReserve.periodLength(), (v) => Number(v) === Number(burn.periodLength), burn.periodLength);
   await read("BurnReserve.minEdmPerEdsd (price bound)", () => burnReserve.minEdmPerEdsd(), (v) => v.toString() === String(burn.minEdmPerEdsd), burn.minEdmPerEdsd);
   await read("BurnReserve: the price bound is set (buybacks can be opened)", () => burnReserve.minEdmPerEdsd(), (v) => v > 0n, "> 0");
+  await read(
+    "BurnReserve: the smallest buyback (periodCap / 64) is not above the largest (a buyback can be opened)",
+    async () => [await burnReserve.minBuybackAmount(), await burnReserve.maxBuybackAmount()],
+    ([min, max]) => min <= max, "minBuybackAmount ≤ maxBuybackAmount"
+  );
   await read(
     "BurnReserve: one buyback ≤ the period cap, the window ≤ the period",
     async () => [await burnReserve.maxBuybackAmount(), await burnReserve.periodCap(), await burnReserve.buybackWindow(), await burnReserve.periodLength()],
@@ -906,6 +1202,23 @@ async function verifyWiring(hre, deployment, options = {}) {
     check("no L1 side is described when the mirror is unset", !exp.l1);
   }
 
+  // Bridge tokens
+  const burnInfo = deployment.burn || {};
+  if (deployment.bridge) {
+    await verifyBridge(hre, deployment, {
+      check, read, eq, isTrue, isFalse, log, l1Provider: options.l1Provider, l2Provider: ethers.provider, chainId, publicChain,
+    });
+  } else {
+    check("without a bridge section the EDM is not recorded as an L2EDM", burnInfo.edmKind !== "L2EDM");
+    if (burnInfo.edmIsMock) {
+      check("the fallback MockBridgedEDM exists only on a local chain", !publicChain);
+      log("     · no bridge tokens: EDM is the fallback MockBridgedEDM (a run without an L1); L1EDSD is not deployed");
+    } else {
+      log("     · no bridge tokens in this deployment: L1EDSD is not deployed (script/bridge/deploy-l1-edsd.js can add it)");
+    }
+  }
+  check("deployment.burn.edmIsMock agrees with edmKind", burnInfo.edmKind === undefined || (burnInfo.edmKind === "MockBridgedEDM") === Boolean(burnInfo.edmIsMock));
+
   return finish();
 
   /// Every (fact type, purpose) pair the deployment lists is registered by the network, and the
@@ -939,6 +1252,6 @@ async function verifyWiring(hre, deployment, options = {}) {
 }
 
 module.exports = {
-  deployAll, verifyWiring, optionsFromEnv, publicNetworkRefusals, demoAttestors, tradeSchema, energySchema,
+  deployAll, verifyWiring, optionsFromEnv, publicNetworkRefusals, operatingKeyRefusals, demoAttestors, tradeSchema, energySchema,
   DEFAULT_MAX_BUYBACK, DEFAULT_BUYBACK_WINDOW, DEFAULT_PERIOD_CAP, DEFAULT_PERIOD_LENGTH, LOCAL_MIN_EDM_PER_EDSD, MILESTONE_FEE,
 };
