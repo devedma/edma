@@ -9,6 +9,13 @@ packages/contracts/cache/
 packages/contracts/typechain-types/
 packages/contracts/coverage/
 packages/contracts/coverage.json
+packages/sdk/dist/
+
+# Output of `npm run deploy:devnet` / `demo:devnet` (scripts/docker-hardhat.sh --out)
+.out/
+
+# Local, unversioned copy of the old demo script
+packages/contracts/script/demo.js.local
 
 # Environment
 .env

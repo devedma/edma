@@ -2,15 +2,16 @@
   "name": "@edma/contracts",
   "version": "0.1.0",
   "private": true,
-  "description": "EDMA L2 Smart Contracts — PoV Gate, One-Claim, Settlement, Fee/Burn",
+  "description": "EDMA L2 Smart Contracts — PoV core (registry, gate, one-claim ledger), EDSD, trade settlement, fees",
   "scripts": {
     "compile": "hardhat compile",
     "test": "hardhat test",
     "test:gas": "REPORT_GAS=true hardhat test",
     "coverage": "hardhat coverage",
-    "deploy:local": "hardhat run script/Deploy.s.js --network localhost",
-    "clean": "hardhat clean",
-    "size": "hardhat size-contracts"
+    "deploy:local": "hardhat run script/Deploy.s.js",
+    "deploy:devnet": "hardhat run script/Deploy.s.js --network edma_devnet",
+    "demo:devnet": "hardhat run script/demo.js --network edma_devnet",
+    "clean": "hardhat clean"
   },
   "devDependencies": {
     "@nomicfoundation/hardhat-chai-matchers": "^2.1.2",
@@ -28,6 +29,7 @@
     "@types/chai": "^4.3.20",
     "@types/mocha": "^10.0.10",
     "chai": "^4.5.0",
+    "dotenv": "^18.0.10",
     "ethers": "^6.16.0",
     "hardhat": "^2.22.0",
     "hardhat-gas-reporter": "^2.2.0",

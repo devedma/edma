@@ -1,140 +1,140 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.24;
 
-import {EdmaTypes} from "../libraries/EdmaTypes.sol";
+import {IFeeRouter} from "../interfaces/IFeeRouter.sol";
 
-/// @title FeeRouter — Protocol fee calculation, capping, and treasury/burn split
-/// @notice Canon reference: Tariff & Rails-Policy v1.0 §1
-/// @dev INVARIANT I-5: Exactly 50% of every protocol fee burns in EDM.
-contract FeeRouter {
+/// @title FeeRouter — protocol fee calculation
+/// @notice See IFeeRouter. Pure calculation plus admin-set rates; it holds no funds and keeps
+///         no per-order state. Half of every fee is earmarked for the EDM burn (invariant I-5);
+///         that ratio is a constant and cannot be changed.
+contract FeeRouter is IFeeRouter {
+    // ─── Constants ──────────────────────────────────────────────────────────────
+    /// @inheritdoc IFeeRouter
+    uint256 public constant BURN_RATIO_BPS = 5000;
+    /// @inheritdoc IFeeRouter
+    /// @dev No fee code or corridor can charge more than 10%.
+    uint256 public constant MAX_RATE_BPS = 1000;
+    uint256 private constant BPS = 10_000;
 
-    // ─── Fee Config ─────────────────────────────────────────────────────────────
-    struct FeeConfig {
-        uint256 rateBps;         // Rate in basis points (50 = 0.50%)
-        uint256 capBps;          // Cumulative cap in bps (150 = 1.50%) — 0 means no cap
-        bool active;
-    }
+    /// @inheritdoc IFeeRouter
+    bytes32 public constant FEE_MILESTONE = keccak256("MILESTONE_FEE");
 
-    // Global defaults
-    mapping(bytes32 => FeeConfig) public globalFees;
-    // Corridor overrides: corridorId => feeCode => override config
-    mapping(bytes32 => mapping(bytes32 => FeeConfig)) public corridorOverrides;
-    // Cumulative fees per PO (for cap enforcement)
-    mapping(bytes32 => uint256) public cumulativePOFees;
+    // Per-tranche caps. EDSD has 6 decimals.
+    uint256 public constant CAP_TIER1_THRESHOLD = 1_000_000e6; // tranches up to $1M
+    uint256 public constant CAP_TIER1_MAX = 5_000e6;           // pay at most $5k
+    uint256 public constant CAP_TIER2_THRESHOLD = 5_000_000e6; // tranches up to $5M
+    uint256 public constant CAP_TIER2_MAX = 25_000e6;          // pay at most $25k
+    uint256 public constant CAP_TIER3_MAX = 50_000e6;          // larger tranches pay at most $50k
 
+    // ─── State ──────────────────────────────────────────────────────────────────
     address public admin;
-    address public settlementController;
+    address public pendingAdmin;
 
-    // INVARIANT I-5: burn ratio is constant and immutable
-    uint256 public constant BURN_RATIO_BPS = 5000; // 50% — NEVER CHANGES
+    mapping(bytes32 => FeeConfig) private _globalFees;
+    mapping(bytes32 => mapping(bytes32 => FeeConfig)) private _corridorOverrides;
 
-    // ─── Per-tranche caps (Canon §02) ───────────────────────────────────────────
-    uint256 public constant CAP_TIER1_THRESHOLD = 1_000_000e6;  // $1M (EDSD has 6 decimals)
-    uint256 public constant CAP_TIER1_MAX       = 5_000e6;      // $5k
-    uint256 public constant CAP_TIER2_THRESHOLD = 5_000_000e6;  // $5M
-    uint256 public constant CAP_TIER2_MAX       = 25_000e6;     // $25k
-    uint256 public constant CAP_TIER3_MAX       = 50_000e6;     // $50k
+    event AdminTransferStarted(address indexed currentAdmin, address indexed pendingAdmin);
+    event AdminTransferred(address indexed previousAdmin, address indexed newAdmin);
+
+    error NotAdmin();
+    error NotPendingAdmin();
+    error ZeroAddress();
+    error RateTooHigh(uint256 rateBps);
+    error FeeCodeNotActive(bytes32 feeCode);
 
     modifier onlyAdmin() {
-        require(msg.sender == admin, "FeeRouter: not admin");
+        if (msg.sender != admin) revert NotAdmin();
         _;
     }
 
-    modifier onlySettlement() {
-        require(msg.sender == settlementController, "FeeRouter: not settlement");
-        _;
+    constructor(address admin_) {
+        if (admin_ == address(0)) revert ZeroAddress();
+        admin = admin_;
+        emit AdminTransferred(address(0), admin_);
+
+        // Milestone release: 0.50% of the tranche, at most 1.50% of the order in total.
+        _globalFees[FEE_MILESTONE] = FeeConfig({rateBps: 50, cumulativeCapBps: 150, active: true});
+        emit GlobalFeeSet(FEE_MILESTONE, 50, 150);
     }
 
-    constructor(address _admin) {
-        require(_admin != address(0), "FeeRouter: zero admin");
-        admin = _admin;
-
-        // Set global defaults per Canon §02 Tariff v1.0
-        globalFees[EdmaTypes.FEE_MILESTONE] = FeeConfig({rateBps: 50, capBps: 150, active: true});
-        globalFees[EdmaTypes.FEE_SUPPLIER_SENDS] = FeeConfig({rateBps: 100, capBps: 0, active: true});
-        globalFees[EdmaTypes.FEE_ATTACH_BUYER] = FeeConfig({rateBps: 200, capBps: 0, active: true});
-        globalFees[EdmaTypes.FEE_ATTACH_SELLER] = FeeConfig({rateBps: 200, capBps: 0, active: true});
+    // ─── Admin ──────────────────────────────────────────────────────────────────
+    function transferAdmin(address newAdmin) external onlyAdmin {
+        if (newAdmin == address(0)) revert ZeroAddress();
+        pendingAdmin = newAdmin;
+        emit AdminTransferStarted(admin, newAdmin);
     }
 
-    function setSettlementController(address _sc) external onlyAdmin {
-        settlementController = _sc;
+    function acceptAdmin() external {
+        if (msg.sender != pendingAdmin) revert NotPendingAdmin();
+        emit AdminTransferred(admin, msg.sender);
+        admin = msg.sender;
+        pendingAdmin = address(0);
     }
 
-    // ─── Fee Calculation ────────────────────────────────────────────────────────
-    /// @notice Calculate fee for a given action
-    /// @return feeAmount Total fee in EDSD
-    /// @return burnAmount Amount to burn in EDM (always 50% of feeAmount)
-    /// @return treasuryAmount Amount to send to treasury (always 50% of feeAmount)
-    function calculateFee(
-        bytes32 corridorId,
-        bytes32 feeCode,
-        uint256 baseAmount,
-        bytes32 orderId
-    ) external view returns (uint256 feeAmount, uint256 burnAmount, uint256 treasuryAmount) {
-        // Check corridor override first, fall back to global
-        FeeConfig memory config = corridorOverrides[corridorId][feeCode].active
-            ? corridorOverrides[corridorId][feeCode]
-            : globalFees[feeCode];
-
-        require(config.active, "FeeRouter: fee code not active");
-
-        // Calculate raw fee
-        feeAmount = (baseAmount * config.rateBps) / 10000;
-
-        // Apply per-tranche cap
-        feeAmount = _applyTrancheCap(feeAmount, baseAmount);
-
-        // Apply PO cumulative cap if configured
-        if (config.capBps > 0) {
-            uint256 maxCumulative = (baseAmount * config.capBps) / 10000;
-            uint256 priorFees = cumulativePOFees[orderId];
-            if (priorFees + feeAmount > maxCumulative) {
-                feeAmount = maxCumulative > priorFees ? maxCumulative - priorFees : 0;
-            }
-        }
-
-        // INVARIANT I-5: exactly 50% burns
-        burnAmount = feeAmount / 2;
-        treasuryAmount = feeAmount - burnAmount;
+    /// @inheritdoc IFeeRouter
+    function setGlobalFee(bytes32 feeCode, uint16 rateBps, uint16 cumulativeCapBps) external onlyAdmin {
+        if (rateBps > MAX_RATE_BPS) revert RateTooHigh(rateBps);
+        _globalFees[feeCode] = FeeConfig({rateBps: rateBps, cumulativeCapBps: cumulativeCapBps, active: true});
+        emit GlobalFeeSet(feeCode, rateBps, cumulativeCapBps);
     }
 
-    /// @notice Record that a fee was charged (for cumulative cap tracking)
-    function recordFee(bytes32 orderId, uint256 feeAmount) external onlySettlement {
-        cumulativePOFees[orderId] += feeAmount;
-    }
-
-    // ─── Corridor Override ──────────────────────────────────────────────────────
+    /// @inheritdoc IFeeRouter
     function setCorridorOverride(
         bytes32 corridorId,
         bytes32 feeCode,
-        uint256 rateBps,
-        uint256 capBps
+        uint16 rateBps,
+        uint16 cumulativeCapBps
     ) external onlyAdmin {
-        // Corridors can tighten but never loosen beyond global defaults
-        FeeConfig memory global = globalFees[feeCode];
-        require(global.active, "FeeRouter: global fee not set");
-        // Override rate must be >= global rate (can't discount below Canon)
-        // Override cap must be <= global cap (can tighten, not loosen)
-        // NOTE: in practice corridors CAN have lower rates for competitive reasons,
-        // but cap tightening is the main use case. Leaving rate flexible for now.
-
-        corridorOverrides[corridorId][feeCode] = FeeConfig({
-            rateBps: rateBps,
-            capBps: capBps,
-            active: true
-        });
+        if (!_globalFees[feeCode].active) revert FeeCodeNotActive(feeCode);
+        if (rateBps > MAX_RATE_BPS) revert RateTooHigh(rateBps);
+        _corridorOverrides[corridorId][feeCode] =
+            FeeConfig({rateBps: rateBps, cumulativeCapBps: cumulativeCapBps, active: true});
+        emit CorridorOverrideSet(corridorId, feeCode, rateBps, cumulativeCapBps);
     }
 
-    // ─── Internal ───────────────────────────────────────────────────────────────
-    function _applyTrancheCap(uint256 fee, uint256 trancheAmount) internal pure returns (uint256) {
-        uint256 cap;
-        if (trancheAmount <= CAP_TIER1_THRESHOLD) {
-            cap = CAP_TIER1_MAX;
-        } else if (trancheAmount <= CAP_TIER2_THRESHOLD) {
-            cap = CAP_TIER2_MAX;
-        } else {
-            cap = CAP_TIER3_MAX;
+    /// @inheritdoc IFeeRouter
+    function clearCorridorOverride(bytes32 corridorId, bytes32 feeCode) external onlyAdmin {
+        delete _corridorOverrides[corridorId][feeCode];
+        emit CorridorOverrideCleared(corridorId, feeCode);
+    }
+
+    // ─── Calculation ────────────────────────────────────────────────────────────
+    /// @inheritdoc IFeeRouter
+    function effectiveFee(bytes32 corridorId, bytes32 feeCode) public view returns (FeeConfig memory config) {
+        config = _corridorOverrides[corridorId][feeCode];
+        if (!config.active) config = _globalFees[feeCode];
+    }
+
+    /// @inheritdoc IFeeRouter
+    function quote(
+        bytes32 corridorId,
+        bytes32 feeCode,
+        uint256 baseAmount,
+        uint256 orderTotal,
+        uint256 feesChargedSoFar
+    ) external view returns (uint256 fee, uint256 treasuryShare, uint256 burnShare) {
+        FeeConfig memory config = effectiveFee(corridorId, feeCode);
+        if (!config.active) revert FeeCodeNotActive(feeCode);
+
+        fee = (baseAmount * config.rateBps) / BPS;
+
+        // Per-tranche cap, by tranche size.
+        uint256 trancheCap = baseAmount <= CAP_TIER1_THRESHOLD
+            ? CAP_TIER1_MAX
+            : (baseAmount <= CAP_TIER2_THRESHOLD ? CAP_TIER2_MAX : CAP_TIER3_MAX);
+        if (fee > trancheCap) fee = trancheCap;
+
+        // Cumulative cap, measured against the whole order.
+        if (config.cumulativeCapBps > 0) {
+            uint256 maxCumulative = (orderTotal * config.cumulativeCapBps) / BPS;
+            uint256 room = maxCumulative > feesChargedSoFar ? maxCumulative - feesChargedSoFar : 0;
+            if (fee > room) fee = room;
         }
-        return fee > cap ? cap : fee;
+
+        // A fee can never exceed what it is charged on (MAX_RATE_BPS already guarantees this).
+        if (fee > baseAmount) fee = baseAmount;
+
+        burnShare = (fee * BURN_RATIO_BPS) / BPS;
+        treasuryShare = fee - burnShare;
     }
 }

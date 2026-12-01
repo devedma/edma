@@ -1,0 +1,435 @@
+// Parity between the off-chain formulas of @edma/sdk and the contracts: every hash, digest and
+// key the SDK computes is compared with the contract's own on-chain computation.
+// The SDK under test is the built package (see _sdk.js), not a copy of its formulas.
+// Self-contained on purpose: it deploys what it needs and uses no shared fixture.
+const { expect } = require("chai");
+const { ethers } = require("hardhat");
+const sdk = require("./_sdk");
+
+const coder = ethers.AbiCoder.defaultAbiCoder();
+const id = (s) => ethers.id(s);
+
+const {
+  ATTESTATION_TYPES, ATTESTATION_TYPE, ATTESTATION_TYPEHASH, POV_DOMAIN_NAME, POV_DOMAIN_VERSION,
+  povDomain, domainSeparator, attestationDigest, recoverAttestor, AttestorSigner,
+  canonicalJson, sortedSet, povHashOf, billOfLadingFactHash, normalizeBillOfLading, subjectOf, uniquenessKeyOf, idOf,
+  RECORD_TYPE, RECORD_TYPEHASH, RECORD_VERSION, attestorsHashOf, recordHashOf, recordIdOf, receiptIdOf,
+  serialHashOf, serialKeyOf, meterSubjectOf, meterFactOf, bindSubjectOf, bindFactOf, carbonSubjectOf, carbonFactOf,
+  maxKWhOf, impliedPrice,
+} = sdk;
+
+const APP = id("EDMA_TRADE_SETTLEMENT");
+const FACT_BOL = id("BILL_OF_LADING");
+const FACT_LOCAL = id("WAREHOUSE_RECEIPT");
+const SCHEMA_GLOBAL = id("TRADE_ON_BOARD_V1");
+const SCHEMA_LOCAL = id("TRADE_WAREHOUSE_V1");
+const ROLE_TITLE = id("TITLE");
+const ROLE_QA = id("QA_LAB");
+
+describe("SDK parity with the contracts", function () {
+  let admin, attestor, attestor2, treasury, burnReserve, supplier, consumer;
+  let registry, gate, settlement, edsd, chainId, gateAddr;
+
+  before(async function () {
+    [admin, attestor, attestor2, treasury, burnReserve, supplier, consumer] = await ethers.getSigners();
+    chainId = (await ethers.provider.getNetwork()).chainId;
+
+    registry = await (await ethers.getContractFactory("PoVRegistry")).deploy(admin.address);
+    const ledger = await (await ethers.getContractFactory("OneClaimLedger")).deploy();
+    gate = await (await ethers.getContractFactory("PoVGate")).deploy(await registry.getAddress(), await ledger.getAddress());
+    gateAddr = await gate.getAddress();
+    await ledger.setGate(gateAddr);
+    await registry.setGate(gateAddr);
+    edsd = await (await ethers.getContractFactory("EDSD")).deploy(admin.address, 0);
+    const feeRouter = await (await ethers.getContractFactory("FeeRouter")).deploy(admin.address);
+
+    await registry.registerFactType(FACT_BOL, true);
+    await registry.registerApplication(APP, admin.address, "EDMA Trade Settlement");
+    await registry.setFactTypeApplication(FACT_BOL, APP, true);
+    const schema = (factType, purpose, globalFact, requiredRoles = [ROLE_TITLE]) => ({
+      requiredRoles,
+      minAttestations: requiredRoles.length,
+      maxAgeSeconds: 3600,
+      factType,
+      purpose,
+      globalFact,
+      active: true,
+    });
+    await registry.setSchema(APP, SCHEMA_GLOBAL, schema(FACT_BOL, id("ON_BOARD"), true));
+    await registry.setSchema(APP, SCHEMA_LOCAL, schema(FACT_LOCAL, id("STORAGE"), false, [ROLE_TITLE, ROLE_QA]));
+    await registry.admitAttestor(APP, attestor.address, id("org.1"), [ROLE_TITLE]);
+    await registry.admitAttestor(APP, attestor2.address, id("org.2"), [ROLE_QA]);
+
+    settlement = await (await ethers.getContractFactory("TradeSettlement")).deploy(
+      gateAddr,
+      await edsd.getAddress(),
+      await feeRouter.getAddress(),
+      APP,
+      admin.address,
+      0,
+      treasury.address,
+      burnReserve.address
+    );
+    await registry.setConsumer(APP, await settlement.getAddress(), true);
+    await registry.setConsumer(APP, consumer.address, true);
+    await edsd.grantRole(await edsd.CONTROLLER_ROLE(), await settlement.getAddress());
+    await settlement.grantRole(await settlement.OPERATOR_ROLE(), admin.address);
+  });
+
+  const sampleClaim = (n = 1) => ({
+    appId: APP,
+    subject: subjectOf(id(`order-${n}`), id("ON_BOARD")),
+    schemaId: SCHEMA_GLOBAL,
+    povHash: povHashOf({ order: `order-${n}`, milestone: "ON_BOARD" }),
+    factHash: billOfLadingFactHash({ blId: `BL-${n}`, containerIds: ["MSKU0000002", "MSKU0000001"], voyageId: "V1" }),
+  });
+
+  const now = async () => (await ethers.provider.getBlock("latest")).timestamp;
+
+  describe("attestation digest (signer.ts)", function () {
+    it("domain name, version and separator equal the gate's", async function () {
+      expect(POV_DOMAIN_NAME).to.equal("EDMA PoV");
+      expect(POV_DOMAIN_VERSION).to.equal("1");
+      expect(domainSeparator(chainId, gateAddr)).to.equal(await gate.DOMAIN_SEPARATOR());
+      expect(ethers.TypedDataEncoder.hashDomain(povDomain(chainId, gateAddr))).to.equal(await gate.DOMAIN_SEPARATOR());
+      const d = await gate.eip712Domain();
+      expect(d.name).to.equal(POV_DOMAIN_NAME);
+      expect(d.version).to.equal(POV_DOMAIN_VERSION);
+    });
+
+    it("the type string and type hash equal the gate's ATTESTATION_TYPEHASH", async function () {
+      expect(ATTESTATION_TYPE).to.equal(
+        "Attestation(bytes32 appId,bytes32 subject,bytes32 schemaId,bytes32 povHash,bytes32 factHash,bytes32 role,uint64 issuedAt,uint64 expiresAt)"
+      );
+      const encoder = ethers.TypedDataEncoder.from(ATTESTATION_TYPES);
+      expect(encoder.encodeType("Attestation")).to.equal(ATTESTATION_TYPE);
+      expect(ATTESTATION_TYPEHASH).to.equal(await gate.ATTESTATION_TYPEHASH());
+    });
+
+    it("attestationDigest equals gate.attestationDigest for several claims, roles and windows", async function () {
+      const cases = [
+        [sampleClaim(1), ROLE_TITLE, 1_800_000_000, 1_800_003_600],
+        [sampleClaim(2), id("QA_LAB"), 1, 2],
+        [{ ...sampleClaim(3), schemaId: SCHEMA_LOCAL }, id("FORWARDER"), 0, 2 ** 48],
+      ];
+      const signer = new AttestorSigner(attestor, chainId, gateAddr);
+      for (const [claim, role, issuedAt, expiresAt] of cases) {
+        const onChain = await gate.attestationDigest(claim, role, issuedAt, expiresAt);
+        expect(attestationDigest(chainId, gateAddr, claim, role, issuedAt, expiresAt)).to.equal(onChain);
+        expect(signer.digest(claim, role, issuedAt, expiresAt)).to.equal(onChain);
+      }
+    });
+
+    it("every signed field changes the digest", async function () {
+      const claim = sampleClaim(1);
+      const base = attestationDigest(chainId, gateAddr, claim, ROLE_TITLE, 100, 200);
+      const other = id("other");
+      const variants = [
+        attestationDigest(chainId, gateAddr, { ...claim, appId: other }, ROLE_TITLE, 100, 200),
+        attestationDigest(chainId, gateAddr, { ...claim, subject: other }, ROLE_TITLE, 100, 200),
+        attestationDigest(chainId, gateAddr, { ...claim, schemaId: other }, ROLE_TITLE, 100, 200),
+        attestationDigest(chainId, gateAddr, { ...claim, povHash: other }, ROLE_TITLE, 100, 200),
+        attestationDigest(chainId, gateAddr, { ...claim, factHash: other }, ROLE_TITLE, 100, 200),
+        attestationDigest(chainId, gateAddr, claim, other, 100, 200),
+        attestationDigest(chainId, gateAddr, claim, ROLE_TITLE, 101, 200),
+        attestationDigest(chainId, gateAddr, claim, ROLE_TITLE, 100, 201),
+        attestationDigest(chainId + 1n, gateAddr, claim, ROLE_TITLE, 100, 200),
+        attestationDigest(chainId, await registry.getAddress(), claim, ROLE_TITLE, 100, 200),
+      ];
+      expect(new Set([base, ...variants]).size).to.equal(variants.length + 1);
+    });
+
+    it("AttestorSigner.attest signs exactly the gate's digest; recoverAttestor finds the signer", async function () {
+      const claim = sampleClaim(4);
+      const signer = new AttestorSigner(attestor, chainId, gateAddr);
+      expect(signer.domain()).to.deep.equal(povDomain(chainId, gateAddr));
+      const att = await signer.attest(claim, ROLE_TITLE, { issuedAt: 100, expiresAt: 200 });
+      expect(att).to.include({ attestor: attestor.address, role: ROLE_TITLE, issuedAt: 100, expiresAt: 200 });
+      const onChainDigest = await gate.attestationDigest(claim, ROLE_TITLE, 100, 200);
+      expect(ethers.recoverAddress(onChainDigest, att.signature)).to.equal(attestor.address);
+      expect(recoverAttestor(chainId, gateAddr, claim, att)).to.equal(attestor.address);
+      // A different claim recovers to some other address: the signature does not cover it.
+      expect(recoverAttestor(chainId, gateAddr, sampleClaim(5), att)).to.not.equal(attestor.address);
+    });
+
+    it("AttestorSigner.attest: ttlSeconds, the default validity and the argument checks", async function () {
+      const signer = new AttestorSigner(attestor, chainId, gateAddr);
+      const claim = sampleClaim(6);
+      expect((await signer.attest(claim, ROLE_TITLE, { issuedAt: 1000, ttlSeconds: 60 })).expiresAt).to.equal(1060);
+      expect((await signer.attest(claim, ROLE_TITLE, { issuedAt: 1000 })).expiresAt).to.equal(4600);
+      let threw = 0;
+      for (const options of [{ issuedAt: 100, expiresAt: 99 }, { issuedAt: -1 }, { issuedAt: 1.5 }]) {
+        await signer.attest(claim, ROLE_TITLE, options).catch(() => threw++);
+      }
+      expect(threw).to.equal(3);
+    });
+
+    it("the gate accepts an attestation made by AttestorSigner (verify → PASS)", async function () {
+      const claim = sampleClaim(7);
+      const att = await new AttestorSigner(attestor, chainId, gateAddr).attest(claim, ROLE_TITLE, { issuedAt: await now() });
+      const res = await gate.connect(consumer).verify.staticCall(claim, [att]);
+      expect(res.outcome).to.equal(0n);
+      expect(res.reason).to.equal("PASS");
+    });
+  });
+
+  describe("subjectOf and uniqueness key (evidence.ts)", function () {
+    it("subjectOf equals TradeSettlement.subjectOf", async function () {
+      for (const [o, m] of [["order-1", "ON_BOARD"], ["order-1", "CUSTOMS"], ["order-2", "ON_BOARD"]]) {
+        expect(subjectOf(id(o), id(m))).to.equal(await settlement.subjectOf(id(o), id(m)));
+      }
+      expect(subjectOf(id("a"), id("b"))).to.not.equal(subjectOf(id("b"), id("a")));
+    });
+
+    it("idOf is keccak256 of the UTF-8 text (how the contracts derive role and type ids)", async function () {
+      expect(idOf("OPERATOR_ROLE")).to.equal(await settlement.OPERATOR_ROLE());
+      expect(idOf("PAUSER_ROLE")).to.equal(await edsd.PAUSER_ROLE());
+    });
+
+    it("uniquenessKeyOf equals gate.uniquenessKeyFor — global fact: scope 0", async function () {
+      const factHash = billOfLadingFactHash({ blId: "BL-9", containerIds: ["C1"], voyageId: "V9" });
+      const schema = await registry.getSchema(APP, SCHEMA_GLOBAL);
+      expect(schema.globalFact).to.equal(true);
+      const local = uniquenessKeyOf(APP, schema, factHash);
+      expect(local).to.equal(await gate.uniquenessKeyFor(APP, SCHEMA_GLOBAL, factHash));
+      expect(local).to.equal(
+        ethers.keccak256(
+          coder.encode(["bytes32", "bytes32", "bytes32", "bytes32"], [ethers.ZeroHash, FACT_BOL, id("ON_BOARD"), factHash])
+        )
+      );
+    });
+
+    it("uniquenessKeyOf — application-local fact: scope is the application id", async function () {
+      const factHash = id("warehouse-receipt-77");
+      const schema = await registry.getSchema(APP, SCHEMA_LOCAL);
+      expect(schema.globalFact).to.equal(false);
+      const local = uniquenessKeyOf(APP, schema, factHash);
+      expect(local).to.equal(await gate.uniquenessKeyFor(APP, SCHEMA_LOCAL, factHash));
+      expect(local).to.equal(
+        ethers.keccak256(coder.encode(["bytes32", "bytes32", "bytes32", "bytes32"], [APP, FACT_LOCAL, id("STORAGE"), factHash]))
+      );
+    });
+  });
+
+  describe("records: attestorsHash, recordHash, record id, receipt id (evidence.ts)", function () {
+    it("RECORD_TYPE, RECORD_TYPEHASH and RECORD_VERSION equal the gate's", async function () {
+      expect(RECORD_TYPE).to.equal(
+        "PoVRecord(uint8 version,uint256 chainId,address gate,bytes32 recordId,bytes32 appId,bytes32 subject,bytes32 schemaId,bytes32 povHash,bytes32 factHash,bytes32 uniquenessKey,bytes32 attestorsHash,address consumer,uint64 verifiedAt)"
+      );
+      expect(RECORD_TYPEHASH).to.equal(await gate.RECORD_TYPEHASH());
+      expect(BigInt(RECORD_VERSION)).to.equal(await gate.RECORD_VERSION());
+    });
+
+    it("attestorsHashOf equals gate.attestorsHashOf, depends on order, and rejects uneven lists", async function () {
+      const a = [attestor.address, attestor2.address];
+      const r = [ROLE_TITLE, ROLE_QA];
+      expect(attestorsHashOf(a, r)).to.equal(await gate.attestorsHashOf(a, r));
+      expect(attestorsHashOf([], [])).to.equal(await gate.attestorsHashOf([], []));
+      expect(attestorsHashOf([a[1], a[0]], [r[1], r[0]])).to.not.equal(attestorsHashOf(a, r));
+      expect(attestorsHashOf(a, [r[1], r[0]])).to.not.equal(attestorsHashOf(a, r));
+      expect(() => attestorsHashOf(a, [ROLE_TITLE])).to.throw("2 attestors but 1 roles");
+    });
+
+    it("a real record: record id, 11 fields, attestorsHash and recordHash all match the chain", async function () {
+      const claim = { ...sampleClaim(20), schemaId: SCHEMA_LOCAL, factHash: id("warehouse-receipt-20") };
+      const t = await now();
+      const atts = [
+        await new AttestorSigner(attestor, chainId, gateAddr).attest(claim, ROLE_TITLE, { issuedAt: t }),
+        await new AttestorSigner(attestor2, chainId, gateAddr).attest(claim, ROLE_QA, { issuedAt: t }),
+      ];
+      const res = await gate.connect(consumer).verify.staticCall(claim, atts);
+      await gate.connect(consumer).verify(claim, atts);
+      const nonce = await gate.recordCount();
+      expect(recordIdOf(chainId, gateAddr, claim.appId, claim.subject, nonce)).to.equal(res.recordId);
+
+      const rec = await gate.getRecord(res.recordId);
+      expect(rec.length).to.equal(11); // PoVTypes.Record has eleven fields
+      const [attestors, roles] = await gate.getRecordAttestors(res.recordId);
+      expect(Array.from(attestors)).to.deep.equal([attestor.address, attestor2.address]);
+      expect(attestorsHashOf(Array.from(attestors), Array.from(roles))).to.equal(rec.attestorsHash);
+      expect(rec.uniquenessKey).to.equal(uniquenessKeyOf(APP, await registry.getSchema(APP, SCHEMA_LOCAL), claim.factHash));
+
+      const fields = {
+        recordId: rec.recordId, appId: rec.appId, subject: rec.subject, schemaId: rec.schemaId, povHash: rec.povHash,
+        factHash: rec.factHash, uniquenessKey: rec.uniquenessKey, attestorsHash: rec.attestorsHash,
+        consumer: rec.consumer, verifiedAt: Number(rec.verifiedAt),
+      };
+      const onChain = await gate.recordHash(res.recordId);
+      expect(recordHashOf(chainId, gateAddr, fields)).to.equal(onChain);
+      expect(recordHashOf(chainId, gateAddr, fields, RECORD_VERSION)).to.equal(onChain);
+
+      // Every committed field, the version, the chain and the gate change the hash.
+      const other = id("other");
+      const variants = [
+        ...["recordId", "appId", "subject", "schemaId", "povHash", "factHash", "uniquenessKey", "attestorsHash"].map((k) =>
+          recordHashOf(chainId, gateAddr, { ...fields, [k]: other })
+        ),
+        recordHashOf(chainId, gateAddr, { ...fields, consumer: admin.address }),
+        recordHashOf(chainId, gateAddr, { ...fields, verifiedAt: fields.verifiedAt + 1 }),
+        recordHashOf(chainId, gateAddr, fields, 2),
+        recordHashOf(chainId + 1n, gateAddr, fields),
+        recordHashOf(chainId, await registry.getAddress(), fields),
+      ];
+      expect(new Set([onChain, ...variants]).size).to.equal(variants.length + 1);
+      // The status is not committed: revoking leaves the hash as it is.
+      await gate.revoke(res.recordId, "parity");
+      expect(await gate.recordHash(res.recordId)).to.equal(onChain);
+    });
+
+    it("receiptIdOf equals the receipt id TradeSettlement assigns", async function () {
+      const orderId = id("parity-order-1");
+      const milestoneId = id("ON_BOARD");
+      await settlement.createOrder(orderId, supplier.address, id("corridor"), 1_000_000n, [
+        { milestoneId, weightBps: 10000, schemaId: SCHEMA_GLOBAL },
+      ]);
+      await settlement.fundOrder(orderId, id("payment"));
+      const povHash = id("evidence");
+      const factHash = id("fact-receipt");
+      const claim = { appId: APP, subject: subjectOf(orderId, milestoneId), schemaId: SCHEMA_GLOBAL, povHash, factHash };
+      const att = await new AttestorSigner(attestor, chainId, gateAddr).attest(claim, ROLE_TITLE, { issuedAt: await now() });
+      await settlement.settle(orderId, milestoneId, povHash, factHash, [att]);
+      const count = await settlement.receiptCount();
+      const m = await settlement.getMilestone(orderId, milestoneId);
+      expect(receiptIdOf(chainId, await settlement.getAddress(), orderId, milestoneId, count)).to.equal(m.receiptId);
+      expect(recordIdOf(chainId, gateAddr, APP, claim.subject, await gate.recordCount())).to.equal(m.recordId);
+    });
+  });
+
+  describe("energy subjects and facts (evidence.ts)", function () {
+    let app, ledger, certificate;
+    const DEVICE = id("device.1");
+    const REG = id("registry.VERRA");
+    const SERIALS = ["VCS-1", "", "9344-82392411-82392660-VCS-VCU-262-VER-BR-14-1686-01012025-31122025-0", "séria-ü-✓"];
+
+    before(async function () {
+      ledger = await (await ethers.getContractFactory("EnergyLedger")).deploy(admin.address);
+      certificate = await (await ethers.getContractFactory("EnergyCertificate")).deploy(admin.address);
+      app = await (await ethers.getContractFactory("EnergyApplication")).deploy(
+        gateAddr, await ledger.getAddress(), await certificate.getAddress(), id("EDMA_ENERGY"), admin.address, 0
+      );
+    });
+
+    it("meterSubjectOf and meterFactOf equal EnergyApplication's and EnergyLedger.windowKey", async function () {
+      for (const [s, e, k] of [[1_700_000_000, 1_700_003_600, 120n], [0, 1, 10n], [5, 2 ** 40, 2n ** 200n]]) {
+        expect(meterSubjectOf(DEVICE, s, e, k)).to.equal(await app.meterSubjectOf(DEVICE, s, e, k));
+        expect(meterFactOf(DEVICE, s, e)).to.equal(await app.meterFactOf(DEVICE, s, e));
+        expect(meterFactOf(DEVICE, s, e)).to.equal(await ledger.windowKey(DEVICE, s, e));
+      }
+      // The reading is in the subject, not in the fact.
+      expect(meterSubjectOf(DEVICE, 1, 2, 10n)).to.not.equal(meterSubjectOf(DEVICE, 1, 2, 20n));
+    });
+
+    it("serialKeyOf / bindFactOf / carbonFactOf equal the three on-chain functions", async function () {
+      for (const serial of SERIALS) {
+        const onChain = await certificate.serialKey(REG, serial);
+        expect(serialKeyOf(REG, serial)).to.equal(onChain);
+        expect(bindFactOf(REG, serial)).to.equal(await app.bindFactOf(REG, serial));
+        expect(carbonFactOf(REG, serial)).to.equal(await app.carbonFactOf(REG, serial));
+        expect(bindFactOf(REG, serial)).to.equal(onChain);
+        expect(serialHashOf(serial)).to.equal(ethers.keccak256(ethers.toUtf8Bytes(serial)));
+      }
+    });
+
+    it("bindSubjectOf equals EnergyApplication.bindSubjectOf", async function () {
+      for (const serial of SERIALS) {
+        for (const tokenId of [1n, 77n, 2n ** 255n]) {
+          expect(bindSubjectOf(tokenId, REG, serial)).to.equal(await app.bindSubjectOf(tokenId, REG, serial));
+        }
+      }
+    });
+
+    it("carbonSubjectOf equals EnergyApplication.carbonSubjectOf (the programme type is part of it)", async function () {
+      const base = {
+        projectId: id("project.1686"), vintage: 2025, registryId: REG, serial: SERIALS[2], tCO2Amount: 250n,
+        beneficiary: supplier.address, programmeType: id("VCU"),
+      };
+      const onChain = (c) =>
+        app.carbonSubjectOf(c.projectId, c.vintage, c.registryId, c.serial, c.tCO2Amount, c.beneficiary, c.programmeType);
+      expect(carbonSubjectOf(base)).to.equal(await onChain(base));
+      const other = { ...base, programmeType: id("REC"), vintage: 2024, tCO2Amount: 1n };
+      expect(carbonSubjectOf(other)).to.equal(await onChain(other));
+      expect(carbonSubjectOf(other)).to.not.equal(carbonSubjectOf(base));
+    });
+
+    it("maxKWhOf is the bound of ReadingAboveCapacity: floor(watts × seconds / 3,600,000)", async function () {
+      const perKWh = await app.WATT_SECONDS_PER_KWH();
+      for (const [watts, seconds] of [[5000, 3600], [4999, 3600], [1, 1], [4_000_000_000, 31 * 86400]]) {
+        expect(maxKWhOf(watts, seconds)).to.equal((BigInt(watts) * BigInt(seconds)) / perKWh);
+      }
+      expect(maxKWhOf(5000, 3600)).to.equal(5n);
+      expect(maxKWhOf(0, 3600)).to.equal(null); // 0 watts: no bound
+    });
+  });
+
+  describe("implied price (evidence.ts)", function () {
+    it("impliedPrice equals BurnReserve.impliedPrice", async function () {
+      const edm = await (await ethers.getContractFactory("MockBurnableEDM")).deploy();
+      const reserve = await (await ethers.getContractFactory("BurnReserve")).deploy(
+        await edsd.getAddress(), await edm.getAddress(), admin.address, 0, 1_000_000_000n, 86400
+      );
+      const cases = [
+        [500_000_000n, 2000n * 10n ** 18n],
+        [1n, 3n],
+        [123_456_789n, 987_654_321_000_000_000_000n],
+        [0n, 1n],
+      ];
+      for (const [edsdAmount, edmAmount] of cases) {
+        expect(impliedPrice(edsdAmount, edmAmount)).to.equal(await reserve.impliedPrice(edsdAmount, edmAmount));
+      }
+      expect(impliedPrice(500_000_000n, 2000n * 10n ** 18n)).to.equal(25n * 10n ** 16n); // 0.25 EDSD per EDM
+      expect(() => impliedPrice(1n, 0n)).to.throw("edmAmount is zero");
+    });
+  });
+
+  describe("evidence hashing is deterministic (evidence.ts)", function () {
+    const bl = { blId: "MAEU123456789", containerIds: ["MSKU7654321", "HLXU1234567", "TCLU0000001"], voyageId: "VOY-042" };
+
+    it("canonical JSON sorts keys at every depth and has no whitespace", function () {
+      expect(canonicalJson({ b: 1, a: { d: [3, { z: true, y: null }], c: "x" } })).to.equal(
+        '{"a":{"c":"x","d":[3,{"y":null,"z":true}]},"b":1}'
+      );
+      expect(canonicalJson({ a: 1, skipped: undefined })).to.equal('{"a":1}');
+      expect(canonicalJson([1, undefined, false])).to.equal("[1,null,false]");
+      expect(canonicalJson({ amount: 100000000000n })).to.equal('{"amount":"100000000000"}');
+      // Code-unit order, not locale order: "Z" (0x5a) sorts before "a" (0x61).
+      expect(canonicalJson({ a: 1, Z: 2 })).to.equal('{"Z":2,"a":1}');
+      expect(() => canonicalJson({ x: NaN })).to.throw();
+      expect(() => canonicalJson({ x: () => 1 })).to.throw("unsupported value");
+    });
+
+    it("povHash does not depend on key order", function () {
+      const a = { schema: "TRADE_ON_BOARD_V1", billOfLading: normalizeBillOfLading(bl), documents: [{ type: "EBL", sha256: "0x01" }] };
+      const b = { documents: [{ sha256: "0x01", type: "EBL" }], billOfLading: { voyageId: bl.voyageId, containerIds: sortedSet(bl.containerIds), blId: bl.blId }, schema: "TRADE_ON_BOARD_V1" };
+      expect(povHashOf(a)).to.equal(povHashOf(b));
+      expect(povHashOf(a)).to.equal(ethers.keccak256(ethers.toUtf8Bytes(canonicalJson(a))));
+      expect(povHashOf({ ...a, schema: "TRADE_CUSTOMS_V1" })).to.not.equal(povHashOf(a));
+    });
+
+    it("povHash does not depend on container order once the set is normalised", function () {
+      const shuffled = { ...bl, containerIds: [bl.containerIds[2], bl.containerIds[0], bl.containerIds[1], bl.containerIds[0]] };
+      expect(povHashOf({ billOfLading: normalizeBillOfLading(bl) })).to.equal(
+        povHashOf({ billOfLading: normalizeBillOfLading(shuffled) })
+      );
+    });
+
+    it("factHash of a bill of lading does not depend on container order or duplicates", function () {
+      const reference = billOfLadingFactHash(bl);
+      expect(billOfLadingFactHash({ ...bl, containerIds: [...bl.containerIds].reverse() })).to.equal(reference);
+      expect(billOfLadingFactHash({ ...bl, containerIds: [...bl.containerIds, bl.containerIds[1]] })).to.equal(reference);
+      expect(reference).to.equal(
+        ethers.keccak256(
+          coder.encode(["string", "string[]", "string"], [bl.blId, ["HLXU1234567", "MSKU7654321", "TCLU0000001"], bl.voyageId])
+        )
+      );
+    });
+
+    it("factHash separates its fields: adjacent strings cannot run into each other", function () {
+      const h = (blId, containerIds, voyageId) => billOfLadingFactHash({ blId, containerIds, voyageId });
+      expect(h("AB", ["C"], "V")).to.not.equal(h("A", ["BC"], "V"));
+      expect(h("A", ["BC"], "V")).to.not.equal(h("A", ["B", "C"], "V"));
+      expect(h("A", ["B"], "CV")).to.not.equal(h("A", ["BC"], "V"));
+      expect(h("A", ["B"], "V")).to.not.equal(h("A", ["B"], "W"));
+      expect(h("A", ["B"], "V")).to.not.equal(h("A", ["B", "X"], "V"));
+    });
+  });
+});

@@ -1,0 +1,313 @@
+// The SDK's ABIs and its decoders, against the compiled contracts:
+//   - abis.ts equals the artifacts (so no function, event or error is missing or out of date);
+//   - every custom error of every contract decodes to its name and arguments;
+//   - every event of every contract decodes to its name and arguments;
+//   - every E_* reason code found in the Solidity sources has an explanation.
+const { expect } = require("chai");
+const hre = require("hardhat");
+const fs = require("fs");
+const path = require("path");
+const { ethers } = hre;
+const sdk = require("./_sdk");
+const { CONTRACTS, fragmentsOf, constantName } = require("./gen-abis");
+
+/** A deterministic sample value for an ABI type. */
+function sample(type, seed = 1) {
+  if (type.isArray()) {
+    const n = type.arrayLength === -1 ? 2 : type.arrayLength;
+    return Array.from({ length: n }, (_, i) => sample(type.arrayChildren, seed + i));
+  }
+  if (type.isTuple()) return type.components.map((c, i) => sample(c, seed + i));
+  const t = type.type;
+  if (t === "address") return ethers.getAddress(ethers.zeroPadValue(ethers.toBeHex(0xa11ce + seed), 20));
+  if (t === "bool") return seed % 2 === 1;
+  if (t === "string") return `sample-${seed}`;
+  if (t === "bytes") return ethers.hexlify(ethers.toUtf8Bytes(`bytes-${seed}`));
+  if (t.startsWith("bytes")) return ethers.zeroPadValue(ethers.toBeHex(seed), Number(t.slice(5)));
+  if (t.startsWith("uint") || t.startsWith("int")) return BigInt(seed);
+  throw new Error(`no sample for type ${t}`);
+}
+
+/** What the SDK should hand back for a sample value: tuples as objects, arrays as arrays. */
+function expected(type, value) {
+  if (type.isArray()) return value.map((v) => expected(type.arrayChildren, v));
+  if (type.isTuple()) return Object.fromEntries(type.components.map((c, i) => [c.name, expected(c, value[i])]));
+  return value;
+}
+
+describe("SDK ABIs and decoders against the compiled contracts", function () {
+  const artifacts = {};
+
+  before(async function () {
+    for (const name of CONTRACTS) artifacts[name] = await hre.artifacts.readArtifact(name);
+  });
+
+  it("knows the twelve contracts", function () {
+    expect([...sdk.CONTRACT_NAMES].sort()).to.deep.equal([...CONTRACTS].sort());
+    expect(Object.keys(sdk.ABIS).sort()).to.deep.equal([...CONTRACTS].sort());
+  });
+
+  for (const name of CONTRACTS) {
+    it(`${name}: the SDK's ABI equals the compiled contract's (regenerate with test/sdk/gen-abis.js if not)`, function () {
+      expect([...sdk.ABIS[name]]).to.deep.equal(fragmentsOf(ethers, artifacts[name].abi));
+      expect(sdk[constantName(name)]).to.equal(sdk.ABIS[name]);
+      expect(sdk.interfaceOf(name).format(false).length).to.be.greaterThan(0);
+    });
+  }
+
+  it("interfaceOf rejects an unknown contract", function () {
+    expect(() => sdk.interfaceOf("Nope")).to.throw('unknown contract "Nope"');
+    expect(() => sdk.contractOf("Nope", ethers.ZeroAddress, ethers.provider)).to.throw('unknown contract "Nope"');
+  });
+
+  describe("custom errors", function () {
+    it("every custom error of every contract decodes to its name, signature and arguments", function () {
+      let count = 0;
+      for (const name of CONTRACTS) {
+        const iface = new ethers.Interface(artifacts[name].abi);
+        iface.forEachError((fragment) => {
+          const values = fragment.inputs.map((input, i) => sample(input, i + 1));
+          const data = iface.encodeErrorResult(fragment, values);
+          const decoded = sdk.decodeErrorData(data);
+          const where = `${name}.${fragment.format("sighash")}`;
+          expect(decoded, where).to.not.equal(null);
+          expect(decoded.name, where).to.equal(fragment.name);
+          expect(decoded.signature, where).to.equal(fragment.format("sighash"));
+          expect(decoded.selector, where).to.equal(fragment.selector);
+          expect(decoded.contracts, where).to.include(name);
+          expect(decoded.data, where).to.equal(data);
+          expect(decoded.args, where).to.deep.equal(
+            Object.fromEntries(fragment.inputs.map((input, i) => [input.name, expected(input, values[i])]))
+          );
+          expect(decoded.message.startsWith(`${fragment.name}(`), where).to.equal(true);
+          // The same data wrapped the way a provider throws it.
+          expect(sdk.decodeError({ code: "CALL_EXCEPTION", data }).name, where).to.equal(fragment.name);
+          expect(sdk.isRevert({ error: { data: { data } } }, fragment.name), where).to.equal(true);
+          count++;
+        });
+      }
+      expect(count).to.be.greaterThan(200);
+      // knownErrorSignatures lists each distinct signature once.
+      const all = new Set();
+      for (const name of CONTRACTS) new ethers.Interface(artifacts[name].abi).forEachError((f) => all.add(f.format("sighash")));
+      expect(sdk.knownErrorSignatures()).to.deep.equal([...all].sort());
+    });
+
+    it("errors with the same name and different arguments are told apart by their selector", function () {
+      const registry = sdk.interfaceOf("PoVRegistry");
+      const gate = sdk.interfaceOf("PoVGate");
+      const a = sdk.decodeErrorData(registry.encodeErrorResult("SchemaNotFound", []));
+      const b = sdk.decodeErrorData(gate.encodeErrorResult("SchemaNotFound", [ethers.id("app"), ethers.id("schema")]));
+      expect(a.signature).to.equal("SchemaNotFound()");
+      expect(a.contracts).to.deep.equal(["PoVRegistry"]);
+      expect(b.signature).to.equal("SchemaNotFound(bytes32,bytes32)");
+      expect(b.args).to.deep.equal({ appId: ethers.id("app"), schemaId: ethers.id("schema") });
+      // One declared by several contracts lists them all.
+      const paused = sdk.decodeErrorData(gate.encodeErrorResult("EnforcedPause", []));
+      expect(paused.contracts).to.include.members(["PoVGate", "EDSD", "TradeSettlement", "BurnReserve", "EnergyApplication"]);
+    });
+
+    it("Error(string) and Panic(uint256) decode; unknown or empty data gives null", function () {
+      const coder = ethers.AbiCoder.defaultAbiCoder();
+      const revertString = "0x08c379a0" + coder.encode(["string"], ["MockMessenger: value not modelled"]).slice(2);
+      expect(sdk.decodeErrorData(revertString)).to.include({ name: "Error", message: "MockMessenger: value not modelled" });
+      const panic = "0x4e487b71" + coder.encode(["uint256"], [0x11]).slice(2);
+      const p = sdk.decodeErrorData(panic);
+      expect(p.name).to.equal("Panic");
+      expect(p.args.code).to.equal(17n);
+      expect(p.message).to.equal("Panic(17): arithmetic overflow or underflow");
+      expect(sdk.decodeErrorData("0x4e487b71" + coder.encode(["uint256"], [0x99]).slice(2)).message).to.equal("Panic(153): panic");
+      expect(sdk.decodeErrorData("0xdeadbeef")).to.equal(null);
+      expect(sdk.decodeErrorData("0x")).to.equal(null);
+      expect(sdk.decodeErrorData("not hex")).to.equal(null);
+      expect(sdk.decodeErrorData(undefined)).to.equal(null);
+      // A known selector with a truncated body is not decoded rather than thrown.
+      const short = sdk.interfaceOf("PoVGate").encodeErrorResult("RecordNotFound", [ethers.id("r")]).slice(0, 20);
+      expect(sdk.decodeErrorData(short)).to.equal(null);
+    });
+
+    it("extractRevertData finds the data wherever a provider puts it", function () {
+      const data = sdk.interfaceOf("PoVGate").encodeErrorResult("GatePaused", []);
+      expect(sdk.extractRevertData({ data })).to.equal(data);
+      expect(sdk.extractRevertData({ error: { data } })).to.equal(data);
+      expect(sdk.extractRevertData({ info: { error: { data: { data, message: "x" } } } })).to.equal(data);
+      expect(sdk.extractRevertData({ cause: { revert: { data } } })).to.equal(data);
+      expect(sdk.extractRevertData({ data: "0x" })).to.equal("0x"); // reverted without data
+      expect(sdk.extractRevertData(new Error("network down"))).to.equal(null);
+      expect(sdk.extractRevertData(null)).to.equal(null);
+      expect(sdk.extractRevertData("0x1234")).to.equal(null);
+      const loop = { data: {} };
+      loop.data.cause = loop; // a cycle must not hang
+      expect(sdk.extractRevertData(loop)).to.equal(null);
+      expect(sdk.decodeError(data).name).to.equal("GatePaused");
+      expect(sdk.decodeError(new Error("network down"))).to.equal(null);
+      expect(sdk.isRevert(new Error("network down"), "GatePaused")).to.equal(false);
+    });
+
+    it("EdmaRevertError carries the decoded error, or the provider's message when there is none", function () {
+      const data = sdk.interfaceOf("TradeSettlement").encodeErrorResult("TotalValueTooLarge", [5n]);
+      const cause = { code: "CALL_EXCEPTION", data };
+      const e = new sdk.EdmaRevertError("TradeSettlement.createOrder", cause);
+      expect(e).to.be.instanceOf(Error);
+      expect(e.name).to.equal("EdmaRevertError");
+      expect(e.message).to.equal("TradeSettlement.createOrder reverted: TotalValueTooLarge(totalValue=5)");
+      expect(e.method).to.equal("TradeSettlement.createOrder");
+      expect(e.errorName).to.equal("TotalValueTooLarge");
+      expect(e.errorArgs).to.deep.equal({ totalValue: 5n });
+      expect(e.revertData).to.equal(data);
+      expect(e.cause).to.equal(cause);
+      expect(sdk.decodeError(e)).to.equal(e.decoded);
+
+      const plain = new sdk.EdmaRevertError("X.y", new Error("execution reverted"));
+      expect(plain.decoded).to.equal(null);
+      expect(plain.errorName).to.equal("");
+      expect(plain.errorArgs).to.deep.equal({});
+      expect(plain.revertData).to.equal(null);
+      expect(plain.message).to.equal("X.y reverted: execution reverted");
+      expect(new sdk.EdmaRevertError("X.y", "boom").message).to.equal("X.y reverted: boom");
+    });
+  });
+
+  describe("events", function () {
+    it("every event of every contract decodes to its name, signature and arguments", function () {
+      let count = 0;
+      for (const name of CONTRACTS) {
+        const iface = new ethers.Interface(artifacts[name].abi);
+        const address = ethers.getAddress(ethers.zeroPadValue(ethers.toBeHex(0xc0de00 + count), 20));
+        iface.forEachEvent((fragment) => {
+          const values = fragment.inputs.map((input, i) => sample(input, i + 1));
+          const { topics, data } = iface.encodeEventLog(fragment, values);
+          const log = { address: address.toLowerCase(), topics, data, index: 7 };
+          const where = `${name}.${fragment.format("sighash")}`;
+
+          // Named by contract, by address book, and guessed.
+          const byName = sdk.decodeLog(log, name);
+          const byBook = sdk.decodeLog(log, { [address]: name });
+          const guessed = sdk.decodeLog(log);
+          for (const decoded of [byName, byBook, guessed]) {
+            expect(decoded, where).to.not.equal(null);
+            expect(decoded.name, where).to.equal(fragment.name);
+            expect(decoded.signature, where).to.equal(fragment.format("sighash"));
+            expect(decoded.address, where).to.equal(address);
+            expect(decoded.logIndex, where).to.equal(7);
+          }
+          expect(byName.contract, where).to.equal(name);
+          expect(byBook.contract, where).to.equal(name);
+          // Indexed strings and arrays are stored as hashes in the topics; everything else comes back as sent.
+          const want = Object.fromEntries(
+            fragment.inputs
+              .map((input, i) => [input, values[i]])
+              .filter(([input]) => !(input.indexed && (input.type === "string" || input.type === "bytes" || input.isArray() || input.isTuple())))
+              .map(([input, v]) => [input.name, expected(input, v)])
+          );
+          for (const key of Object.keys(want)) expect(byName.args[key], `${where}.${key}`).to.deep.equal(want[key]);
+          expect(Object.keys(byName.args), where).to.deep.equal(fragment.inputs.map((i) => i.name));
+          count++;
+        });
+        expect(sdk.eventSignatures(name)).to.deep.equal(
+          (() => {
+            const out = [];
+            iface.forEachEvent((e) => out.push(e.format("sighash")));
+            return out.sort();
+          })()
+        );
+      }
+      expect(count).to.be.greaterThan(100);
+    });
+
+    it("ERC-20 and ERC-721 Transfer share a topic and are told apart by the number of topics", function () {
+      const erc20 = sdk.interfaceOf("EDSD");
+      const erc721 = sdk.interfaceOf("EnergyCertificate");
+      const a = ethers.getAddress("0x00000000000000000000000000000000000000a1");
+      const b = ethers.getAddress("0x00000000000000000000000000000000000000b2");
+      const log20 = { address: a, ...erc20.encodeEventLog("Transfer", [a, b, 5n]) };
+      const log721 = { address: b, ...erc721.encodeEventLog("Transfer", [a, b, 9n]) };
+      expect(log20.topics[0]).to.equal(log721.topics[0]);
+      expect(sdk.decodeLog(log20, "EnergyCertificate")).to.equal(null);
+      expect(sdk.decodeLog(log721, "EDSD")).to.equal(null);
+      expect(sdk.decodeLog(log20)).to.include({ contract: "EDSD", name: "Transfer" });
+      expect(sdk.decodeLog(log721)).to.include({ contract: "EnergyCertificate", name: "Transfer" });
+      expect(sdk.decodeLog(log20).args).to.deep.equal({ from: a, to: b, value: 5n });
+      expect(sdk.decodeLog(log721).args).to.deep.equal({ from: a, to: b, tokenId: 9n });
+      expect(sdk.decodeLog(log20).logIndex).to.equal(-1); // the log carried no index
+
+      // decodeLogs: a receipt or a bare list; foreign logs are dropped.
+      const foreign = { address: a, topics: [ethers.id("Unknown(uint256)")], data: "0x" };
+      const anonymous = { address: a, topics: [], data: "0x" };
+      const book = { [a]: "EDSD", [b]: "EnergyCertificate" };
+      const events = sdk.decodeLogs({ logs: [log20, foreign, anonymous, log721] }, book);
+      expect(events.map((e) => `${e.contract}.${e.name}`)).to.deep.equal(["EDSD.Transfer", "EnergyCertificate.Transfer"]);
+      expect(sdk.decodeLogs([log721, log20]).map((e) => e.contract)).to.deep.equal(["EnergyCertificate", "EDSD"]);
+      // A raw JSON-RPC log carries logIndex as a hex string.
+      expect(sdk.decodeLog({ ...log20, logIndex: "0x3" }).logIndex).to.equal(3);
+      expect(sdk.findEvent(events, "Transfer").contract).to.equal("EDSD");
+      expect(sdk.findEvent(events, "Transfer", "EnergyCertificate").args.tokenId).to.equal(9n);
+      expect(sdk.findEvent(events, "Missing")).to.equal(undefined);
+      // An address the book does not have falls back to trying every ABI.
+      expect(sdk.decodeLog(log20, { [b]: "EnergyCertificate" }).contract).to.equal("EDSD");
+      expect(sdk.decodeLog(null)).to.equal(null);
+    });
+  });
+
+  describe("verdicts", function () {
+    it("Outcome mirrors PoVTypes.Outcome, value by value", function () {
+      const source = fs.readFileSync(path.join(__dirname, "..", "..", "src", "libraries", "PoVTypes.sol"), "utf8");
+      const body = source.match(/enum Outcome \{([^}]*)\}/)[1].replace(/\/\/.*$/gm, "");
+      const names = body.split(",").map((s) => s.trim()).filter(Boolean);
+      expect(names.length).to.equal(8);
+      names.forEach((name, value) => {
+        expect(sdk.Outcome[name], name).to.equal(value);
+        expect(sdk.outcomeName(value)).to.equal(name);
+        expect(sdk.outcomeName(BigInt(value))).to.equal(name);
+      });
+      expect(sdk.outcomeName(99)).to.equal("UNKNOWN(99)");
+    });
+
+    it("every E_* reason code in the Solidity sources has an explanation, and no other code is listed", function () {
+      const found = new Set();
+      const walk = (dir) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const p = path.join(dir, entry.name);
+          if (entry.isDirectory()) walk(p);
+          else if (entry.name.endsWith(".sol")) {
+            for (const m of fs.readFileSync(p, "utf8").matchAll(/"(E_[A-Z0-9_]+)"/g)) found.add(m[1]);
+          }
+        }
+      };
+      walk(path.join(__dirname, "..", "..", "src"));
+      expect(found.size).to.be.greaterThan(10);
+      const listed = Object.keys(sdk.REASONS).filter((k) => k !== "PASS");
+      expect(listed.sort()).to.deep.equal([...found].sort());
+      for (const code of found) {
+        expect(sdk.explainReason(code)).to.be.a("string").and.not.equal(code);
+      }
+      expect(sdk.explainReason("E_SOMETHING_NEW")).to.equal("E_SOMETHING_NEW");
+    });
+
+    it("describeOutcome names the outcome and explains the reason", function () {
+      expect(sdk.describeOutcome(0, "PASS")).to.deep.equal({
+        outcome: 0,
+        outcomeName: "PASS",
+        reason: "PASS",
+        explanation: "the claim was verified and its record written",
+      });
+      const v = sdk.describeOutcome(2n, "E_SIG_INVALID");
+      expect(v).to.include({ outcome: 2, outcomeName: "FAIL_SIG", reason: "E_SIG_INVALID" });
+      expect(v.explanation).to.equal(
+        "FAIL_SIG (an attestation is not acceptable): a signature does not recover to the attestor named in the attestation [E_SIG_INVALID]"
+      );
+      expect(sdk.describeOutcome(6, "E_ORDER_NOT_FUNDED").explanation).to.contain("the order is not funded");
+      expect(sdk.describeOutcome(42, "E_X").explanation).to.equal("UNKNOWN(42) (unknown outcome): E_X [E_X]");
+    });
+
+    it("plainValue turns tuples into objects and keeps arrays, at any depth", function () {
+      const type = ethers.ParamType.from("tuple(uint256 a, tuple(bytes32 b, address[] c)[] list, uint8)");
+      const raw = [1n, [[ethers.id("x"), [ethers.ZeroAddress]]], 3n];
+      expect(sdk.plainValue(type, raw)).to.deep.equal({
+        a: 1n,
+        list: [{ b: ethers.id("x"), c: [ethers.ZeroAddress] }],
+        field2: 3n,
+      });
+    });
+  });
+});

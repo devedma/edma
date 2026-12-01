@@ -1,0 +1,679 @@
+{
+  "ok": true,
+  "network": "edma_devnet",
+  "chainId": 741,
+  "ranAt": "2026-12-01T10:35:35.000Z",
+  "startBlock": 194,
+  "endBlock": 217,
+  "contracts": {
+    "PoVRegistry": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+    "OneClaimLedger": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
+    "PoVGate": "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0",
+    "EDSD": "0x0165878A594ca255338adfa4d48449f69242Eb8F",
+    "FeeRouter": "0xa513E6E4b8f2a923D98304ec87F64353C4D5C853",
+    "TradeSettlement": "0x0DCd1Bf9A1b36cE34237eEaFef220932846BCD82",
+    "BurnReserve": "0x8A791620dd6260079BF849Dc5567aDC3F2FdC318",
+    "EDM": "0x2279B7A0a67DB372996a5FaB50D91eAA73d2eBe6",
+    "EnergyLedger": "0xc3e53F4d16Ae77Db1c982e75a937B9f60FE63690",
+    "EnergyCertificate": "0x84eA74d481Ee0A5332c457a4d796187F6Ba67fEB",
+    "EnergyApplication": "0x9E545E3C0baAB3E08CdfD552C960A1050f373042",
+    "PoVExporter": "0xb7278A61aa25c888815aFC32Ad3cC52fF24fE575"
+  },
+  "order": {
+    "orderId": "0x71da0ca0d060da6b2e8c782da953bc8c1b5fd67f95e499e2467e75ec9590bf96",
+    "corridorId": "0x4a89a8b9dd8248b70c6c65d5ebb583d3518316c19a8bb2eaacf9586a030fe6c5",
+    "status": "COMPLETED",
+    "total": {
+      "raw": "100000000000",
+      "edsd": "100000.0"
+    },
+    "supplier": "0xB5bE50c738a5A1a95Ef0e481c212231A133fB7C0",
+    "paymentRef": "0xacacb2dc6c7b7285419461bb810b5bef8ecb8e02436ad0beba1121d752e1db33",
+    "billOfLading": {
+      "id": "EDMA-DEMO-BL-194-1796121289",
+      "containers": [
+        "MSKU0000194",
+        "HLXU6121289"
+      ],
+      "voyage": "VOY-194"
+    },
+    "factHash": "0x3d76dbfc8f993448543d247f8d6a95116a64214514d2ea0c81f815234e860ccb"
+  },
+  "attestors": [
+    {
+      "role": "TITLE",
+      "address": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+      "organisation": "org:demo-title-agent",
+      "orgId": "0x8f8da252dc295d879becbe62876147cb6dd7c6671ec186c47548ab45ff35a472"
+    },
+    {
+      "role": "CUSTOMS",
+      "address": "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
+      "organisation": "org:demo-customs-broker",
+      "orgId": "0xddc44038bdd94ec37b1baba1e39cbd0847efa102af1e62472d29798a1b807c93"
+    },
+    {
+      "role": "FORWARDER",
+      "address": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
+      "organisation": "org:demo-forwarder",
+      "orgId": "0xfcfa91644497c1c95ed6e33ed8c850ea771d7959474bb6af1e9057a592d3705d"
+    },
+    {
+      "role": "QA_LAB",
+      "address": "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65",
+      "organisation": "org:demo-qa-lab",
+      "orgId": "0x8ff30d51993fac5345a3aef3ab9e855ea69fb8353eab1b4fab6aeac4b647736c"
+    }
+  ],
+  "milestones": [
+    {
+      "milestone": "ON_BOARD",
+      "milestoneId": "0xec9deadba8c073de80a12a3d7f1ba8f036eec4fe5a9f4ecc79bed7d4477c96e4",
+      "schemaId": "0xb5a315e73dce3e7d6f9551a05f6b951673f4b73b3bac740f318f5ca6b84ba6e2",
+      "weightBps": 2000,
+      "gross": {
+        "raw": "20000000000",
+        "edsd": "20000.0"
+      },
+      "fee": {
+        "raw": "100000000",
+        "edsd": "100.0"
+      },
+      "treasury": {
+        "raw": "50000000",
+        "edsd": "50.0"
+      },
+      "burnReserve": {
+        "raw": "50000000",
+        "edsd": "50.0"
+      },
+      "net": {
+        "raw": "19900000000",
+        "edsd": "19900.0"
+      },
+      "povHash": "0x47f363d0a2362c2d129f07395554ce9495048190ef5b49dceac7e39bb96a57fb",
+      "uniquenessKey": "0x0407c3653e0bf2b2f6c70b1f512f3a9aa1f70add89071334dc3bf5d7dd424dcc",
+      "recordId": "0x34a3a9bc1d243010aa7e52b5e314c1c4993f2b8b8ecf9c22f5f284b21d06dbb2",
+      "receiptId": "0x11940a55eb972284889591aee6761c2ecc76f607dcc19b1f3764936d4dd25e89",
+      "txHash": "0xe74394e554ecf5e3a7f6c18ea5c868c1952a74794f13052f9f56b35f4ca15406"
+    },
+    {
+      "milestone": "CUSTOMS",
+      "milestoneId": "0xba27c3ceb2f1ad5e421c925a5b5df49497e5dfa0d4bf996cabbf017d9c42ef74",
+      "schemaId": "0xb03d334425bb6a80dd09181966565550b1225d1eee4d6d30ea076223c8576e79",
+      "weightBps": 2000,
+      "gross": {
+        "raw": "20000000000",
+        "edsd": "20000.0"
+      },
+      "fee": {
+        "raw": "100000000",
+        "edsd": "100.0"
+      },
+      "treasury": {
+        "raw": "50000000",
+        "edsd": "50.0"
+      },
+      "burnReserve": {
+        "raw": "50000000",
+        "edsd": "50.0"
+      },
+      "net": {
+        "raw": "19900000000",
+        "edsd": "19900.0"
+      },
+      "povHash": "0x695cf75b1440bc2ae9bbc3947a1913173c10a613deb07347dabeeb0477f9a3b2",
+      "uniquenessKey": "0x9558042a6b86052391f2c38a6c6730310b145d4c32df6c761d087cb929b74b73",
+      "recordId": "0x9d0d055fdc194ce111388ea716e2ce371a29b5f2192740d5f4dee4f1b1caab67",
+      "receiptId": "0x4aa688e11beed0b3af11b45cb8a235a670d620f7185e903a14c4de8c17851298",
+      "txHash": "0x76cf656d8ca08d57348eea339caf3601f68260bec9a5bb8f324adcdaf4448949"
+    },
+    {
+      "milestone": "ARRIVAL_QA",
+      "milestoneId": "0xbb5c5b9e1c13aeb2a05891ebda6feecc792cb83ec6a0cc8f2711582f2fc16598",
+      "schemaId": "0x9a1f63d41eea4b788f57fb12e3016012e458e025f4031b69135451ebcaaa488c",
+      "weightBps": 3000,
+      "gross": {
+        "raw": "30000000000",
+        "edsd": "30000.0"
+      },
+      "fee": {
+        "raw": "150000000",
+        "edsd": "150.0"
+      },
+      "treasury": {
+        "raw": "75000000",
+        "edsd": "75.0"
+      },
+      "burnReserve": {
+        "raw": "75000000",
+        "edsd": "75.0"
+      },
+      "net": {
+        "raw": "29850000000",
+        "edsd": "29850.0"
+      },
+      "povHash": "0x706ba5487144bfcc9de7d5689370aef193e392606770e70c6307f8b560bc884e",
+      "uniquenessKey": "0xef1a9b64d4009872c44a49c0f89108b9317b9ccb57f9a467a42c4c35f96e91a8",
+      "recordId": "0xbe6b7ee78e5a826f671d8328972dac08490809e1fd0c17a7533617bdcc7ba3a6",
+      "receiptId": "0xdf209261307d7dc6bcf06eea0bdc3df682e466e7a96800e1b3c28bdf355e54dd",
+      "txHash": "0x061665bef9243f3cbe6d2452d62ab8cddbe75fc72aee212f2d614e87aafa48d3"
+    },
+    {
+      "milestone": "DELIVERY",
+      "milestoneId": "0x346dfe421cbd75737c766f44a758d61c9d9b96880e93d87c437ab77259552b1f",
+      "schemaId": "0xc52e3459d53fba6d19470c270f7cb56edfc35ec38cc2354d919d8cef9df8197f",
+      "weightBps": 3000,
+      "gross": {
+        "raw": "30000000000",
+        "edsd": "30000.0"
+      },
+      "fee": {
+        "raw": "150000000",
+        "edsd": "150.0"
+      },
+      "treasury": {
+        "raw": "75000000",
+        "edsd": "75.0"
+      },
+      "burnReserve": {
+        "raw": "75000000",
+        "edsd": "75.0"
+      },
+      "net": {
+        "raw": "29850000000",
+        "edsd": "29850.0"
+      },
+      "povHash": "0x3b083b12aaa23ac7550e0189564f8086faed5ccd508cc0584c1a38f83f994460",
+      "uniquenessKey": "0xd17e5ed643b19887e97f5f4895b3c40b8e4e3c272f675de5c509e376567cce69",
+      "recordId": "0xf57cba03d0ce05db6d20803ac1860462b0987b7d7b081854774b615ca308b59a",
+      "receiptId": "0xbdb1260d512e679e61e4f6b632799f7ea2cd01d6be6b4f4b055fd32b9c09f5ad",
+      "txHash": "0x6ced22fb9f01e98a5a884118821279dc72bd66cda490f1ad8cd47f03b2e701ed"
+    }
+  ],
+  "totals": {
+    "gross": {
+      "raw": "100000000000",
+      "edsd": "100000.0"
+    },
+    "fee": {
+      "raw": "500000000",
+      "edsd": "500.0"
+    },
+    "net": {
+      "raw": "99500000000",
+      "edsd": "99500.0"
+    }
+  },
+  "redemption": {
+    "redemptionId": "1",
+    "amount": {
+      "raw": "74500000000",
+      "edsd": "74500.0"
+    },
+    "payoutRef": "0x71e8462012f109fcdf5caa9752c08e685bc7cd7eeb3ca5d3771bbf1b40502c9f",
+    "transferredTo": "0x1c0a36d1D61398856C287FA806aD0765e46B839A",
+    "transferred": {
+      "raw": "25000000000",
+      "edsd": "25000.0"
+    }
+  },
+  "rejected": [
+    {
+      "what": "trade: ON_BOARD before funding",
+      "outcome": "FAIL_PENDING_FUNDS",
+      "reason": "E_ORDER_NOT_FUNDED",
+      "txHash": "0x80f88e9487031dd3689d215d998f3f1e8e11ede44b2b2633e31ed5b97dbca8cc"
+    },
+    {
+      "what": "trade: CUSTOMS signed by a key without the CUSTOMS role",
+      "outcome": "FAIL_SIG",
+      "reason": "E_ROLE_NOT_ASSIGNED",
+      "txHash": "0x999cd728135fb5a32279fba24437e2f44e9f2279196db306e9d672884d3d979b"
+    },
+    {
+      "what": "energy: meter window signed by a key without the METER_OPERATOR role",
+      "outcome": "FAIL_SIG",
+      "reason": "E_ROLE_NOT_ASSIGNED",
+      "txHash": "0xc0f4414cc3fe6803e3ed462227b6c10f0b460d1f474f4fad8a7ec78026284ea5"
+    }
+  ],
+  "energy": {
+    "appId": "0xaa0a920d95f10b5f4579b9eca02b8c2ddd37b2c97ecf2b575f5368f25c6e6794",
+    "attestors": [
+      {
+        "role": "METER_OPERATOR",
+        "address": "0x14dC79964da2C08b23698B3D3cc7Ca32193d9955",
+        "organisation": "org:demo-meter-operator",
+        "orgId": "0x217030303da483a7b70217e7051435247bb05555f3b01e41951b6e915a967762"
+      },
+      {
+        "role": "VERIFIER",
+        "address": "0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f",
+        "organisation": "org:demo-carbon-verifier",
+        "orgId": "0xc3e9c0f989690a0057b98011ca39f8a7553c944f7fd3603da1703de6e4978c09"
+      },
+      {
+        "role": "REGISTRY",
+        "address": "0xa0Ee7A142d267C1f36714E4a8F75612F20a79720",
+        "organisation": "org:demo-certificate-registry",
+        "orgId": "0x2a8a2bab6e23dfde92b51e7fa131a5b6cefbf76e40fe97cd5523e3fc36af093e"
+      }
+    ],
+    "device": {
+      "deviceId": "0x774874a53db85189473526123c68c74ddf52346de3b3f0caa2ca8a5488e7b037",
+      "producer": "0xeAc77cab3b9978d9bCD0FC61e796372EF6a2C3B1",
+      "metadataHash": "0x9fe43e781ee21c35738cd2c210c8fd6030611904721475dc7c374480979908a4",
+      "maxPowerWatts": 500000
+    },
+    "window": {
+      "windowStart": 1796104800,
+      "windowEnd": 1796119200,
+      "kWh": "1250",
+      "povHash": "0x3363e7bd7b3c82eca77671bf02c95e18e29055f395dc82a4a70491d45791ed6b",
+      "subject": "0x9af5a3c2a4b042579905d99296f91188d6a40726e96bc1b0ad9c8b0e627d06e7",
+      "factHash": "0x8e5916d988dde601df648e1c273ed422c75b2cb5f1e2b154a4d5fb34f2934239",
+      "schemaId": "0xd38dcce3f02e231796649079dc52810401b013d5cfc58467133384d75be87384",
+      "entryId": "1",
+      "recordId": "0x839ef07877376178a71a4595b62af1ab482fa9dd255f95e1d17d8d66c345227e",
+      "txHash": "0x03b1ad19a77c2e4bc608a324a5c050a87e5ae2a3537ac94c2a4443e1e2fe712f"
+    },
+    "ett": {
+      "minted": "125",
+      "consumed": "100",
+      "balance": "25"
+    },
+    "cle": {
+      "tokenId": "1",
+      "count": "1",
+      "quantity": "100",
+      "programmeType": "0x8ccac99876086e2e7af0156f4d6589c12c191087fd81c23a9d069db6b3709a81",
+      "consumptionId": "1",
+      "owner": "0xeAc77cab3b9978d9bCD0FC61e796372EF6a2C3B1",
+      "txHash": "0x2f9cdc1a9f6ccab235347c0239b2433ba961313acddfc1f59e5ff699f6b581a5"
+    }
+  },
+  "buyback": {
+    "id": "1",
+    "state": "CLOSED",
+    "edsd": {
+      "raw": "250000000",
+      "edsd": "250.0"
+    },
+    "to": "0xaB35DBdE9c6b6887Ce4D1881EEC4198d255A5707",
+    "ref": "0xd9f24975bce3736b765b906cdac627198986d9b513113810b12eb2bed11c4e52",
+    "purchaseRef": "0xf4210f3f16b377d2cd36ec4f3c0be62af72639e5913bf8983a6cebe0ba215752",
+    "edmBought": {
+      "raw": "1000000000000000000000",
+      "edm": "1000.0"
+    },
+    "edmBurned": {
+      "raw": "1000000000000000000000",
+      "edm": "1000.0"
+    },
+    "priceE18": "250000000000000000",
+    "priceEdsdPerEdm": "0.25",
+    "edmIsMock": true,
+    "totalEdmBurned": {
+      "raw": "1000000000000000000000",
+      "edm": "1000.0"
+    },
+    "totalEdmSunk": {
+      "raw": "1000000000000000000000",
+      "edm": "1000.0"
+    },
+    "totalEdmDestroyedInSupply": {
+      "raw": "0",
+      "edm": "0.0"
+    },
+    "totalEdsdReceived": {
+      "raw": "250000000",
+      "edsd": "250.0"
+    },
+    "totalEdsdCovered": {
+      "raw": "250000000",
+      "edsd": "250.0"
+    },
+    "edsdOutstanding": {
+      "raw": "0",
+      "edsd": "0.0"
+    }
+  },
+  "export": {
+    "wired": true,
+    "mirror": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+    "recordId": "0xf57cba03d0ce05db6d20803ac1860462b0987b7d7b081854774b615ca308b59a",
+    "recordHash": "0xa6b653753f22c46c8097afafa70ead82aad89339e84f17e81c4890f3a66c882c",
+    "nonce": "1",
+    "attestorsExported": true,
+    "mirroredOnL1": false,
+    "note": "sent from L2; it reaches the mirror only after the withdrawal is proven and finalised on L1 and the message relayed (not done by this demo)",
+    "l2Messenger": "0x4200000000000000000000000000000000000007",
+    "txHash": "0x59a2df3da8a173782b221eacc3024eab312990255e9b83f366312d996aa69cf9",
+    "attestorsTxHash": "0xa375b2813bb76d769280ff9c29b95fe9f8ac9c6f63efe63237d395ec7689bc5a",
+    "sentThroughMessenger": true,
+    "lastExportedStatus": "VALID"
+  },
+  "balances": {
+    "supplier": {
+      "raw": "0",
+      "edsd": "0.0"
+    },
+    "supplierLocked": {
+      "raw": "0",
+      "edsd": "0.0"
+    },
+    "recipient": {
+      "raw": "25000000000",
+      "edsd": "25000.0"
+    },
+    "treasury": {
+      "raw": "250000000",
+      "edsd": "250.0"
+    },
+    "treasuryDelta": {
+      "raw": "250000000",
+      "edsd": "250.0"
+    },
+    "burnReserve": {
+      "raw": "0",
+      "edsd": "0.0"
+    },
+    "burnReserveDelta": {
+      "raw": "250000000",
+      "edsd": "250.0"
+    },
+    "burnReserveBeforeBuyback": {
+      "raw": "250000000",
+      "edsd": "250.0"
+    },
+    "offRamp": {
+      "raw": "250000000",
+      "edsd": "250.0"
+    },
+    "totalSupply": {
+      "raw": "25500000000",
+      "edsd": "25500.0"
+    },
+    "totalLocked": {
+      "raw": "0",
+      "edsd": "0.0"
+    },
+    "edmBurned": {
+      "raw": "1000000000000000000000",
+      "edm": "1000.0"
+    },
+    "edmBurnedDelta": {
+      "raw": "1000000000000000000000",
+      "edm": "1000.0"
+    },
+    "edmSink": {
+      "raw": "1000000000000000000000",
+      "edm": "1000.0"
+    },
+    "producerEtt": "25",
+    "producerCle": "1"
+  },
+  "addresses": {
+    "treasury": "0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc",
+    "burnReserve": "0x8A791620dd6260079BF849Dc5567aDC3F2FdC318",
+    "recipient": "0x1c0a36d1D61398856C287FA806aD0765e46B839A",
+    "operator": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+    "producer": "0xeAc77cab3b9978d9bCD0FC61e796372EF6a2C3B1",
+    "offRamp": "0xaB35DBdE9c6b6887Ce4D1881EEC4198d255A5707"
+  },
+  "assertions": [
+    {
+      "label": "sum of nets + fees = order total",
+      "ok": true
+    },
+    {
+      "label": "fees are 0.50% of the order: 500.00 EDSD",
+      "ok": true
+    },
+    {
+      "label": "treasury + burn reserve received = total fees, half each",
+      "ok": true
+    },
+    {
+      "label": "order fees charged on-chain = total fees",
+      "ok": true
+    },
+    {
+      "label": "total locked = 0 for this order (supplier locked 0, total locked back to its starting value)",
+      "ok": true
+    },
+    {
+      "label": "total locked = 0 chain-wide",
+      "ok": true
+    },
+    {
+      "label": "order is COMPLETED and every milestone SETTLED with a VALID PoV record",
+      "ok": true
+    },
+    {
+      "label": "four distinct uniqueness keys from ONE bill of lading (fact + purpose)",
+      "ok": true
+    },
+    {
+      "label": "supplier ends with 0 EDSD; recipient holds the transfer",
+      "ok": true
+    },
+    {
+      "label": "total supply changed by minted − redeemed",
+      "ok": true
+    },
+    {
+      "label": "exactly 4 receipts were added",
+      "ok": true
+    },
+    {
+      "label": "exactly 5 PoV records were added (4 milestones + 1 meter window)",
+      "ok": true
+    },
+    {
+      "label": "three rejected claims were recorded on-chain and moved nothing",
+      "ok": true
+    },
+    {
+      "label": "producer holds 25 ETT: 125 minted for 1250 kWh, 100 consumed",
+      "ok": true
+    },
+    {
+      "label": "ledger totals moved by exactly this run's mint and consumption",
+      "ok": true
+    },
+    {
+      "label": "the meter window's ledger entry carries a VALID PoV record of the energy application",
+      "ok": true
+    },
+    {
+      "label": "producer owns exactly one CLE certificate of 100 ETT, not retired",
+      "ok": true
+    },
+    {
+      "label": "buyback #1 is CLOSED: 250.00 EDSD covered by 1000.0 EDM burned",
+      "ok": true
+    },
+    {
+      "label": "reserve accounting: received +fees, covered +fees, nothing outstanding from this run",
+      "ok": true
+    },
+    {
+      "label": "reserve EDSD balance is back to its starting value; the off-ramp holds the buyback's EDSD",
+      "ok": true
+    },
+    {
+      "label": "EDM burned through the reserve: +1000.0 EDM, all of it out of the operator's wallet",
+      "ok": true
+    },
+    {
+      "label": "the DELIVERY record and its attestors were exported towards L1",
+      "ok": true
+    }
+  ],
+  "failures": [],
+  "transactions": [
+    {
+      "step": 2,
+      "label": "createOrder  ON_BOARD 20% / CUSTOMS 20% / ARRIVAL_QA 30% / DELIVERY 30%",
+      "hash": "0x71a937d1cf06844fffe636999519e428e8253a8f84a50103ba20780c37e52677",
+      "block": 195,
+      "gasUsed": "577626"
+    },
+    {
+      "step": 3,
+      "label": "settle ON_BOARD with genuine evidence, order not funded",
+      "hash": "0x80f88e9487031dd3689d215d998f3f1e8e11ede44b2b2633e31ed5b97dbca8cc",
+      "block": 196,
+      "gasUsed": "39398"
+    },
+    {
+      "step": 4,
+      "label": "fundOrder  paymentRef 0xacacb2dc…e1db33",
+      "hash": "0xe9de00363eda21936e5fad1f4079ee7bab9e2d70ad0f643493fb541c4540b246",
+      "block": 197,
+      "gasUsed": "472331"
+    },
+    {
+      "step": 4,
+      "label": "send 0.01 ETH to the supplier for gas (used in step 8)",
+      "hash": "0x804dbfde00428c0165317b116d3bf8b6f734a269f71f5eaf267be15207d2fa1e",
+      "block": 198,
+      "gasUsed": "21000"
+    },
+    {
+      "step": 5,
+      "label": "settle ON_BOARD  (attested by TITLE)",
+      "hash": "0xe74394e554ecf5e3a7f6c18ea5c868c1952a74794f13052f9f56b35f4ca15406",
+      "block": 199,
+      "gasUsed": "672717"
+    },
+    {
+      "step": 6,
+      "label": "settle CUSTOMS signed by the title agent as CUSTOMS",
+      "hash": "0x999cd728135fb5a32279fba24437e2f44e9f2279196db306e9d672884d3d979b",
+      "block": 200,
+      "gasUsed": "105048"
+    },
+    {
+      "step": 7,
+      "label": "settle CUSTOMS  (attested by CUSTOMS)",
+      "hash": "0x76cf656d8ca08d57348eea339caf3601f68260bec9a5bb8f324adcdaf4448949",
+      "block": 201,
+      "gasUsed": "570117"
+    },
+    {
+      "step": 7,
+      "label": "settle ARRIVAL_QA  (attested by FORWARDER + QA_LAB)",
+      "hash": "0x061665bef9243f3cbe6d2452d62ab8cddbe75fc72aee212f2d614e87aafa48d3",
+      "block": 202,
+      "gasUsed": "642715"
+    },
+    {
+      "step": 7,
+      "label": "settle DELIVERY  (attested by FORWARDER)",
+      "hash": "0x6ced22fb9f01e98a5a884118821279dc72bd66cda490f1ad8cd47f03b2e701ed",
+      "block": 203,
+      "gasUsed": "561357"
+    },
+    {
+      "step": 8,
+      "label": "supplier transfers 25,000.00 EDSD to 0x1c0a36d1D61398856C287FA806aD0765e46B839A",
+      "hash": "0x2971f3a3dc54b9238d9b4427b005994082fa5d74064d3ce3ab9784183ef7b772",
+      "block": 204,
+      "gasUsed": "56455"
+    },
+    {
+      "step": 8,
+      "label": "supplier requests redemption of 74,500.00 EDSD",
+      "hash": "0xf120e5935c99a70723825a762c821eac7caa7db5f0e53b4f626726b5ca27bf6d",
+      "block": 205,
+      "gasUsed": "189536"
+    },
+    {
+      "step": 8,
+      "label": "redeemer settles redemption #1 (payout made off-chain → EDSD burned)",
+      "hash": "0x08f170eb52e1322db629d79cbf9401e5ac7268d40809605eb0fae08c60dc3e08",
+      "block": 206,
+      "gasUsed": "69672"
+    },
+    {
+      "step": 9,
+      "label": "registerDevice 0x774874a5…e7b037 → producer 0xeAc77cab3b9978d9bCD0FC61e796372EF6a2C3B1, max power 500 kW",
+      "hash": "0x181f34e26c992406902a5bf035ff5dbd6afee17232e52897c83d160b3435a2d1",
+      "block": 207,
+      "gasUsed": "183884"
+    },
+    {
+      "step": 9,
+      "label": "submitMeterWindow signed by the carbon verifier as METER_OPERATOR",
+      "hash": "0xc0f4414cc3fe6803e3ed462227b6c10f0b460d1f474f4fad8a7ec78026284ea5",
+      "block": 208,
+      "gasUsed": "106461"
+    },
+    {
+      "step": 9,
+      "label": "submitMeterWindow  (attested by METER_OPERATOR)",
+      "hash": "0x03b1ad19a77c2e4bc608a324a5c050a87e5ae2a3537ac94c2a4443e1e2fe712f",
+      "block": 209,
+      "gasUsed": "656387"
+    },
+    {
+      "step": 10,
+      "label": "send 0.01 ETH to the producer for gas",
+      "hash": "0x0f7b1f83397b1308f14eb8c70c7ef9b739748bcdb5fe631db6bd6e456a1ab1c9",
+      "block": 210,
+      "gasUsed": "21000"
+    },
+    {
+      "step": 10,
+      "label": "producer mints 1 CLE (programme type REC, declared)",
+      "hash": "0x2f9cdc1a9f6ccab235347c0239b2433ba961313acddfc1f59e5ff699f6b581a5",
+      "block": 211,
+      "gasUsed": "390161"
+    },
+    {
+      "step": 11,
+      "label": "openBuyback 250.00 EDSD → off-ramp 0xaB35DBdE9c6b6887Ce4D1881EEC4198d255A5707",
+      "hash": "0x129739bb7dae9fadae2763002c4bb691a8b2b92cfc0cc96f60a7714909db0cb5",
+      "block": 212,
+      "gasUsed": "273621"
+    },
+    {
+      "step": 11,
+      "label": "mint 1000.0 mock EDM to the operator (stands for the market purchase + bridge)",
+      "hash": "0x2ded70d86be2c8b1125fba23fe8ccd7f63648dfa3f7db5e0a6048f4f1e7aaf04",
+      "block": 213,
+      "gasUsed": "68162"
+    },
+    {
+      "step": 11,
+      "label": "approve the reserve for the EDM",
+      "hash": "0x38b0a10f200e99cc4f2815e4fb94f6b784368f847725e0cc487a3e9d64815d4e",
+      "block": 214,
+      "gasUsed": "45983"
+    },
+    {
+      "step": 11,
+      "label": "closeBuyback #1: burn 1000.0 EDM",
+      "hash": "0xa9670cd5135274074eb2cc41f7ddf6817ddcfc753bc5b419f826ecd880c8cc9c",
+      "block": 215,
+      "gasUsed": "241564"
+    },
+    {
+      "step": 12,
+      "label": "exportRecord 0xf57cba03…08b59a (the DELIVERY record) → mirror 0x5FbDB2315678afecb367f032d93F642f64180aa3",
+      "hash": "0x59a2df3da8a173782b221eacc3024eab312990255e9b83f366312d996aa69cf9",
+      "block": 216,
+      "gasUsed": "205488"
+    },
+    {
+      "step": 12,
+      "label": "exportAttestors (who signed, with roles)",
+      "hash": "0xa375b2813bb76d769280ff9c29b95fe9f8ac9c6f63efe63237d395ec7689bc5a",
+      "block": 217,
+      "gasUsed": "126547"
+    }
+  ]
+}

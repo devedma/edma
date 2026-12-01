@@ -1,0 +1,581 @@
+// SPDX-License-Identifier: BUSL-1.1
+pragma solidity 0.8.24;
+
+import {AccessControlDefaultAdminRules} from
+    "@openzeppelin/contracts/access/extensions/AccessControlDefaultAdminRules.sol";
+import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
+import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+
+import {PoVTypes} from "../libraries/PoVTypes.sol";
+import {IPoVGate} from "../interfaces/IPoVGate.sol";
+import {IPoVRegistry} from "../interfaces/IPoVRegistry.sol";
+import {IEDSD} from "../interfaces/IEDSD.sol";
+import {IFeeRouter} from "../interfaces/IFeeRouter.sol";
+import {ITradeSettlement} from "../interfaces/ITradeSettlement.sol";
+
+/// @dev The part of the gate, outside IPoVGate, this contract relies on to find the registry.
+interface IPoVGateRegistryView {
+    function registry() external view returns (address);
+}
+
+/// @title TradeSettlement — milestone escrow for purchase orders (spec §7)
+/// @notice See ITradeSettlement. An order is funded once, as locked EDSD in the supplier's
+///         wallet, one lock per milestone. The only way a lock is released is `settle`, which
+///         asks the PoV gate to verify a claim this contract builds itself from stored order
+///         data: the submitter supplies only the evidence hash, the fact hash and the
+///         attestations, never the application, the subject or the schema.
+///
+///         Trust: the gate, EDSD and the fee router are fixed at deployment. The operator can
+///         create, fund, freeze and cancel, but cannot release a tranche: that needs a PASS.
+///
+///         Administration (decision D-17: multisig + pause, no upgradeability). One default
+///         admin, handed over in two steps with a delay (OpenZeppelin
+///         AccessControlDefaultAdminRules). PAUSER_ROLE can pause; only the default admin can
+///         unpause. While paused `createOrder`, `fundOrder` and `settle` revert; `cancelMilestone`,
+///         `cancelOrder` and `setFrozen` stay available so the operator can unwind.
+/// @dev Not upgradeable. `settle` is guarded against reentrancy and
+///      writes all of its own state before it asks EDSD to move anything.
+///
+///      Storage is laid out for the cost of `settle`: an order's supplier, status and counters
+///      share one slot; a settled milestone keeps only what cannot be derived (record, receipt id,
+///      fee and, packed with its status, treasury share and time); a receipt is stored as a pointer to its milestone and
+///      `getReceipt` rebuilds the public `Receipt` from the order, the milestone and the gate's
+///      record (for `povHash`). Every value so rebuilt is fixed for ever once the milestone settled.
+contract TradeSettlement is ITradeSettlement, AccessControlDefaultAdminRules, Pausable, ReentrancyGuard {
+    // ─── Roles ──────────────────────────────────────────────────────────────────
+    /// @notice May create, fund, freeze and cancel orders and milestones.
+    bytes32 public constant OPERATOR_ROLE = keccak256("OPERATOR_ROLE");
+    /// @notice May call `pause` (a fast "guardian" key). Cannot unpause.
+    bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
+
+    // ─── Constants ──────────────────────────────────────────────────────────────
+    uint256 public constant MAX_MILESTONES = 32;
+    uint256 private constant BPS = 10_000;
+
+    // ─── Errors ─────────────────────────────────────────────────────────────────
+    error ZeroAddress();
+    error ZeroAppId();
+    error ZeroOrderId();
+    error ZeroMilestoneId();
+    error ZeroTotalValue();
+    /// @dev An order total must fit in 160 bits (about 1.4e42 EDSD), so that a milestone's
+    ///      treasury share can be stored next to its status.
+    error TotalValueTooLarge(uint256 totalValue);
+    error ZeroWeight(bytes32 milestoneId);
+    error ZeroTranche(bytes32 milestoneId);
+    error ZeroReference();
+    error InvalidRecipient(address account);
+    error OrderExists(bytes32 orderId);
+    error OrderNotFound(bytes32 orderId);
+    error MilestoneNotFound(bytes32 orderId, bytes32 milestoneId);
+    error InvalidMilestoneCount(uint256 count);
+    error DuplicateMilestone(bytes32 milestoneId);
+    error WeightsNotHundredPercent(uint256 sumBps);
+    error SchemaNotActive(bytes32 schemaId);
+    error OrderNotCreated(bytes32 orderId, OrderStatus status);
+    error OrderNotFunded(bytes32 orderId, OrderStatus status);
+    error OrderNotOpen(bytes32 orderId, OrderStatus status);
+    error OrderIsCancelled(bytes32 orderId);
+    error MilestoneNotPending(bytes32 orderId, bytes32 milestoneId, MilestoneStatus status);
+    error InvalidFeeQuote(uint256 fee, uint256 treasuryShare, uint256 burnShare, uint256 tranche);
+    error ReleaseMismatch(uint256 expectedNet, uint256 actualNet);
+    error GatePassWithoutRecord();
+
+    // ─── Immutables ─────────────────────────────────────────────────────────────
+    /// @inheritdoc ITradeSettlement
+    address public immutable gate;
+    /// @inheritdoc ITradeSettlement
+    address public immutable edsd;
+    /// @inheritdoc ITradeSettlement
+    address public immutable feeRouter;
+    /// @inheritdoc ITradeSettlement
+    bytes32 public immutable appId;
+    /// @notice The PoV registry behind the gate; used to check schemas when an order is created.
+    address public immutable registry;
+    /// @dev Fee code charged on every milestone release, read once from the fee router.
+    bytes32 private immutable _feeCode;
+
+    // ─── State ──────────────────────────────────────────────────────────────────
+    /// @inheritdoc ITradeSettlement
+    address public treasury;
+    /// @inheritdoc ITradeSettlement
+    address public burnReserve;
+    /// @inheritdoc ITradeSettlement
+    uint256 public receiptCount;
+    /// @inheritdoc ITradeSettlement
+    uint256 public orderCount;
+
+    /// @dev An order as stored (`getOrder` returns the public `Order`).
+    struct OrderData {
+        // slot 0
+        address supplier;
+        OrderStatus status;      // NONE ⇔ the order does not exist
+        uint16 milestoneCount;
+        uint16 openCount;        // milestones still PENDING
+        uint16 settledCount;     // milestones SETTLED
+        // one slot each
+        bytes32 corridorId;
+        uint256 totalValue;
+        uint256 feesCharged;
+        bytes32 paymentRef;
+    }
+
+    /// @dev A milestone as stored (`getMilestone` returns the public `Milestone`). settledAt,
+    ///      treasuryAmount, recordId, receiptId and fee are written once, when the milestone settles.
+    struct MilestoneData {
+        // slot 0
+        uint16 weightBps;
+        MilestoneStatus status;  // NONE ⇔ the milestone does not exist
+        bool frozen;
+        uint64 settledAt;
+        uint160 treasuryAmount;  // treasury share of the fee; the burn-reserve share is fee - treasuryAmount.
+                                 // Fits: treasuryAmount <= fee <= amount <= order total <= type(uint160).max
+        // one slot each
+        bytes32 schemaId;
+        uint256 amount;
+        bytes32 recordId;
+        bytes32 receiptId;
+        uint256 fee;
+    }
+
+    /// @dev A receipt as stored: which milestone it belongs to. orderId is never zero.
+    struct ReceiptRef {
+        bytes32 orderId;
+        bytes32 milestoneId;
+    }
+
+    mapping(bytes32 orderId => OrderData) private _orders;
+    mapping(bytes32 orderId => bytes32[]) private _milestoneIds;
+    mapping(bytes32 orderId => mapping(bytes32 milestoneId => MilestoneData)) private _milestones;
+    mapping(bytes32 receiptId => ReceiptRef) private _receiptRefs;
+
+    /// @param gate_        PoV gate (must expose `registry()`)
+    /// @param edsd_        EDSD token; this contract needs its CONTROLLER_ROLE
+    /// @param feeRouter_   fee calculator
+    /// @param appId_       PoV application this contract is a consumer of
+    /// @param admin        the default admin; must be non-zero (reverts AccessControlInvalidDefaultAdmin)
+    /// @param adminDelay   seconds between starting and being able to accept a transfer of the
+    ///                     default admin; zero is allowed (devnets)
+    /// @param treasury_    receives the treasury half of every fee
+    /// @param burnReserve_ receives the half of every fee set aside for the EDM burn
+    constructor(
+        address gate_,
+        address edsd_,
+        address feeRouter_,
+        bytes32 appId_,
+        address admin,
+        uint48 adminDelay,
+        address treasury_,
+        address burnReserve_
+    ) AccessControlDefaultAdminRules(adminDelay, admin) {
+        if (gate_ == address(0) || edsd_ == address(0) || feeRouter_ == address(0)) {
+            revert ZeroAddress();
+        }
+        if (appId_ == bytes32(0)) revert ZeroAppId();
+
+        address registry_ = IPoVGateRegistryView(gate_).registry();
+        if (registry_ == address(0)) revert ZeroAddress();
+
+        gate = gate_;
+        edsd = edsd_;
+        feeRouter = feeRouter_;
+        appId = appId_;
+        registry = registry_;
+        _feeCode = IFeeRouter(feeRouter_).FEE_MILESTONE();
+
+        _checkFeeRecipient(treasury_, edsd_);
+        _checkFeeRecipient(burnReserve_, edsd_);
+        treasury = treasury_;
+        burnReserve = burnReserve_;
+        emit TreasurySet(treasury_);
+        emit BurnReserveSet(burnReserve_);
+    }
+
+    // ─── Operator ───────────────────────────────────────────────────────────────
+
+    /// @inheritdoc ITradeSettlement
+    /// @dev Also reverts if a tranche would be zero (an order that small could never be funded).
+    function createOrder(
+        bytes32 orderId,
+        address supplier,
+        bytes32 corridorId,
+        uint256 totalValue,
+        MilestoneInput[] calldata milestones
+    ) external onlyRole(OPERATOR_ROLE) whenNotPaused {
+        if (orderId == bytes32(0)) revert ZeroOrderId();
+        OrderData storage o = _orders[orderId];
+        if (o.status != OrderStatus.NONE) revert OrderExists(orderId);
+        if (supplier == address(0)) revert ZeroAddress();
+        if (totalValue == 0) revert ZeroTotalValue();
+        if (totalValue > type(uint160).max) revert TotalValueTooLarge(totalValue);
+        uint256 n = milestones.length;
+        if (n == 0 || n > MAX_MILESTONES) revert InvalidMilestoneCount(n);
+
+        uint256 sumBps;
+        uint256 allocated;
+        for (uint256 i = 0; i < n; ++i) {
+            MilestoneInput calldata m = milestones[i];
+            if (m.milestoneId == bytes32(0)) revert ZeroMilestoneId();
+            if (m.weightBps == 0) revert ZeroWeight(m.milestoneId);
+            MilestoneData storage ms = _milestones[orderId][m.milestoneId];
+            if (ms.status != MilestoneStatus.NONE) revert DuplicateMilestone(m.milestoneId);
+            if (!IPoVRegistry(registry).getSchema(appId, m.schemaId).active) revert SchemaNotActive(m.schemaId);
+
+            sumBps += m.weightBps;
+            // The last milestone takes the remainder, so the tranches sum to the total exactly.
+            // (If the weights do not sum to 10000 the whole call reverts below.)
+            uint256 amount = i == n - 1 ? totalValue - allocated : (totalValue * m.weightBps) / BPS;
+            if (amount == 0) revert ZeroTranche(m.milestoneId);
+            allocated += amount;
+
+            ms.weightBps = m.weightBps;
+            ms.schemaId = m.schemaId;
+            ms.status = MilestoneStatus.PENDING;
+            ms.amount = amount;
+            _milestoneIds[orderId].push(m.milestoneId);
+        }
+        if (sumBps != BPS) revert WeightsNotHundredPercent(sumBps);
+
+        o.supplier = supplier;
+        o.corridorId = corridorId;
+        o.totalValue = totalValue;
+        o.status = OrderStatus.CREATED;
+        o.milestoneCount = uint16(n);
+        o.openCount = uint16(n);
+        orderCount += 1;
+
+        emit OrderCreated(orderId, supplier, corridorId, totalValue, uint16(n));
+    }
+
+    /// @inheritdoc ITradeSettlement
+    function fundOrder(bytes32 orderId, bytes32 paymentRef)
+        external
+        onlyRole(OPERATOR_ROLE)
+        whenNotPaused
+        nonReentrant
+    {
+        OrderData storage o = _order(orderId);
+        if (o.status != OrderStatus.CREATED) revert OrderNotCreated(orderId, o.status);
+        if (paymentRef == bytes32(0)) revert ZeroReference();
+
+        o.status = OrderStatus.FUNDED;
+        o.paymentRef = paymentRef;
+
+        bytes32[] storage ids = _milestoneIds[orderId];
+        uint256 n = ids.length;
+        address supplier = o.supplier;
+        for (uint256 i = 0; i < n; ++i) {
+            bytes32 milestoneId = ids[i];
+            IEDSD(edsd).mintLocked(
+                supplier, subjectOf(orderId, milestoneId), _milestones[orderId][milestoneId].amount, paymentRef
+            );
+        }
+
+        emit OrderFunded(orderId, o.totalValue, paymentRef);
+    }
+
+    /// @inheritdoc ITradeSettlement
+    /// @dev The order must be CREATED or FUNDED. Available while paused.
+    function setFrozen(bytes32 orderId, bytes32 milestoneId, bool frozen, string calldata reason)
+        external
+        onlyRole(OPERATOR_ROLE)
+    {
+        OrderData storage o = _order(orderId);
+        MilestoneData storage ms = _milestone(orderId, milestoneId);
+        if (o.status != OrderStatus.CREATED && o.status != OrderStatus.FUNDED) {
+            revert OrderNotOpen(orderId, o.status);
+        }
+        if (ms.status != MilestoneStatus.PENDING) revert MilestoneNotPending(orderId, milestoneId, ms.status);
+        ms.frozen = frozen;
+        emit MilestoneFrozen(orderId, milestoneId, frozen, reason);
+    }
+
+    /// @inheritdoc ITradeSettlement
+    /// @dev When this was the last PENDING milestone the order reaches its final state:
+    ///      COMPLETED if at least one milestone settled, otherwise CANCELLED. Available while paused.
+    function cancelMilestone(bytes32 orderId, bytes32 milestoneId, bytes32 refundRef)
+        external
+        onlyRole(OPERATOR_ROLE)
+        nonReentrant
+    {
+        OrderData storage o = _order(orderId);
+        MilestoneData storage ms = _milestone(orderId, milestoneId);
+        if (o.status != OrderStatus.FUNDED) revert OrderNotFunded(orderId, o.status);
+        if (ms.status != MilestoneStatus.PENDING) revert MilestoneNotPending(orderId, milestoneId, ms.status);
+        if (refundRef == bytes32(0)) revert ZeroReference();
+
+        uint256 amount = ms.amount;
+        ms.status = MilestoneStatus.CANCELLED;
+        uint16 open = o.openCount - 1;
+        o.openCount = open;
+        bool completed;
+        bool cancelled;
+        if (open == 0) {
+            if (o.settledCount > 0) {
+                o.status = OrderStatus.COMPLETED;
+                completed = true;
+            } else {
+                o.status = OrderStatus.CANCELLED;
+                cancelled = true;
+            }
+        }
+
+        IEDSD(edsd).reclaim(subjectOf(orderId, milestoneId), refundRef);
+
+        emit MilestoneCancelled(orderId, milestoneId, amount, refundRef);
+        if (completed) emit OrderCompleted(orderId);
+        if (cancelled) emit OrderCancelled(orderId, refundRef);
+    }
+
+    /// @inheritdoc ITradeSettlement
+    /// @dev `refundRef` must be non-zero for a FUNDED order (EDSD is burned against it).
+    ///      Available while paused.
+    function cancelOrder(bytes32 orderId, bytes32 refundRef) external onlyRole(OPERATOR_ROLE) nonReentrant {
+        OrderData storage o = _order(orderId);
+        OrderStatus status = o.status;
+        if (status != OrderStatus.CREATED && status != OrderStatus.FUNDED) revert OrderNotOpen(orderId, status);
+
+        o.status = OrderStatus.CANCELLED;
+
+        if (status == OrderStatus.FUNDED) {
+            if (refundRef == bytes32(0)) revert ZeroReference();
+            bytes32[] storage ids = _milestoneIds[orderId];
+            uint256 n = ids.length;
+            o.openCount = 0;
+            for (uint256 i = 0; i < n; ++i) {
+                bytes32 milestoneId = ids[i];
+                MilestoneData storage ms = _milestones[orderId][milestoneId];
+                if (ms.status != MilestoneStatus.PENDING) continue;
+                ms.status = MilestoneStatus.CANCELLED;
+                IEDSD(edsd).reclaim(subjectOf(orderId, milestoneId), refundRef);
+                emit MilestoneCancelled(orderId, milestoneId, ms.amount, refundRef);
+            }
+        }
+
+        emit OrderCancelled(orderId, refundRef);
+    }
+
+    // ─── Admin ──────────────────────────────────────────────────────────────────
+
+    /// @inheritdoc ITradeSettlement
+    function setTreasury(address treasury_) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        _checkFeeRecipient(treasury_, edsd);
+        treasury = treasury_;
+        emit TreasurySet(treasury_);
+    }
+
+    /// @inheritdoc ITradeSettlement
+    function setBurnReserve(address burnReserve_) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        _checkFeeRecipient(burnReserve_, edsd);
+        burnReserve = burnReserve_;
+        emit BurnReserveSet(burnReserve_);
+    }
+
+    /// @inheritdoc ITradeSettlement
+    function pause() external onlyRole(PAUSER_ROLE) {
+        _pause();
+    }
+
+    /// @inheritdoc ITradeSettlement
+    function unpause() external onlyRole(DEFAULT_ADMIN_ROLE) {
+        _unpause();
+    }
+
+    // ─── Anyone ─────────────────────────────────────────────────────────────────
+
+    /// @inheritdoc ITradeSettlement
+    /// @dev The fee is quoted and every piece of this contract's state is written BEFORE EDSD is
+    ///      asked to release the lock (checks-effects-interactions); the whole call is atomic, so
+    ///      a revert in the release undoes the gate's record too.
+    function settle(
+        bytes32 orderId,
+        bytes32 milestoneId,
+        bytes32 povHash,
+        bytes32 factHash,
+        PoVTypes.Attestation[] calldata attestations
+    ) external whenNotPaused nonReentrant returns (bool settled, PoVTypes.Outcome outcome, bytes32 receiptId) {
+        OrderData storage o = _order(orderId);
+        MilestoneData storage ms = _milestone(orderId, milestoneId);
+        OrderStatus orderStatus = o.status;
+        if (orderStatus == OrderStatus.CANCELLED) revert OrderIsCancelled(orderId);
+        if (ms.status != MilestoneStatus.PENDING) revert MilestoneNotPending(orderId, milestoneId, ms.status);
+
+        // Must-fund (I-3): nothing settles unless the whole order is locked in EDSD.
+        if (orderStatus != OrderStatus.FUNDED) {
+            emit SettlementRejected(orderId, milestoneId, PoVTypes.Outcome.FAIL_PENDING_FUNDS, "E_ORDER_NOT_FUNDED");
+            return (false, PoVTypes.Outcome.FAIL_PENDING_FUNDS, bytes32(0));
+        }
+        if (ms.frozen) {
+            emit SettlementRejected(orderId, milestoneId, PoVTypes.Outcome.FAIL_REVOKED, "E_MILESTONE_FROZEN");
+            return (false, PoVTypes.Outcome.FAIL_REVOKED, bytes32(0));
+        }
+
+        // The claim is built here, from stored data. The submitter chooses only the two hashes,
+        // and the attestors signed those too.
+        bytes32 subject = subjectOf(orderId, milestoneId);
+        PoVTypes.Result memory result = IPoVGate(gate).verify(
+            PoVTypes.Claim({
+                appId: appId,
+                subject: subject,
+                schemaId: ms.schemaId,
+                povHash: povHash,
+                factHash: factHash
+            }),
+            attestations
+        );
+        if (result.outcome != PoVTypes.Outcome.PASS) {
+            emit SettlementRejected(orderId, milestoneId, result.outcome, result.reason);
+            return (false, result.outcome, bytes32(0));
+        }
+        if (result.recordId == bytes32(0)) revert GatePassWithoutRecord();
+
+        receiptId = _release(o, ms, orderId, milestoneId, subject, result.recordId);
+        return (true, PoVTypes.Outcome.PASS, receiptId);
+    }
+
+    // ─── Views ──────────────────────────────────────────────────────────────────
+
+    /// @inheritdoc ITradeSettlement
+    function subjectOf(bytes32 orderId, bytes32 milestoneId) public pure returns (bytes32) {
+        return keccak256(abi.encode(orderId, milestoneId));
+    }
+
+    /// @inheritdoc ITradeSettlement
+    function getOrder(bytes32 orderId) external view returns (Order memory) {
+        OrderData storage o = _orders[orderId];
+        return Order({
+            supplier: o.supplier,
+            corridorId: o.corridorId,
+            totalValue: o.totalValue,
+            status: o.status,
+            feesCharged: o.feesCharged,
+            milestoneCount: o.milestoneCount,
+            openCount: o.openCount,
+            paymentRef: o.paymentRef
+        });
+    }
+
+    /// @inheritdoc ITradeSettlement
+    function getMilestone(bytes32 orderId, bytes32 milestoneId) external view returns (Milestone memory) {
+        MilestoneData storage ms = _milestones[orderId][milestoneId];
+        return Milestone({
+            weightBps: ms.weightBps,
+            schemaId: ms.schemaId,
+            status: ms.status,
+            frozen: ms.frozen,
+            amount: ms.amount,
+            recordId: ms.recordId,
+            receiptId: ms.receiptId
+        });
+    }
+
+    /// @inheritdoc ITradeSettlement
+    function getMilestoneIds(bytes32 orderId) external view returns (bytes32[] memory) {
+        return _milestoneIds[orderId];
+    }
+
+    /// @inheritdoc ITradeSettlement
+    /// @dev All zero for an unknown id. Rebuilt from the settled milestone, its order and the
+    ///      gate's record; none of these can change after the settlement (a revoked PoV record
+    ///      keeps its fields).
+    function getReceipt(bytes32 receiptId) external view returns (Receipt memory r) {
+        ReceiptRef storage ref = _receiptRefs[receiptId];
+        bytes32 orderId = ref.orderId;
+        if (orderId == bytes32(0)) return r;
+        bytes32 milestoneId = ref.milestoneId;
+        OrderData storage o = _orders[orderId];
+        MilestoneData storage ms = _milestones[orderId][milestoneId];
+
+        r.receiptId = receiptId;
+        r.recordId = ms.recordId;
+        r.orderId = orderId;
+        r.milestoneId = milestoneId;
+        r.corridorId = o.corridorId;
+        r.povHash = IPoVGate(gate).getRecord(r.recordId).povHash;
+        r.supplier = o.supplier;
+        r.trancheGross = ms.amount;
+        r.fee = ms.fee;
+        r.treasuryAmount = ms.treasuryAmount;
+        r.burnReserveAmount = r.fee - r.treasuryAmount;
+        r.netToSupplier = r.trancheGross - r.fee;
+        r.settledAt = ms.settledAt;
+    }
+
+    // ─── Internal ───────────────────────────────────────────────────────────────
+
+    /// @dev Called only from `settle`, after the gate returned PASS for this milestone's subject.
+    function _release(
+        OrderData storage o,
+        MilestoneData storage ms,
+        bytes32 orderId,
+        bytes32 milestoneId,
+        bytes32 subject,
+        bytes32 recordId
+    ) private returns (bytes32 receiptId) {
+        uint256 gross = ms.amount;
+        uint256 feesCharged = o.feesCharged;
+
+        (uint256 fee, uint256 treasuryAmount, uint256 burnReserveAmount) =
+            IFeeRouter(feeRouter).quote(o.corridorId, _feeCode, gross, o.totalValue, feesCharged);
+        if (fee > gross || treasuryAmount + burnReserveAmount != fee) {
+            revert InvalidFeeQuote(fee, treasuryAmount, burnReserveAmount, gross);
+        }
+        uint256 net = gross - fee;
+
+        // Effects.
+        receiptId = keccak256(abi.encode(block.chainid, address(this), orderId, milestoneId, ++receiptCount));
+
+        ms.status = MilestoneStatus.SETTLED;
+        ms.settledAt = uint64(block.timestamp);
+        ms.recordId = recordId;
+        ms.receiptId = receiptId;
+        ms.fee = fee;
+        // No truncation: treasuryAmount <= fee <= gross (checked above) <= the order's total,
+        // which createOrder bounds by type(uint160).max.
+        ms.treasuryAmount = uint160(treasuryAmount);
+        _receiptRefs[receiptId] = ReceiptRef({orderId: orderId, milestoneId: milestoneId});
+
+        if (fee != 0) o.feesCharged = feesCharged + fee;
+        uint16 open = o.openCount - 1;
+        o.openCount = open;
+        o.settledCount += 1;
+        bool completed = open == 0;
+        if (completed) o.status = OrderStatus.COMPLETED;
+        address supplier = o.supplier;
+
+        // Interaction: the lock becomes free in the supplier's wallet, fees go to their recipients.
+        _payOut(subject, treasuryAmount, burnReserveAmount, net);
+
+        emit MilestoneSettled(orderId, milestoneId, receiptId, recordId, supplier, gross, fee, net);
+        if (completed) emit OrderCompleted(orderId);
+    }
+
+    /// @dev Release the EDSD lock `lockId`, sending the two fee shares to their recipients.
+    function _payOut(bytes32 lockId, uint256 treasuryShare, uint256 burnShare, uint256 expectedNet) private {
+        address[] memory recipients = new address[](2);
+        uint256[] memory amounts = new uint256[](2);
+        recipients[0] = treasury;
+        recipients[1] = burnReserve;
+        amounts[0] = treasuryShare;
+        amounts[1] = burnShare;
+        uint256 released = IEDSD(edsd).release(lockId, recipients, amounts);
+        if (released != expectedNet) revert ReleaseMismatch(expectedNet, released);
+    }
+
+    function _order(bytes32 orderId) private view returns (OrderData storage o) {
+        o = _orders[orderId];
+        if (o.status == OrderStatus.NONE) revert OrderNotFound(orderId);
+    }
+
+    function _milestone(bytes32 orderId, bytes32 milestoneId) private view returns (MilestoneData storage ms) {
+        ms = _milestones[orderId][milestoneId];
+        if (ms.status == MilestoneStatus.NONE) revert MilestoneNotFound(orderId, milestoneId);
+    }
+
+    /// @dev A fee recipient cannot be zero or the EDSD contract (EDSD refuses both at release,
+    ///      which would block every settlement).
+    function _checkFeeRecipient(address account, address edsd_) private pure {
+        if (account == address(0)) revert ZeroAddress();
+        if (account == edsd_) revert InvalidRecipient(account);
+    }
+}

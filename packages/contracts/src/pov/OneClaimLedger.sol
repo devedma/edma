@@ -1,126 +1,63 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.24;
 
-import {EdmaTypes} from "../libraries/EdmaTypes.sol";
 import {IOneClaimLedger} from "../interfaces/IOneClaimLedger.sol";
 
-/// @title OneClaimLedger — Global evidence uniqueness on EDMA
-/// @notice The same fact pattern can support exactly ONE monetization claim.
-///         Atomic reserve-finalize in a single transaction prevents race conditions.
-///         Canon reference: PoV-Gate Baseline Rules v1.0 §6
-/// @dev INVARIANT I-2: One-Claim enforcement is immutable and cannot be disabled.
+/// @title OneClaimLedger — one fact, one record
+/// @notice Maps a uniqueness key to the record that claimed it. Written only by the gate.
+///         A claimed key is never released, not even when its record is revoked.
+/// @dev Deploy order is Registry → Ledger → Gate, so the gate address is set once by the
+///      deployer after the gate exists and can never be changed afterwards.
 contract OneClaimLedger is IOneClaimLedger {
+    error NotDeployer();
+    error NotGate();
+    error ZeroAddress();
+    error ZeroRecordId();
+    error GateAlreadySet();
+    error AlreadyClaimed(bytes32 uniquenessKey, bytes32 recordId);
 
-    // ─── State ──────────────────────────────────────────────────────────────────
-    mapping(bytes32 => EdmaTypes.ClaimRecord) private _claims;
-    uint256 private _claimNonce;
+    event GateSet(address indexed gate);
 
-    // ─── Access Control ─────────────────────────────────────────────────────────
-    address public admin;
-    address public povGate;
-    address public settlementController;
-
-    modifier onlyPoVGate() {
-        require(msg.sender == povGate, "OneClaim: caller is not PoVGate");
-        _;
-    }
-
-    modifier onlySettlementController() {
-        require(msg.sender == settlementController, "OneClaim: caller is not SettlementController");
-        _;
-    }
-
-    modifier onlyAdmin() {
-        require(msg.sender == admin, "OneClaim: not admin");
-        _;
-    }
-
-    // ─── Constructor ────────────────────────────────────────────────────────────
-    constructor(address _admin) {
-        require(_admin != address(0), "OneClaim: zero admin");
-        admin = _admin;
-    }
-
-    /// @notice Set authorized callers (one-time setup after deployment)
-    function setPoVGate(address _povGate) external onlyAdmin {
-        require(_povGate != address(0), "OneClaim: zero PoVGate");
-        require(povGate == address(0), "OneClaim: PoVGate already set");
-        povGate = _povGate;
-    }
-
-    function setSettlementController(address _sc) external onlyAdmin {
-        require(_sc != address(0), "OneClaim: zero SC");
-        require(settlementController == address(0), "OneClaim: SC already set");
-        settlementController = _sc;
-    }
-
-    // ─── Reserve (Canon §6: idempotency + uniqueness) ───────────────────────────
+    /// @notice The account that deployed the ledger; its only power is the one-time `setGate`.
+    address public immutable deployer;
     /// @inheritdoc IOneClaimLedger
-    function reserve(bytes32 uniquenessKey) external onlyPoVGate returns (bytes32 claimId) {
-        EdmaTypes.ClaimRecord storage record = _claims[uniquenessKey];
+    address public gate;
+    /// @inheritdoc IOneClaimLedger
+    uint256 public claimCount;
 
-        // FINALIZED claims are permanently taken — collision
-        if (record.status == EdmaTypes.ClaimStatus.FINALIZED) {
-            emit ClaimCollision(uniquenessKey, record.claimId);
-            revert("OneClaim: FAIL_DUPLICATE — key already finalized");
-        }
+    mapping(bytes32 uniquenessKey => bytes32 recordId) private _claimedBy;
 
-        // RESERVED from a different block means that tx reverted — treat as FREE
-        if (record.status == EdmaTypes.ClaimStatus.RESERVED && record.blockReserved != block.number) {
-            // Auto-expire stale reservation
-            record.status = EdmaTypes.ClaimStatus.FREE;
-        }
-
-        // RESERVED in the same block means duplicate call within same tx — reject
-        if (record.status == EdmaTypes.ClaimStatus.RESERVED) {
-            revert("OneClaim: already reserved in this block");
-        }
-
-        // FREE — reserve it
-        _claimNonce++;
-        claimId = keccak256(abi.encodePacked(uniquenessKey, block.number, _claimNonce));
-
-        record.status = EdmaTypes.ClaimStatus.RESERVED;
-        record.claimId = claimId;
-        record.blockReserved = block.number;
-
-        emit ClaimReserved(uniquenessKey, claimId, block.number);
+    constructor() {
+        deployer = msg.sender;
     }
 
-    // ─── Finalize ───────────────────────────────────────────────────────────────
-    /// @inheritdoc IOneClaimLedger
-    function finalize(bytes32 uniquenessKey) external onlySettlementController {
-        EdmaTypes.ClaimRecord storage record = _claims[uniquenessKey];
-
-        require(
-            record.status == EdmaTypes.ClaimStatus.RESERVED,
-            "OneClaim: can only finalize RESERVED claims"
-        );
-        require(
-            record.blockReserved == block.number,
-            "OneClaim: reservation expired (different block)"
-        );
-
-        record.status = EdmaTypes.ClaimStatus.FINALIZED;
-
-        emit ClaimFinalized(uniquenessKey, record.claimId, record.orderId);
-    }
-
-    // ─── Queries ────────────────────────────────────────────────────────────────
-    /// @inheritdoc IOneClaimLedger
-    function isAvailable(bytes32 uniquenessKey) external view returns (bool) {
-        EdmaTypes.ClaimRecord storage record = _claims[uniquenessKey];
-        if (record.status == EdmaTypes.ClaimStatus.FREE) return true;
-        if (record.status == EdmaTypes.ClaimStatus.FINALIZED) return false;
-        // RESERVED from a previous block = auto-expired = available
-        if (record.status == EdmaTypes.ClaimStatus.RESERVED && record.blockReserved != block.number) {
-            return true;
-        }
-        return false;
+    /// @notice Fix the gate allowed to claim keys. Only the deployer, only once.
+    function setGate(address gate_) external {
+        if (msg.sender != deployer) revert NotDeployer();
+        if (gate_ == address(0)) revert ZeroAddress();
+        if (gate != address(0)) revert GateAlreadySet();
+        gate = gate_;
+        emit GateSet(gate_);
     }
 
     /// @inheritdoc IOneClaimLedger
-    function getClaim(bytes32 uniquenessKey) external view returns (EdmaTypes.ClaimRecord memory) {
-        return _claims[uniquenessKey];
+    function claim(bytes32 uniquenessKey, bytes32 recordId, bytes32 appId) external {
+        if (msg.sender != gate) revert NotGate();
+        if (recordId == bytes32(0)) revert ZeroRecordId();
+        bytes32 existing = _claimedBy[uniquenessKey];
+        if (existing != bytes32(0)) revert AlreadyClaimed(uniquenessKey, existing);
+        _claimedBy[uniquenessKey] = recordId;
+        claimCount += 1;
+        emit FactClaimed(uniquenessKey, recordId, appId);
+    }
+
+    /// @inheritdoc IOneClaimLedger
+    function isClaimed(bytes32 uniquenessKey) external view returns (bool) {
+        return _claimedBy[uniquenessKey] != bytes32(0);
+    }
+
+    /// @inheritdoc IOneClaimLedger
+    function claimedBy(bytes32 uniquenessKey) external view returns (bytes32 recordId) {
+        return _claimedBy[uniquenessKey];
     }
 }

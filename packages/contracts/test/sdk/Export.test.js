@@ -1,0 +1,280 @@
+// @edma/sdk against real deployed contracts in the Hardhat network: PoV records on L1.
+// ExporterClient (export record, status, attestors) and MirrorClient (read the mirrored record,
+// recompute and check the record hash and the attestor list off-chain), with the failure paths.
+// Hardhat is one chain: the exporter plays L2, the mirror plays L1, and two mock messengers
+// stand in for the rollup's (see test/export/_fixture.js).
+const { expect } = require("chai");
+const { ethers } = require("hardhat");
+const { loadFixture, time } = require("@nomicfoundation/hardhat-network-helpers");
+const X = require("../export/_fixture");
+const sdk = require("./_sdk");
+
+const { ExporterClient, MirrorClient, GateClient, RecordStatus } = sdk;
+const id = (s) => ethers.id(s);
+
+async function revertOf(fn) {
+  try {
+    await fn();
+  } catch (e) {
+    expect(e, String(e)).to.be.instanceOf(sdk.EdmaRevertError);
+    return e;
+  }
+  throw new Error("expected a revert");
+}
+
+describe("SDK ExporterClient and MirrorClient: PoV records on L1", function () {
+  let f, exporterAddr, mirrorAddr, gateAddr, exporter, mirror, gate;
+  const exporterAs = (signer) => new ExporterClient(exporterAddr, signer);
+
+  beforeEach(async function () {
+    f = await loadFixture(X.deployExport);
+    exporterAddr = await f.exporter.getAddress();
+    mirrorAddr = await f.mirror.getAddress();
+    gateAddr = await f.gate.getAddress();
+    exporter = new ExporterClient(exporterAddr, ethers.provider);
+    mirror = new MirrorClient(mirrorAddr, ethers.provider);
+    gate = new GateClient(gateAddr, ethers.provider);
+  });
+
+  it("configuration of both sides equals the contracts'", async function () {
+    expect(exporter.contractName).to.equal("PoVExporter");
+    expect(await exporter.mirror()).to.equal(mirrorAddr);
+    expect(await exporter.gateAddress()).to.equal(gateAddr);
+    expect(await exporter.messenger()).to.equal(await f.l2Messenger.getAddress());
+    const limits = await exporter.gasLimits();
+    expect(limits).to.deep.equal({
+      minRecord: Number(f.MIN_RECORD_GAS), minStatus: Number(f.MIN_STATUS_GAS), minAttestors: Number(f.MIN_ATTESTORS_GAS),
+      max: Number(f.MAX_GAS),
+    });
+    expect(limits.minAttestors).to.equal(1_200_000);
+    expect(await exporter.gasLimits()).to.equal(limits); // cached
+
+    const config = await mirror.config();
+    expect(config).to.deep.equal({
+      messenger: await f.l1Messenger.getAddress(), exporter: exporterAddr, l2ChainId: f.chainId, l2Gate: gateAddr,
+      recordTypehash: sdk.RECORD_TYPEHASH, recordVersion: sdk.RECORD_VERSION, maxAttestations: 16,
+    });
+    expect(config.recordTypehash).to.equal(await f.gate.RECORD_TYPEHASH());
+    expect(await mirror.config()).to.equal(config); // cached
+  });
+
+  it("exportRecord → relay → the mirrored record equals the gate's, and its hash is recomputed off-chain", async function () {
+    const recordId = await X.passClaim(f);
+    expect(await exporter.exportCount(recordId)).to.equal(0);
+    expect(await exporter.lastExportedStatus(recordId)).to.equal(RecordStatus.NONE);
+
+    const exported = await exporterAs(f.stranger).exportRecord(recordId); // anyone; default gas limit
+    expect(exported).to.include({ recordId, nonce: 1, status: RecordStatus.VALID });
+    expect(exported.recordHash).to.equal(await f.gate.recordHash(recordId));
+    expect(exported.events[exported.events.length - 1]).to.include({ contract: "PoVExporter", name: "RecordExported" });
+    expect(sdk.findEvent(exported.events, "RecordExported").args.sender).to.equal(f.stranger.address);
+    expect(await exporter.exportCount(recordId)).to.equal(1);
+    expect(await exporter.lastExportedStatus(recordId)).to.equal(RecordStatus.VALID);
+    // The message asked for exactly the exporter's minimum.
+    expect((await f.l2Messenger.sentMessage(0)).minGasLimit).to.equal(f.MIN_RECORD_GAS);
+
+    // Nothing on L1 until the message is relayed.
+    expect(await mirror.isKnown(recordId)).to.equal(false);
+    expect(await mirror.statusOf(recordId)).to.equal(RecordStatus.NONE);
+    expect((await mirror.getRecord(recordId)).status).to.equal(RecordStatus.NONE);
+    expect((await mirror.checkRecord(recordId)).ok).to.equal(false);
+
+    await f.relay(0);
+    const l2Record = await gate.getRecord(recordId);
+    const l1Record = await mirror.getRecord(recordId);
+    expect(l1Record).to.deep.equal(l2Record);
+    expect(Object.keys(l1Record).length).to.equal(11);
+    expect(await mirror.isKnown(recordId)).to.equal(true);
+    expect(await mirror.isValid(recordId)).to.equal(true);
+    expect(await mirror.statusOf(recordId)).to.equal(RecordStatus.VALID);
+    expect(await mirror.recordHashOf(recordId)).to.equal(exported.recordHash);
+    expect(await mirror.attestorsHashOf(recordId)).to.equal(l2Record.attestorsHash);
+    expect(await mirror.recordVersionOf(recordId)).to.equal(1);
+    expect(await mirror.recordOf(l2Record.appId, l2Record.subject)).to.equal(recordId);
+    expect(await mirror.claimedBy(l2Record.uniquenessKey)).to.equal(recordId);
+    expect(await mirror.claimedBy(id("free key"))).to.equal(ethers.ZeroHash);
+    expect(await mirror.receivedAt(recordId)).to.equal(await time.latest());
+    expect(await mirror.lastNonce(recordId)).to.equal(1);
+
+    // The off-chain check: fields + the mirror's L2 chain id and L2 gate → the stored hash.
+    const check = await mirror.checkRecord(recordId);
+    expect(check.ok).to.equal(true);
+    expect(check.computed).to.equal(exported.recordHash);
+    expect(check.onChain).to.equal(exported.recordHash);
+    expect(check.record).to.deep.equal(l1Record);
+    // And the same answer from the L2 side.
+    const l2Check = await gate.checkRecordHash(recordId);
+    expect(l2Check.ok).to.equal(true);
+    expect(l2Check.computed).to.equal(check.computed);
+    expect(sdk.recordHashOf(f.chainId, gateAddr, l1Record)).to.equal(X.offchainRecordHash(f.chainId, gateAddr, l1Record));
+  });
+
+  it("a mirror configured for another gate or chain is caught by the off-chain check", async function () {
+    const recordId = await X.passClaim(f);
+    await exporterAs(f.stranger).exportRecord(recordId);
+    await f.relay(0);
+    const record = await mirror.getRecord(recordId);
+    const stored = await mirror.recordHashOf(recordId);
+    expect(sdk.recordHashOf(f.chainId, gateAddr, record)).to.equal(stored);
+    expect(sdk.recordHashOf(f.chainId + 1n, gateAddr, record)).to.not.equal(stored);
+    expect(sdk.recordHashOf(f.chainId, exporterAddr, record)).to.not.equal(stored);
+    expect(sdk.recordHashOf(f.chainId, gateAddr, { ...record, povHash: id("tampered") })).to.not.equal(stored);
+    expect(sdk.recordHashOf(f.chainId, gateAddr, record, 2)).to.not.equal(stored);
+    // The mirror itself refuses a record whose fields do not hash to the hash sent.
+    const tampered = X.recordToObject(await f.gate.getRecord(recordId));
+    tampered.povHash = id("tampered");
+    tampered.recordId = id("another id");
+    const e = await revertOf(async () => {
+      try {
+        await X.relayAsExporter(f, X.encodeRecordMessage(f.mirror, tampered, stored, 1));
+      } catch (err) {
+        throw new sdk.EdmaRevertError("PoVMirror.receiveRecord", err);
+      }
+    });
+    expect(e.errorName).to.equal("RecordHashMismatch");
+    expect(e.errorArgs.computed).to.equal(sdk.recordHashOf(f.chainId, gateAddr, { ...tampered, verifiedAt: Number(tampered.verifiedAt) }));
+    expect(e.errorArgs.sentHash).to.equal(stored);
+  });
+
+  it("exportAttestors → relay → the list on L1 hashes to the record's attestorsHash", async function () {
+    const recordId = await X.passClaim(f);
+    await exporterAs(f.stranger).exportRecord(recordId);
+    const sent = await exporterAs(f.stranger).exportAttestors(recordId);
+    const l2List = await gate.getRecordAttestors(recordId);
+    expect(sent).to.include({ recordId, count: 2 });
+    expect(sent.attestorsHash).to.equal(sdk.attestorsHashOf(l2List.attestors, l2List.roles));
+    expect(sent.attestorsHash).to.equal((await gate.getRecord(recordId)).attestorsHash);
+    expect((await f.l2Messenger.sentMessage(1)).minGasLimit).to.equal(f.MIN_ATTESTORS_GAS);
+    // The attestor message carries no nonce and does not count as an export.
+    expect(await exporter.exportCount(recordId)).to.equal(1);
+
+    await f.relay(0);
+    expect(await mirror.attestorsKnown(recordId)).to.equal(false);
+    expect(await mirror.getRecordAttestors(recordId)).to.deep.equal({ attestors: [], roles: [] });
+    let check = await mirror.checkAttestors(recordId);
+    expect(check.ok).to.equal(false); // the mirror has no list yet
+    // A list obtained some other way (here: from L2) can already be checked against the mirror.
+    check = await mirror.checkAttestors(recordId, l2List);
+    expect(check.ok).to.equal(true);
+    expect(check.computed).to.equal(check.expected);
+    const swapped = { attestors: [...l2List.attestors].reverse(), roles: l2List.roles };
+    expect((await mirror.checkAttestors(recordId, swapped)).ok).to.equal(false);
+
+    await f.relay(1);
+    expect(await mirror.attestorsKnown(recordId)).to.equal(true);
+    expect(await mirror.getRecordAttestors(recordId)).to.deep.equal(l2List);
+    check = await mirror.checkAttestors(recordId);
+    expect(check).to.deep.equal({
+      ok: true, computed: sent.attestorsHash, expected: sent.attestorsHash, attestors: l2List.attestors, roles: l2List.roles,
+    });
+    expect((await gate.checkAttestors(recordId)).ok).to.equal(true);
+  });
+
+  it("a revocation travels with exportStatus; the record hash on L1 does not change", async function () {
+    const recordId = await X.passClaim(f);
+    await exporterAs(f.stranger).exportRecord(recordId);
+    await f.relay(0);
+    const hash = await mirror.recordHashOf(recordId);
+
+    await new GateClient(gateAddr, f.ownerA).revoke(recordId, "document withdrawn");
+    expect(await mirror.isValid(recordId)).to.equal(true); // L1 is behind until somebody exports
+
+    const status = await exporterAs(f.outsider).exportStatus(recordId);
+    expect(status).to.include({ recordId, nonce: 2, status: RecordStatus.REVOKED });
+    expect(status.recordHash).to.equal(undefined);
+    expect((await f.l2Messenger.sentMessage(1)).minGasLimit).to.equal(f.MIN_STATUS_GAS);
+    expect(await exporter.lastExportedStatus(recordId)).to.equal(RecordStatus.REVOKED);
+    await f.relay(1);
+
+    expect(await mirror.statusOf(recordId)).to.equal(RecordStatus.REVOKED);
+    expect(await mirror.isValid(recordId)).to.equal(false);
+    expect((await mirror.getRecord(recordId)).status).to.equal(RecordStatus.REVOKED);
+    expect(await mirror.lastNonce(recordId)).to.equal(2);
+    expect(await mirror.recordHashOf(recordId)).to.equal(hash);
+    expect((await mirror.checkRecord(recordId)).ok).to.equal(true);
+
+    // Exporting the record again carries the new status and the next nonce.
+    const again = await exporterAs(f.stranger).exportRecord(recordId, Number(f.MIN_RECORD_GAS) + 1);
+    expect(again).to.include({ nonce: 3, status: RecordStatus.REVOKED });
+    expect((await f.l2Messenger.sentMessage(2)).minGasLimit).to.equal(f.MIN_RECORD_GAS + 1n);
+  });
+
+  it("failure paths are decoded: unknown record, not exported yet, gas limits, the mirror set twice", async function () {
+    const stranger = exporterAs(f.stranger);
+    let e = await revertOf(() => stranger.exportRecord(id("record.none")));
+    expect(e.errorName).to.equal("RecordNotFound");
+    expect(e.errorArgs).to.deep.equal({ recordId: id("record.none") });
+    expect(e.method).to.equal("PoVExporter.exportRecord");
+
+    const recordId = await X.passClaim(f);
+    e = await revertOf(() => stranger.exportStatus(recordId));
+    expect(e.errorName).to.equal("RecordNotExported");
+    expect(e.errorArgs).to.deep.equal({ recordId });
+    e = await revertOf(() => stranger.exportAttestors(recordId));
+    expect(e.errorName).to.equal("RecordNotExported");
+
+    const { minRecord, minAttestors, max } = await exporter.gasLimits();
+    e = await revertOf(() => stranger.exportRecord(recordId, minRecord - 1));
+    expect(e.errorName).to.equal("GasLimitTooLow");
+    expect(e.errorArgs).to.deep.equal({ given: BigInt(minRecord - 1), minimum: BigInt(minRecord) });
+    e = await revertOf(() => stranger.exportRecord(recordId, max + 1));
+    expect(e.errorName).to.equal("GasLimitTooHigh");
+    expect(e.errorArgs).to.deep.equal({ given: BigInt(max + 1), maximum: BigInt(max) });
+    await stranger.exportRecord(recordId);
+    e = await revertOf(() => stranger.exportAttestors(recordId, minAttestors - 1));
+    expect(e.errorName).to.equal("GasLimitTooLow");
+
+    e = await revertOf(() => exporterAs(f.deployer).setMirror(f.stranger.address));
+    expect(e.errorName).to.equal("MirrorAlreadySet");
+    e = await revertOf(() => stranger.setMirror(f.stranger.address));
+    expect(e.errorName).to.equal("NotDeployer");
+    expect(e.errorArgs).to.deep.equal({ caller: f.stranger.address });
+
+    let message = "";
+    await exporter.exportRecord(recordId).catch((err) => (message = err.message));
+    expect(message).to.contain("PoVExporter.exportRecord needs a signer");
+  });
+
+  it("setMirror: before it exports revert MirrorNotSet; the deployer sets it once", async function () {
+    const fresh = await (await ethers.getContractFactory("PoVExporter", f.deployer)).deploy(
+      gateAddr, await f.l2Messenger.getAddress()
+    );
+    const client = new ExporterClient(await fresh.getAddress(), f.deployer);
+    expect(await client.mirror()).to.equal(ethers.ZeroAddress);
+    const recordId = await X.passClaim(f);
+    let e = await revertOf(() => client.exportRecord(recordId));
+    expect(e.errorName).to.equal("MirrorNotSet");
+    e = await revertOf(() => client.setMirror(ethers.ZeroAddress));
+    expect(e.errorName).to.equal("ZeroAddress");
+    const set = await client.setMirror(mirrorAddr);
+    expect(set.events[0]).to.include({ contract: "PoVExporter", name: "MirrorSet" });
+    expect(set.events[0].args).to.deep.equal({ mirror: mirrorAddr });
+    expect(await client.mirror()).to.equal(mirrorAddr);
+    expect((await client.exportRecord(recordId)).nonce).to.equal(1);
+  });
+
+  it("the mirror's own events and errors decode with the SDK", async function () {
+    const recordId = await X.passClaim(f);
+    await exporterAs(f.stranger).exportRecord(recordId);
+    const receipt = await (await f.relay(0)).wait();
+    const events = sdk.decodeLogs(receipt, { [mirrorAddr]: "PoVMirror" });
+    const mirrored = sdk.findEvent(events, "RecordMirrored", "PoVMirror");
+    const record = await gate.getRecord(recordId);
+    expect(mirrored.args).to.deep.equal({
+      recordId, recordHash: await f.gate.recordHash(recordId), appId: record.appId, subject: record.subject,
+      schemaId: record.schemaId, uniquenessKey: record.uniquenessKey, status: BigInt(RecordStatus.VALID), nonce: 1n,
+    });
+    expect(sdk.findEvent(events, "StatusMirrored").args).to.deep.equal({
+      recordId, previousStatus: 0n, newStatus: 1n, nonce: 1n,
+    });
+
+    // Calling the mirror directly is refused: only the L1 messenger may.
+    const asMirrorCaller = sdk.contractOf("PoVMirror", mirrorAddr, f.stranger);
+    let caught;
+    await asMirrorCaller.receiveStatus(recordId, RecordStatus.REVOKED, 9).catch((err) => (caught = err));
+    const decoded = sdk.decodeError(caught);
+    expect(decoded.name).to.equal("NotMessenger");
+    expect(decoded.args).to.deep.equal({ caller: f.stranger.address });
+    expect(decoded.contracts).to.deep.equal(["PoVMirror"]);
+  });
+});

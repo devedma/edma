@@ -1,158 +1,367 @@
-// ── Evidence Normalizer ──────────────────────────────────────────────────────
-// Converts NocoDB shipment/order data into canonical JSON per shipment_event_v1.json,
-// then computes the PoV hash (SHA-256 of the normalized, sorted JSON).
-// Canon reference: PoV-Gate Baseline Rules v1.0 §6 — normalization & PoV hash
+// ── Evidence normalisation ─────────────────────────────────────────────────────
+// Everything here is deterministic: the same evidence gives the same hash on every machine,
+// in every locale, at any time. Nothing in this file reads the clock.
+//
+//   povHash  = keccak256(utf8(canonicalJson(evidence)))
+//   factHash = keccak256(abi.encode(...identifying fields of the fact...))
+//   subject  = keccak256(abi.encode(orderId, milestoneId))          (TradeSettlement.subjectOf)
+//   key      = keccak256(abi.encode(scope, factType, purpose, factHash))  (PoVGate.uniquenessKeyFor)
+//   attestorsHash = keccak256(abi.encode(address[] attestors, bytes32[] roles))  (PoVGate.attestorsHashOf)
+//   recordHash    = keccak256(abi.encode(RECORD_TYPEHASH, version, chainId, gate, ...10 record fields))
+//                                                                        (PoVGate.recordHash)
+// and the subjects and fact hashes of the energy application (EnergyApplication.*Of).
 
 import { ethers } from "ethers";
+import type { Hex, Record } from "./types";
 
-export interface ShipmentEvent {
-  event_type: string;
-  kind: string;
-  source_id: string;
-  occurred_at: string;
-  payload: Record<string, any>;
-  one_claim_anchor: Record<string, any>;
+const coder = ethers.AbiCoder.defaultAbiCoder();
+
+/** Compare by UTF-16 code units: identical everywhere, unlike `localeCompare`. */
+function byCodeUnit(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
-export class EvidenceNormalizer {
+export type JsonValue =
+  | string
+  | number
+  | boolean
+  | bigint
+  | null
+  | undefined
+  | JsonValue[]
+  | { [key: string]: JsonValue };
 
-  /**
-   * Normalize a shipment event into canonical JSON and compute its hash.
-   * Canonical JSON: keys sorted recursively, no whitespace, UTF-8.
-   */
-  static normalize(event: ShipmentEvent): { canonical: string; hash: string } {
-    const canonical = EvidenceNormalizer.canonicalize(event);
-    const hash = ethers.id(canonical); // keccak256 — on-chain we use this too
-    return { canonical, hash };
-  }
-
-  /**
-   * Compute the PoV hash for a complete evidence set (multiple events).
-   * Events are sorted by (event_type, source_id) before hashing.
-   */
-  static computePovHash(events: ShipmentEvent[]): string {
-    const sorted = [...events].sort((a, b) => {
-      const typeComp = a.event_type.localeCompare(b.event_type);
-      if (typeComp !== 0) return typeComp;
-      return a.source_id.localeCompare(b.source_id);
-    });
-    const canonicalSet = sorted.map(e => EvidenceNormalizer.canonicalize(e));
-    const combined = canonicalSet.join("|");
-    return ethers.id(combined);
-  }
-
-  /**
-   * Compute a uniqueness key for One-Claim based on evidence type.
-   * Canon §6: same fact pattern → one claim.
-   */
-  static computeUniquenessKey(event: ShipmentEvent): string {
-    const anchor = event.one_claim_anchor;
-    switch (anchor.type) {
-      case "TITLE_FACTS":
-        return ethers.solidityPackedKeccak256(
-          ["string", "string", "string"],
-          [anchor.bl_id, JSON.stringify(anchor.container_set), anchor.voyage_id || ""]
-        );
-      case "METER_WINDOW_FACTS":
-        return ethers.solidityPackedKeccak256(
-          ["string", "uint256", "uint256"],
-          [anchor.device_id, anchor.window_start, anchor.window_end]
-        );
-      case "REGISTRY_SERIAL":
-        return ethers.solidityPackedKeccak256(
-          ["string", "string"],
-          [anchor.registry_id, anchor.serial_number]
-        );
-      default:
-        throw new Error(`Unknown one_claim_anchor type: ${anchor.type}`);
+/**
+ * Canonical JSON: object keys sorted (by code unit), no whitespace, properties whose value is
+ * `undefined` dropped, bigint written as a decimal string. Arrays keep their order: an array
+ * that is really a set must be passed through `sortedSet` first. Throws on values JSON cannot
+ * represent exactly (non-finite numbers, functions, symbols).
+ */
+export function canonicalJson(value: JsonValue): string {
+  if (value === null) return "null";
+  switch (typeof value) {
+    case "string":
+      return JSON.stringify(value);
+    case "boolean":
+      return value ? "true" : "false";
+    case "bigint":
+      return JSON.stringify(value.toString());
+    case "number":
+      if (!Number.isFinite(value)) throw new Error("canonicalJson: non-finite number");
+      return JSON.stringify(value);
+    case "object": {
+      if (Array.isArray(value)) {
+        return "[" + value.map((v) => canonicalJson(v === undefined ? null : v)).join(",") + "]";
+      }
+      const obj = value as { [key: string]: JsonValue };
+      return (
+        "{" +
+        Object.keys(obj)
+          .filter((k) => obj[k] !== undefined)
+          .sort(byCodeUnit)
+          .map((k) => JSON.stringify(k) + ":" + canonicalJson(obj[k]))
+          .join(",") +
+        "}"
+      );
     }
+    default:
+      throw new Error(`canonicalJson: unsupported value of type ${typeof value}`);
   }
+}
 
-  /**
-   * Build a shipment event from NocoDB shipment row + container data.
-   * This is the adapter between edma-ops data model and the L2 evidence schema.
-   */
-  static fromNocoDBShipment(
-    shipment: Record<string, any>,
-    containers: Array<Record<string, any>>,
-    eventType: "EBL" | "CUSTOMS" | "QA",
-    kind: string
-  ): ShipmentEvent {
-    const containerIds = containers.map(c => c.id || c.containerId);
+/** A set of strings as a sorted array without duplicates. */
+export function sortedSet(items: readonly string[]): string[] {
+  return Array.from(new Set(items)).sort(byCodeUnit);
+}
 
-    if (eventType === "EBL") {
-      return {
-        event_type: "EBL",
-        kind: kind,   // "ON_BOARD", "ROLLED", "RELEASED"
-        source_id: `BL:${shipment.blNumber}`,
-        occurred_at: new Date().toISOString(),
-        payload: {
-          on_board: kind === "ON_BOARD",
-          bl_id: shipment.blNumber,
-          carrier_id: shipment.carrier,
-          voyage_id: shipment.voyageId || "",
-          container_set: containerIds,
-          port_code: shipment.route?.split("→")[0]?.trim() || "",
-        },
-        one_claim_anchor: {
-          type: "TITLE_FACTS",
-          bl_id: shipment.blNumber,
-          container_set: containerIds,
-          voyage_id: shipment.voyageId || "",
-        },
-      };
-    }
+/** `povHash = keccak256(utf8(canonicalJson(evidence)))`. */
+export function povHashOf(evidence: JsonValue): Hex {
+  return ethers.keccak256(ethers.toUtf8Bytes(canonicalJson(evidence)));
+}
 
-    if (eventType === "CUSTOMS") {
-      return {
-        event_type: "CUSTOMS",
-        kind: kind,   // "CLEARED", "ACCEPTED", "HELD"
-        source_id: `CUSTOMS:${shipment.customsRef || shipment.id}`,
-        occurred_at: new Date().toISOString(),
-        payload: {
-          customs_status: kind.toLowerCase(),
-          mrn: shipment.customsRef,
-          port_code: shipment.route?.split("→")[1]?.trim() || "",
-          country: shipment.destinationCountry || "",
-        },
-        one_claim_anchor: {
-          type: "TITLE_FACTS",
-          bl_id: shipment.blNumber,
-          container_set: containerIds,
-          voyage_id: shipment.voyageId || "",
-        },
-      };
-    }
+export interface BillOfLading {
+  /** bill of lading number */
+  blId: string;
+  /** container numbers; a set — order and duplicates do not matter */
+  containerIds: readonly string[];
+  voyageId: string;
+}
 
-    // QA
-    return {
-      event_type: "QA",
-      kind: kind,   // "PASS", "FAIL", "CONDITIONAL"
-      source_id: `QA:${shipment.qaReportId || shipment.id}`,
-      occurred_at: new Date().toISOString(),
-      payload: {
-        result: kind.toLowerCase(),
-        report_id: shipment.qaReportId,
-      },
-      one_claim_anchor: {
-        type: "TITLE_FACTS",
-        bl_id: shipment.blNumber,
-        container_set: containerIds,
-        voyage_id: shipment.voyageId || "",
-      },
-    };
+/**
+ * Fact hash of a bill of lading:
+ * `keccak256(abi.encode(string blId, string[] sortedContainerIds, string voyageId))`.
+ * `abi.encode` (not `encodePacked`) so that adjacent strings cannot run into each other.
+ */
+export function billOfLadingFactHash(bl: BillOfLading): Hex {
+  return ethers.keccak256(
+    coder.encode(["string", "string[]", "string"], [bl.blId, sortedSet(bl.containerIds), bl.voyageId])
+  );
+}
+
+/**
+ * The evidence document of a bill of lading in normal form (containers as a sorted set), ready
+ * to embed in a larger evidence object before hashing.
+ */
+export function normalizeBillOfLading(bl: BillOfLading): { blId: string; containerIds: string[]; voyageId: string } {
+  return { blId: bl.blId, containerIds: sortedSet(bl.containerIds), voyageId: bl.voyageId };
+}
+
+/** PoV subject and EDSD lock id of a milestone: `keccak256(abi.encode(orderId, milestoneId))`. */
+export function subjectOf(orderId: Hex, milestoneId: Hex): Hex {
+  return ethers.keccak256(coder.encode(["bytes32", "bytes32"], [orderId, milestoneId]));
+}
+
+/**
+ * Uniqueness key of a fact under a schema, computed locally:
+ * `keccak256(abi.encode(scope, factType, purpose, factHash))`, where `scope` is zero for a
+ * global fact type and the application id otherwise. Equals `PoVGate.uniquenessKeyFor`.
+ */
+export function uniquenessKeyOf(
+  appId: Hex,
+  schema: { factType: Hex; purpose: Hex; globalFact: boolean },
+  factHash: Hex
+): Hex {
+  const scope = schema.globalFact ? ethers.ZeroHash : appId;
+  return ethers.keccak256(
+    coder.encode(["bytes32", "bytes32", "bytes32", "bytes32"], [scope, schema.factType, schema.purpose, factHash])
+  );
+}
+
+/** `keccak256(utf8(text))` — how role, purpose, schema and fact-type ids are derived from names. */
+export function idOf(text: string): Hex {
+  return ethers.id(text);
+}
+
+// ─── PoV records ──────────────────────────────────────────────────────────────
+
+/** The type string behind `PoVGate.RECORD_TYPEHASH` (no spaces after commas). */
+export const RECORD_TYPE =
+  "PoVRecord(uint8 version,uint256 chainId,address gate,bytes32 recordId,bytes32 appId,bytes32 subject," +
+  "bytes32 schemaId,bytes32 povHash,bytes32 factHash,bytes32 uniquenessKey,bytes32 attestorsHash," +
+  "address consumer,uint64 verifiedAt)";
+
+/** Equals `PoVGate.RECORD_TYPEHASH()` and `PoVMirror.RECORD_TYPEHASH()`. */
+export const RECORD_TYPEHASH: Hex = ethers.id(RECORD_TYPE);
+
+/** The record format version the SDK computes hashes for; equals `PoVGate.RECORD_VERSION()`. */
+export const RECORD_VERSION = 1;
+
+/**
+ * A record's commitment to who attested and as what, in submission order:
+ * `keccak256(abi.encode(address[] attestors, bytes32[] roles))`. Equals `PoVGate.attestorsHashOf`.
+ */
+export function attestorsHashOf(attestors: readonly Hex[], roles: readonly Hex[]): Hex {
+  if (attestors.length !== roles.length) {
+    throw new Error(`attestorsHashOf: ${attestors.length} attestors but ${roles.length} roles`);
   }
+  return ethers.keccak256(coder.encode(["address[]", "bytes32[]"], [attestors, roles]));
+}
 
-  // ── Internal: deterministic JSON serialization ────────────────────────────
-  private static canonicalize(obj: any): string {
-    if (obj === null || obj === undefined) return "null";
-    if (typeof obj === "string") return JSON.stringify(obj);
-    if (typeof obj === "number" || typeof obj === "boolean") return String(obj);
-    if (Array.isArray(obj)) {
-      return "[" + obj.map(v => EvidenceNormalizer.canonicalize(v)).join(",") + "]";
-    }
-    const keys = Object.keys(obj).sort();
-    const pairs = keys.map(k => `${JSON.stringify(k)}:${EvidenceNormalizer.canonicalize(obj[k])}`);
-    return "{" + pairs.join(",") + "}";
-  }
+/** The immutable fields of a record that its hash commits to (status is deliberately not one). */
+export type RecordFields = Pick<
+  Record,
+  | "recordId"
+  | "appId"
+  | "subject"
+  | "schemaId"
+  | "povHash"
+  | "factHash"
+  | "uniquenessKey"
+  | "attestorsHash"
+  | "consumer"
+  | "verifiedAt"
+>;
+
+/**
+ * The chain-independent commitment to a record, recomputed off-chain. Equals
+ * `PoVGate.recordHash(recordId)` on the gate at `gateAddress` on chain `chainId`, and what
+ * `PoVMirror` checks on L1 with its `L2_CHAIN_ID` and `L2_GATE`.
+ */
+export function recordHashOf(
+  chainId: bigint | number,
+  gateAddress: Hex,
+  record: RecordFields,
+  version: number = RECORD_VERSION
+): Hex {
+  return ethers.keccak256(
+    coder.encode(
+      [
+        "bytes32",
+        "uint8",
+        "uint256",
+        "address",
+        "bytes32",
+        "bytes32",
+        "bytes32",
+        "bytes32",
+        "bytes32",
+        "bytes32",
+        "bytes32",
+        "bytes32",
+        "address",
+        "uint64",
+      ],
+      [
+        RECORD_TYPEHASH,
+        version,
+        chainId,
+        gateAddress,
+        record.recordId,
+        record.appId,
+        record.subject,
+        record.schemaId,
+        record.povHash,
+        record.factHash,
+        record.uniquenessKey,
+        record.attestorsHash,
+        record.consumer,
+        record.verifiedAt,
+      ]
+    )
+  );
+}
+
+/**
+ * Id of the `nonce`-th record of a gate (nonce = `recordCount()` after the PASS):
+ * `keccak256(abi.encode(chainId, gate, appId, subject, nonce))`.
+ */
+export function recordIdOf(
+  chainId: bigint | number,
+  gateAddress: Hex,
+  appId: Hex,
+  subject: Hex,
+  nonce: bigint | number
+): Hex {
+  return ethers.keccak256(
+    coder.encode(["uint256", "address", "bytes32", "bytes32", "uint256"], [chainId, gateAddress, appId, subject, nonce])
+  );
+}
+
+/**
+ * Id of the `count`-th receipt of a TradeSettlement (count = `receiptCount()` after the settle):
+ * `keccak256(abi.encode(chainId, settlement, orderId, milestoneId, count))`.
+ */
+export function receiptIdOf(
+  chainId: bigint | number,
+  settlementAddress: Hex,
+  orderId: Hex,
+  milestoneId: Hex,
+  count: bigint | number
+): Hex {
+  return ethers.keccak256(
+    coder.encode(
+      ["uint256", "address", "bytes32", "bytes32", "uint256"],
+      [chainId, settlementAddress, orderId, milestoneId, count]
+    )
+  );
+}
+
+// ─── Energy application ───────────────────────────────────────────────────────
+
+/** `keccak256(bytes(serial))`: how a registry serial appears in subjects, facts and events. */
+export function serialHashOf(serial: string): Hex {
+  return ethers.keccak256(ethers.toUtf8Bytes(serial));
+}
+
+/**
+ * PoV subject of a meter window (the reading is part of it, so the attestors sign it):
+ * `keccak256(abi.encode("METER_WINDOW", deviceId, windowStart, windowEnd, kWh))`.
+ * Equals `EnergyApplication.meterSubjectOf`.
+ */
+export function meterSubjectOf(
+  deviceId: Hex,
+  windowStart: bigint | number,
+  windowEnd: bigint | number,
+  kWh: bigint | number
+): Hex {
+  return ethers.keccak256(
+    coder.encode(
+      ["string", "bytes32", "uint64", "uint64", "uint256"],
+      ["METER_WINDOW", deviceId, windowStart, windowEnd, kWh]
+    )
+  );
+}
+
+/**
+ * PoV fact hash of a meter window (device + window, without the reading):
+ * `keccak256(abi.encode(deviceId, windowStart, windowEnd))`. Equals
+ * `EnergyApplication.meterFactOf` and `EnergyLedger.windowKey`.
+ */
+export function meterFactOf(deviceId: Hex, windowStart: bigint | number, windowEnd: bigint | number): Hex {
+  return ethers.keccak256(coder.encode(["bytes32", "uint64", "uint64"], [deviceId, windowStart, windowEnd]));
+}
+
+/**
+ * Key of a (registry, serial) pair: `keccak256(abi.encode(registryId, keccak256(bytes(serial))))`.
+ * Equals `EnergyCertificate.serialKey`, `EnergyApplication.carbonFactOf` and `bindFactOf`.
+ * Serials are compared byte for byte: normalise case and whitespace first.
+ */
+export function serialKeyOf(registryId: Hex, serial: string): Hex {
+  return ethers.keccak256(coder.encode(["bytes32", "bytes32"], [registryId, serialHashOf(serial)]));
+}
+
+/** PoV fact hash of a serial binding; equals `EnergyApplication.bindFactOf`. */
+export const bindFactOf = serialKeyOf;
+
+/** PoV fact hash of a carbon claim; equals `EnergyApplication.carbonFactOf`. */
+export const carbonFactOf = serialKeyOf;
+
+/**
+ * PoV subject of a serial binding:
+ * `keccak256(abi.encode("CLE_BIND", tokenId, registryId, keccak256(bytes(serial))))`.
+ * Equals `EnergyApplication.bindSubjectOf`.
+ */
+export function bindSubjectOf(tokenId: bigint | number, registryId: Hex, serial: string): Hex {
+  return ethers.keccak256(
+    coder.encode(["string", "uint256", "bytes32", "bytes32"], ["CLE_BIND", tokenId, registryId, serialHashOf(serial)])
+  );
+}
+
+/**
+ * PoV subject of a carbon claim (the programme type is part of it):
+ * `keccak256(abi.encode("CARBON", projectId, vintage, registryId, keccak256(bytes(serial)),
+ * tCO2Amount, beneficiary, programmeType))`. Equals `EnergyApplication.carbonSubjectOf`.
+ */
+export function carbonSubjectOf(claim: {
+  projectId: Hex;
+  vintage: number;
+  registryId: Hex;
+  serial: string;
+  tCO2Amount: bigint | number;
+  beneficiary: Hex;
+  programmeType: Hex;
+}): Hex {
+  return ethers.keccak256(
+    coder.encode(
+      ["string", "bytes32", "uint32", "bytes32", "bytes32", "uint256", "address", "bytes32"],
+      [
+        "CARBON",
+        claim.projectId,
+        claim.vintage,
+        claim.registryId,
+        serialHashOf(claim.serial),
+        claim.tCO2Amount,
+        claim.beneficiary,
+        claim.programmeType,
+      ]
+    )
+  );
+}
+
+/** Most kWh a device of `maxPowerWatts` can deliver in `windowSeconds` (0 watts = no bound: null). */
+export function maxKWhOf(maxPowerWatts: bigint | number, windowSeconds: bigint | number): bigint | null {
+  const watts = BigInt(maxPowerWatts);
+  if (watts === 0n) return null;
+  return (watts * BigInt(windowSeconds)) / 3_600_000n;
+}
+
+// ─── Burn reserve ─────────────────────────────────────────────────────────────
+
+/**
+ * Implied purchase price of a buyback: EDSD (6 decimals) per 1 EDM (18 decimals), scaled by
+ * 1e18, i.e. `edsdAmount × 1e30 / edmAmount` rounded down. Equals `BurnReserve.impliedPrice`.
+ */
+export function impliedPrice(edsdAmount: bigint, edmAmount: bigint): bigint {
+  if (edmAmount === 0n) throw new Error("impliedPrice: edmAmount is zero");
+  return (edsdAmount * 10n ** 30n) / edmAmount;
 }

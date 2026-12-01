@@ -1,146 +1,84 @@
-// ── EDMA L2 — Deployment Script ─────────────────────────────────────────────
-// Deploys all core contracts in dependency order.
-// Usage: npx hardhat run script/Deploy.s.js --network <network>
-
+// ── EDMA L2 — deployment ────────────────────────────────────────────────────────
+// Deploys and wires the whole current set, reads the wiring back from chain and writes the
+// address file:
+//
+//   PoV core     PoVRegistry, OneClaimLedger, PoVGate (guardian named in the registry)
+//   money        EDSD, FeeRouter, BurnReserve (+ a mock EDM token unless EDM_ADDRESS is given)
+//   trade        TradeSettlement, registered as the trade application with its four schemas;
+//                half of every fee goes to the treasury, half to the BurnReserve contract
+//   energy       EnergyLedger, EnergyCertificate, EnergyApplication, registered as its own PoV
+//                application with its three schemas
+//   export       PoVExporter on L2; PoVMirror on L1 when EDMA_L1_RPC_URL and EDMA_L1_MESSENGER
+//                are set (exporter ↔ mirror wired), otherwise the mirror stays unset
+//
+// The first signer deploys and is the admin of everything. The logic lives in
+// script/lib/deploy.js (deployAll, verifyWiring) so the tests run exactly the same code.
+//
+// Usage (see scripts/docker-hardhat.sh):
+//   scripts/docker-hardhat.sh -- run script/Deploy.s.js                       # in-process check
+//   scripts/docker-hardhat.sh --devnet --out <dir> \
+//       --env EDMA_L1_RPC_URL=http://l1:8545 --env EDMA_L1_MESSENGER=<L1CrossDomainMessengerProxy> \
+//       -- run script/Deploy.s.js --network edma_devnet
+//
+// Environment (all optional on the devnet):
+//   TREASURY_ADDRESS             treasury half of the fees (default: signer #5)
+//   GUARDIAN_ADDRESS             pause-only key: registry guardian and PAUSER_ROLE on EDSD,
+//                                TradeSettlement, BurnReserve, EnergyApplication (default: signer #6)
+//   OPERATOR_ADDRESS             operator of TradeSettlement / EnergyApplication / BurnReserve and
+//                                EDSD redeemer (default: the deployer)
+//   APP_OWNER_ADDRESS            start the two-step transfer of both PoV applications to this account
+//   ADMIN_DELAY                  seconds a handover of any default admin must wait (default 0)
+//   EDM_ADDRESS                  the EDM token on this chain; without it MockBridgedEDM is deployed
+//                                (never on mainnet)
+//   BURN_MAX_BUYBACK_EDSD        most EDSD one buyback may take out (default 50000)
+//   BURN_BUYBACK_WINDOW_SECONDS  time a buyback has to be closed (default 604800 = 7 days)
+//   EDMA_L1_RPC_URL, EDMA_L1_MESSENGER   deploy PoVMirror on that L1 against that L1CrossDomainMessenger
+//   EDMA_L1_DEPLOYER_KEY         key for the L1 deployment (default: the first key of this network)
+//   EDMA_L2_MESSENGER            L2 messenger (default: the predeploy 0x4200…0007)
+//   EDMA_DEMO_ATTESTORS          true/false: admit the public demo attestor keys (default: true on
+//                                chain 741 only; refused elsewhere)
+//   EDMA_OUT_DIR                 write addresses.json there instead of
+//                                deployments/<network>/addresses.json
+// BURN_RESERVE_ADDRESS is no longer accepted (the reserve is a contract deployed here).
+const fs = require("fs");
+const path = require("path");
 const hre = require("hardhat");
+const { defaultAddressesPath, writeOut } = require("./lib/common");
+const { deployAll, verifyWiring, optionsFromEnv } = require("./lib/deploy");
+
+const BEGIN_MARK = "-----BEGIN EDMA DEPLOYMENT-----";
+const END_MARK = "-----END EDMA DEPLOYMENT-----";
 
 async function main() {
-  const [deployer] = await hre.ethers.getSigners();
-  console.log("Deploying EDMA L2 contracts with account:", deployer.address);
-  console.log("Network:", hre.network.name, "| Chain ID:", (await hre.ethers.provider.getNetwork()).chainId);
-  console.log("Balance:", hre.ethers.formatEther(await hre.ethers.provider.getBalance(deployer.address)), "ETH");
-  console.log("─".repeat(60));
+  const { deployment, checks } = await deployAll(hre, optionsFromEnv(hre));
 
-  // ── 1. Deploy OneClaim ─────────────────────────────────────────────────
-  console.log("1/12 Deploying OneClaimLedger...");
-  const OneClaim = await hre.ethers.getContractFactory("OneClaimLedger");
-  const oneClaim = await OneClaim.deploy(deployer.address);
-  await oneClaim.waitForDeployment();
-  console.log("  → OneClaimLedger:", await oneClaim.getAddress());
+  console.log("\n[--] Write the address file");
+  let written = writeOut("addresses.json", deployment);
+  if (!written) {
+    written = defaultAddressesPath(hre.network.name);
+    fs.mkdirSync(path.dirname(written), { recursive: true });
+    fs.writeFileSync(written, JSON.stringify(deployment, null, 2) + "\n");
+  }
+  console.log(`     ✓ ${written}`);
 
-  // ── 2. Deploy AttestorRegistry ──────────────────────────────────────────
-  console.log("2/12 Deploying AttestorRegistry...");
-  const AttestorRegistry = await hre.ethers.getContractFactory("AttestorRegistry");
-  const attestorRegistry = await AttestorRegistry.deploy(deployer.address);
-  await attestorRegistry.waitForDeployment();
-  console.log("  → AttestorRegistry:", await attestorRegistry.getAddress());
-
-  // ── 3. Deploy PoVGate ─────────────────────────────────────────────────
-  console.log("3/12 Deploying PoVGate...");
-  const PoVGate = await hre.ethers.getContractFactory("PoVGate");
-  const povGate = await PoVGate.deploy(
-    await oneClaim.getAddress(),
-    await attestorRegistry.getAddress(),
-    deployer.address
+  console.log(`\n${BEGIN_MARK}`);
+  console.log(JSON.stringify(deployment, null, 2));
+  console.log(END_MARK);
+  const mirror = deployment.export.mirror
+    ? `PoVMirror ${deployment.export.mirror} on L1 chain ${deployment.export.l1.chainId}, wired`
+    : "PoVMirror not deployed (mirror unset)";
+  console.log(
+    `\nDeployment complete: ${Object.keys(deployment.contracts).length} contracts on chain ${deployment.chainId} ` +
+      `at block ${deployment.blockNumber}; ${mirror}; wiring verified (${checks.length} checks).`
   );
-  await povGate.waitForDeployment();
-  console.log("  → PoVGate:", await povGate.getAddress());
-
-  // ── 4. Deploy EDSD ────────────────────────────────────────────────────
-  console.log("4/12 Deploying EDSD...");
-  const EDSD = await hre.ethers.getContractFactory("EDSD");
-  const edsd = await EDSD.deploy(deployer.address);
-  await edsd.waitForDeployment();
-  console.log("  → EDSD:", await edsd.getAddress());
-
-  // ── 5. Deploy FeeRouter ───────────────────────────────────────────────
-  console.log("5/12 Deploying FeeRouter...");
-  const FeeRouter = await hre.ethers.getContractFactory("FeeRouter");
-  const feeRouter = await FeeRouter.deploy(deployer.address);
-  await feeRouter.waitForDeployment();
-  console.log("  → FeeRouter:", await feeRouter.getAddress());
-
-  // ── 6. Deploy EDMBurner ───────────────────────────────────────────────
-  console.log("6/12 Deploying EDMBurner...");
-  const EDMBurner = await hre.ethers.getContractFactory("EDMBurner");
-  const edmBurner = await EDMBurner.deploy(await edsd.getAddress(), deployer.address);
-  await edmBurner.waitForDeployment();
-  console.log("  → EDMBurner:", await edmBurner.getAddress());
-
-  // ── 7. Deploy SettlementController ────────────────────────────────────
-  console.log("7/12 Deploying SettlementController...");
-  const SC = await hre.ethers.getContractFactory("SettlementController");
-  const sc = await SC.deploy(
-    await povGate.getAddress(),
-    await oneClaim.getAddress(),
-    await edsd.getAddress(),
-    await feeRouter.getAddress(),
-    await edmBurner.getAddress(),
-    deployer.address
-  );
-  await sc.waitForDeployment();
-  console.log("  → SettlementController:", await sc.getAddress());
-
-  // ── 8. Deploy EMT ────────────────────────────────────────────────────
-  console.log("8/12 Deploying EMT...");
-  const EMT = await hre.ethers.getContractFactory("EMT");
-  const emt = await EMT.deploy(await sc.getAddress());
-  await emt.waitForDeployment();
-  console.log("  → EMT:", await emt.getAddress());
-
-  // ── 9. Deploy ETT ────────────────────────────────────────────────────
-  console.log("9/12 Deploying ETT...");
-  const ETT = await hre.ethers.getContractFactory("ETT");
-  const ett = await ETT.deploy(deployer.address);
-  await ett.waitForDeployment();
-  console.log("  → ETT:", await ett.getAddress());
-
-  // ── 10. Deploy CertificateNFT ─────────────────────────────────────────
-  console.log("10/12 Deploying CertificateNFT...");
-  const CertNFT = await hre.ethers.getContractFactory("CertificateNFT");
-  const certNFT = await CertNFT.deploy(deployer.address);
-  await certNFT.waitForDeployment();
-  console.log("  → CertificateNFT:", await certNFT.getAddress());
-
-  // ── 11. Deploy ParameterStore ─────────────────────────────────────────
-  console.log("11/12 Deploying ParameterStore...");
-  const ParamStore = await hre.ethers.getContractFactory("ParameterStore");
-  const paramStore = await ParamStore.deploy(deployer.address);
-  await paramStore.waitForDeployment();
-  console.log("  → ParameterStore:", await paramStore.getAddress());
-
-  // ── 12. Deploy RevocationManager ──────────────────────────────────────
-  console.log("12/12 Deploying RevocationManager...");
-  const RevMgr = await hre.ethers.getContractFactory("RevocationManager");
-  const revMgr = await RevMgr.deploy(deployer.address);
-  await revMgr.waitForDeployment();
-  console.log("  → RevocationManager:", await revMgr.getAddress());
-
-  // ── Wire Up Permissions ───────────────────────────────────────────────
-  console.log("\n─ Wiring permissions ─");
-  await oneClaim.setPoVGate(await povGate.getAddress());
-  console.log("  ✓ OneClaim → PoVGate");
-  await oneClaim.setSettlementController(await sc.getAddress());
-  console.log("  ✓ OneClaim → SettlementController");
-  await attestorRegistry.setPoVGate(await povGate.getAddress());
-  console.log("  ✓ AttestorRegistry → PoVGate");
-  await povGate.setSettlementController(await sc.getAddress());
-  console.log("  ✓ PoVGate → SettlementController");
-  await edsd.setAuthorized(await sc.getAddress(), true);
-  console.log("  ✓ EDSD → SettlementController authorized");
-  await feeRouter.setSettlementController(await sc.getAddress());
-  console.log("  ✓ FeeRouter → SettlementController");
-  await edmBurner.setSettlementController(await sc.getAddress());
-  console.log("  ✓ EDMBurner → SettlementController");
-
-  // ── Summary ───────────────────────────────────────────────────────────
-  console.log("\n══════════════════════════════════════════════════════════");
-  console.log("  EDMA L2 — All contracts deployed and wired");
-  console.log("══════════════════════════════════════════════════════════");
-  console.log(JSON.stringify({
-    OneClaimLedger: await oneClaim.getAddress(),
-    AttestorRegistry: await attestorRegistry.getAddress(),
-    PoVGate: await povGate.getAddress(),
-    EDSD: await edsd.getAddress(),
-    FeeRouter: await feeRouter.getAddress(),
-    EDMBurner: await edmBurner.getAddress(),
-    SettlementController: await sc.getAddress(),
-    EMT: await emt.getAddress(),
-    ETT: await ett.getAddress(),
-    CertificateNFT: await certNFT.getAddress(),
-    ParameterStore: await paramStore.getAddress(),
-    RevocationManager: await revMgr.getAddress(),
-  }, null, 2));
 }
 
-main().catch((error) => { console.error(error); process.exitCode = 1; });
+if (require.main === module) {
+  main().catch((error) => {
+    console.error(`\n✗ DEPLOYMENT FAILED: ${error && error.message ? error.message : error}`);
+    if (error && error.stack) console.error(error.stack);
+    process.exit(1);
+  });
+}
+
+module.exports = { deployAll, verifyWiring, optionsFromEnv };

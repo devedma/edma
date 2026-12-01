@@ -1,14 +1,24 @@
 {
   "name": "@edma/sdk",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "TypeScript SDK — bridge between edma-ops and EDMA L2 contracts",
-  "main": "src/index.ts",
+  "description": "TypeScript SDK for the EDMA L2 contracts: evidence and record hashing, EIP-712 attestations, one-transaction settlement, registry, burn reserve, energy and L1 export clients, error and event decoding",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsc",
-    "test": "jest"
+    "typecheck": "tsc --noEmit",
+    "build:docker": "scripts/build.sh",
+    "typecheck:docker": "scripts/build.sh --check",
+    "test:docker": "scripts/test.sh"
   },
   "dependencies": {
     "ethers": "^6.13.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3"
   }
 }
