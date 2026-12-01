@@ -50,6 +50,35 @@ class RegistryClient extends base_1.ContractClient {
     async isFactTypeAllowed(factType, appId) {
         return this.view("isFactTypeAllowed", factType, appId);
     }
+    /** True when the network admin registered `purpose` for the shared fact type (needed by a global schema). */
+    async isFactPurposeRegistered(factType, purpose) {
+        return this.view("isFactPurposeRegistered", factType, purpose);
+    }
+    /**
+     * True when the fact type is registered and the network admin approved `attestor` for it:
+     * what the gate requires of every attestor of a claim under a global schema (besides its
+     * admission by the application).
+     */
+    async isFactTypeAttestor(factType, attestor) {
+        return this.view("isFactTypeAttestor", factType, attestor);
+    }
+    /**
+     * Start of the attestor's current active period in the application (unix seconds): the later
+     * of its admission / last reinstatement there and the last lifting of a network-wide
+     * suspension. The gate refuses an attestation issued before it (FAIL_STALE,
+     * E_SIGNED_WHILE_INACTIVE). 0 for a key that is not admitted.
+     */
+    async activeSince(appId, attestor) {
+        return Number(await this.view("activeSince", appId, attestor));
+    }
+    /** Largest `minAttestations`, and largest number of required roles, a schema may have (16). */
+    async maxAttestations() {
+        return Number(await this.view("MAX_ATTESTATIONS"));
+    }
+    /** Smallest `maxAgeSeconds` a schema may set (60). */
+    async minMaxAgeSeconds() {
+        return Number(await this.view("MIN_MAX_AGE_SECONDS"));
+    }
     /** The schema; empty (no required roles) when it does not exist. */
     async getSchema(appId, schemaId) {
         return (0, convert_1.toSchema)(await this.view("getSchema", appId, schemaId));
@@ -72,10 +101,29 @@ class RegistryClient extends base_1.ContractClient {
         const r = await this.view("claimContext", appId, schemaId, consumer);
         return { consumerOk: r.consumerOk, factTypeOk: r.factTypeOk, schema: (0, convert_1.toSchema)(r.schema) };
     }
-    /** What the gate looks at for one attestation's signer. */
-    async attestorContext(appId, attestor, role) {
-        const r = await this.view("attestorContext", appId, attestor, role);
-        return { orgId: r.orgId, status: Number(r.status), networkSuspended: r.networkSuspended, holdsRole: r.holdsRole };
+    /**
+     * What the gate looks at for one attestation's signer.
+     * @param sharedFactType the schema's fact type when the schema is global; the zero hash (the
+     *        default) for a local schema: no network approval is needed and `networkApproved` is true.
+     */
+    async attestorContext(appId, attestor, role, sharedFactType = ethers_1.ethers.ZeroHash) {
+        const r = await this.view("attestorContext", appId, attestor, role, sharedFactType);
+        return {
+            orgId: r.orgId,
+            status: Number(r.status),
+            networkSuspended: r.networkSuspended,
+            holdsRole: r.holdsRole,
+            networkApproved: r.networkApproved,
+            activeSince: Number(r.activeSince_),
+        };
+    }
+    /**
+     * `attestorContext` for a schema: the shared fact type is taken from the schema itself (its
+     * fact type when it is global, none when it is local), as the gate does.
+     */
+    async attestorContextFor(appId, schemaId, attestor, role) {
+        const schema = await this.getSchema(appId, schemaId);
+        return this.attestorContext(appId, attestor, role, schema.globalFact ? schema.factType : ethers_1.ethers.ZeroHash);
     }
     // ─── Network administration ─────────────────────────────────────────────────
     /** Network admin, once: name the gate allowed to write attestor figures. */
@@ -97,6 +145,21 @@ class RegistryClient extends base_1.ContractClient {
     /** Network admin: register (or unregister) a fact type whose uniqueness is shared by all applications. */
     async registerFactType(factType, registered = true) {
         return this.send("registerFactType", factType, registered);
+    }
+    /**
+     * Network admin: register a purpose of a shared fact type. A `globalFact` schema can only be
+     * created on a registered (factType, purpose). Permanent; registering twice is a no-op.
+     */
+    async registerFactPurpose(factType, purpose) {
+        return this.send("registerFactPurpose", factType, purpose);
+    }
+    /**
+     * Network admin: approve `attestor` (or withdraw its approval) for claims under global schemas
+     * of `factType`. The application still admits the key and gives it roles; for a global schema
+     * the gate requires this approval too (else FAIL_SIG, E_ATTESTOR_NOT_NETWORK_APPROVED).
+     */
+    async setFactTypeAttestor(factType, attestor, approved) {
+        return this.send("setFactTypeAttestor", factType, attestor, approved);
     }
     /** Network admin: allow (or disallow) an application to define and use schemas on a shared fact type. */
     async setFactTypeApplication(factType, appId, allowed) {
@@ -142,7 +205,12 @@ class RegistryClient extends base_1.ContractClient {
     async setConsumer(appId, consumer, allowed) {
         return this.send("setConsumer", appId, consumer, allowed);
     }
-    /** Application owner: create a schema. A schema is immutable: it can only be deactivated. */
+    /**
+     * Application owner: create a schema. A schema is immutable: it can only be deactivated.
+     * 1 to 16 required roles (none zero, no duplicates), `requiredRoles.length <= minAttestations
+     * <= 16`, `maxAgeSeconds >= 60`; a `globalFact` schema needs its fact type registered, the
+     * application allowed for it and the (factType, purpose) pair registered by the network.
+     */
     async setSchema(appId, schemaId, schema) {
         return this.send("setSchema", appId, schemaId, { ...schema, active: true });
     }

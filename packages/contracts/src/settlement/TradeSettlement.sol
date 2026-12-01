@@ -12,6 +12,7 @@ import {IPoVRegistry} from "../interfaces/IPoVRegistry.sol";
 import {IEDSD} from "../interfaces/IEDSD.sol";
 import {IFeeRouter} from "../interfaces/IFeeRouter.sol";
 import {ITradeSettlement} from "../interfaces/ITradeSettlement.sol";
+import {PermanentAdmin} from "./PermanentAdmin.sol";
 
 /// @dev The part of the gate, outside IPoVGate, this contract relies on to find the registry.
 interface IPoVGateRegistryView {
@@ -28,58 +29,43 @@ interface IPoVGateRegistryView {
 ///         Trust: the gate, EDSD and the fee router are fixed at deployment. The operator can
 ///         create, fund, freeze and cancel, but cannot release a tranche: that needs a PASS.
 ///
+///         Fees are fixed at funding. `fundOrder` copies the fee terms in force for the order's
+///         corridor — the rate, the cumulative cap, and each milestone's per-tranche cap — from
+///         the fee router into the order. `settle` computes the fee from that copy with the
+///         router's pure `computeFee` (one implementation of the arithmetic) and never reads the
+///         router's configuration again, so a later change of the fee by the router's admin
+///         reaches only orders funded after it.
+///
 ///         Administration (decision D-17: multisig + pause, no upgradeability). One default
 ///         admin, handed over in two steps with a delay (OpenZeppelin
-///         AccessControlDefaultAdminRules). PAUSER_ROLE can pause; only the default admin can
+///         AccessControlDefaultAdminRules); it cannot be renounced or handed to the zero address
+///         (PermanentAdmin). The default admin grants and revokes OPERATOR_ROLE and PAUSER_ROLE
+///         with immediate effect (the delay covers only the hand-over of the admin role), sets
+///         the two fee recipients and unpauses: the deployment must hold it in a multisig.
+///         PAUSER_ROLE can pause; only the default admin can
 ///         unpause. While paused `createOrder`, `fundOrder` and `settle` revert; `cancelMilestone`,
 ///         `cancelOrder` and `setFrozen` stay available so the operator can unwind.
 /// @dev Not upgradeable. `settle` is guarded against reentrancy and
 ///      writes all of its own state before it asks EDSD to move anything.
 ///
-///      Storage is laid out for the cost of `settle`: an order's supplier, status and counters
-///      share one slot; a settled milestone keeps only what cannot be derived (record, receipt id,
+///      Storage is laid out for the cost of `settle`: an order's supplier, status, counters and
+///      fee terms share one slot; a milestone's tranche and its per-tranche fee cap share one slot; a settled milestone keeps only what cannot be derived (record, receipt id,
 ///      fee and, packed with its status, treasury share and time); a receipt is stored as a pointer to its milestone and
 ///      `getReceipt` rebuilds the public `Receipt` from the order, the milestone and the gate's
 ///      record (for `povHash`). Every value so rebuilt is fixed for ever once the milestone settled.
-contract TradeSettlement is ITradeSettlement, AccessControlDefaultAdminRules, Pausable, ReentrancyGuard {
+contract TradeSettlement is ITradeSettlement, PermanentAdmin, Pausable, ReentrancyGuard {
     // ─── Roles ──────────────────────────────────────────────────────────────────
-    /// @notice May create, fund, freeze and cancel orders and milestones.
+    /// @notice May create, fund, freeze and cancel orders and milestones. Granted and revoked by
+    ///         the default admin.
     bytes32 public constant OPERATOR_ROLE = keccak256("OPERATOR_ROLE");
-    /// @notice May call `pause` (a fast "guardian" key). Cannot unpause.
+    /// @notice May call `pause` (a fast "guardian" key). Cannot unpause. Granted and revoked by
+    ///         the default admin.
     bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
 
     // ─── Constants ──────────────────────────────────────────────────────────────
+    /// @inheritdoc ITradeSettlement
     uint256 public constant MAX_MILESTONES = 32;
     uint256 private constant BPS = 10_000;
-
-    // ─── Errors ─────────────────────────────────────────────────────────────────
-    error ZeroAddress();
-    error ZeroAppId();
-    error ZeroOrderId();
-    error ZeroMilestoneId();
-    error ZeroTotalValue();
-    /// @dev An order total must fit in 160 bits (about 1.4e42 EDSD), so that a milestone's
-    ///      treasury share can be stored next to its status.
-    error TotalValueTooLarge(uint256 totalValue);
-    error ZeroWeight(bytes32 milestoneId);
-    error ZeroTranche(bytes32 milestoneId);
-    error ZeroReference();
-    error InvalidRecipient(address account);
-    error OrderExists(bytes32 orderId);
-    error OrderNotFound(bytes32 orderId);
-    error MilestoneNotFound(bytes32 orderId, bytes32 milestoneId);
-    error InvalidMilestoneCount(uint256 count);
-    error DuplicateMilestone(bytes32 milestoneId);
-    error WeightsNotHundredPercent(uint256 sumBps);
-    error SchemaNotActive(bytes32 schemaId);
-    error OrderNotCreated(bytes32 orderId, OrderStatus status);
-    error OrderNotFunded(bytes32 orderId, OrderStatus status);
-    error OrderNotOpen(bytes32 orderId, OrderStatus status);
-    error OrderIsCancelled(bytes32 orderId);
-    error MilestoneNotPending(bytes32 orderId, bytes32 milestoneId, MilestoneStatus status);
-    error InvalidFeeQuote(uint256 fee, uint256 treasuryShare, uint256 burnShare, uint256 tranche);
-    error ReleaseMismatch(uint256 expectedNet, uint256 actualNet);
-    error GatePassWithoutRecord();
 
     // ─── Immutables ─────────────────────────────────────────────────────────────
     /// @inheritdoc ITradeSettlement
@@ -90,7 +76,7 @@ contract TradeSettlement is ITradeSettlement, AccessControlDefaultAdminRules, Pa
     address public immutable feeRouter;
     /// @inheritdoc ITradeSettlement
     bytes32 public immutable appId;
-    /// @notice The PoV registry behind the gate; used to check schemas when an order is created.
+    /// @inheritdoc ITradeSettlement
     address public immutable registry;
     /// @dev Fee code charged on every milestone release, read once from the fee router.
     bytes32 private immutable _feeCode;
@@ -113,6 +99,8 @@ contract TradeSettlement is ITradeSettlement, AccessControlDefaultAdminRules, Pa
         uint16 milestoneCount;
         uint16 openCount;        // milestones still PENDING
         uint16 settledCount;     // milestones SETTLED
+        uint16 feeRateBps;          // fee terms, copied from the fee router by fundOrder and
+        uint16 feeCumulativeCapBps; // never written again (both zero until the order is funded)
         // one slot each
         bytes32 corridorId;
         uint256 totalValue;
@@ -130,9 +118,12 @@ contract TradeSettlement is ITradeSettlement, AccessControlDefaultAdminRules, Pa
         uint64 settledAt;
         uint160 treasuryAmount;  // treasury share of the fee; the burn-reserve share is fee - treasuryAmount.
                                  // Fits: treasuryAmount <= fee <= amount <= order total <= type(uint160).max
+        // slot 1
+        uint160 amount;          // the tranche; fits: amount <= order total <= type(uint160).max
+        uint96 feeCap;           // per-tranche fee cap, copied from the fee router by fundOrder
+                                 // (zero until the order is funded)
         // one slot each
         bytes32 schemaId;
-        uint256 amount;
         bytes32 recordId;
         bytes32 receiptId;
         uint256 fee;
@@ -206,6 +197,9 @@ contract TradeSettlement is ITradeSettlement, AccessControlDefaultAdminRules, Pa
         OrderData storage o = _orders[orderId];
         if (o.status != OrderStatus.NONE) revert OrderExists(orderId);
         if (supplier == address(0)) revert ZeroAddress();
+        // A supplier that is also a fee recipient would "pay" fees to itself (EDSD refuses that
+        // at release, so the order could never settle).
+        if (supplier == treasury || supplier == burnReserve) revert SupplierIsFeeRecipient(supplier);
         if (totalValue == 0) revert ZeroTotalValue();
         if (totalValue > type(uint160).max) revert TotalValueTooLarge(totalValue);
         uint256 n = milestones.length;
@@ -231,7 +225,7 @@ contract TradeSettlement is ITradeSettlement, AccessControlDefaultAdminRules, Pa
             ms.weightBps = m.weightBps;
             ms.schemaId = m.schemaId;
             ms.status = MilestoneStatus.PENDING;
-            ms.amount = amount;
+            ms.amount = uint160(amount); // amount <= totalValue <= type(uint160).max
             _milestoneIds[orderId].push(m.milestoneId);
         }
         if (sumBps != BPS) revert WeightsNotHundredPercent(sumBps);
@@ -258,20 +252,30 @@ contract TradeSettlement is ITradeSettlement, AccessControlDefaultAdminRules, Pa
         if (o.status != OrderStatus.CREATED) revert OrderNotCreated(orderId, o.status);
         if (paymentRef == bytes32(0)) revert ZeroReference();
 
+        // The fee terms of this order, as of now and for good (the router reverts if the fee
+        // code is not active).
+        (uint16 rateBps, uint16 cumulativeCapBps) = IFeeRouter(feeRouter).feeTerms(o.corridorId, _feeCode);
+
         o.status = OrderStatus.FUNDED;
         o.paymentRef = paymentRef;
+        o.feeRateBps = rateBps;
+        o.feeCumulativeCapBps = cumulativeCapBps;
 
         bytes32[] storage ids = _milestoneIds[orderId];
         uint256 n = ids.length;
         address supplier = o.supplier;
         for (uint256 i = 0; i < n; ++i) {
             bytes32 milestoneId = ids[i];
-            IEDSD(edsd).mintLocked(
-                supplier, subjectOf(orderId, milestoneId), _milestones[orderId][milestoneId].amount, paymentRef
-            );
+            MilestoneData storage ms = _milestones[orderId][milestoneId];
+            uint256 amount = ms.amount;
+            uint256 cap = IFeeRouter(feeRouter).trancheCap(amount);
+            // A cap that does not fit is stored as the largest that does: a cap can only lower a fee.
+            ms.feeCap = cap > type(uint96).max ? type(uint96).max : uint96(cap);
+            IEDSD(edsd).mintLocked(supplier, subjectOf(orderId, milestoneId), amount, paymentRef);
         }
 
         emit OrderFunded(orderId, o.totalValue, paymentRef);
+        emit OrderFeeTermsFixed(orderId, rateBps, cumulativeCapBps);
     }
 
     /// @inheritdoc ITradeSettlement
@@ -384,7 +388,7 @@ contract TradeSettlement is ITradeSettlement, AccessControlDefaultAdminRules, Pa
     // ─── Anyone ─────────────────────────────────────────────────────────────────
 
     /// @inheritdoc ITradeSettlement
-    /// @dev The fee is quoted and every piece of this contract's state is written BEFORE EDSD is
+    /// @dev The fee is computed and every piece of this contract's state is written BEFORE EDSD is
     ///      asked to release the lock (checks-effects-interactions); the whole call is atomic, so
     ///      a revert in the release undoes the gate's record too.
     function settle(
@@ -470,6 +474,21 @@ contract TradeSettlement is ITradeSettlement, AccessControlDefaultAdminRules, Pa
     }
 
     /// @inheritdoc ITradeSettlement
+    function feeTermsOf(bytes32 orderId)
+        external
+        view
+        returns (bool fixed_, uint16 rateBps, uint16 cumulativeCapBps)
+    {
+        OrderData storage o = _orders[orderId];
+        return (o.paymentRef != bytes32(0), o.feeRateBps, o.feeCumulativeCapBps);
+    }
+
+    /// @inheritdoc ITradeSettlement
+    function trancheFeeCapOf(bytes32 orderId, bytes32 milestoneId) external view returns (uint256) {
+        return _milestones[orderId][milestoneId].feeCap;
+    }
+
+    /// @inheritdoc ITradeSettlement
     function getMilestoneIds(bytes32 orderId) external view returns (bytes32[] memory) {
         return _milestoneIds[orderId];
     }
@@ -515,8 +534,11 @@ contract TradeSettlement is ITradeSettlement, AccessControlDefaultAdminRules, Pa
         uint256 gross = ms.amount;
         uint256 feesCharged = o.feesCharged;
 
-        (uint256 fee, uint256 treasuryAmount, uint256 burnReserveAmount) =
-            IFeeRouter(feeRouter).quote(o.corridorId, _feeCode, gross, o.totalValue, feesCharged);
+        // The terms stored at funding, through the router's pure arithmetic: the router's current
+        // configuration is not read.
+        (uint256 fee, uint256 treasuryAmount, uint256 burnReserveAmount) = IFeeRouter(feeRouter).computeFee(
+            gross, o.feeRateBps, ms.feeCap, o.feeCumulativeCapBps, o.totalValue, feesCharged
+        );
         if (fee > gross || treasuryAmount + burnReserveAmount != fee) {
             revert InvalidFeeQuote(fee, treasuryAmount, burnReserveAmount, gross);
         }
@@ -573,7 +595,10 @@ contract TradeSettlement is ITradeSettlement, AccessControlDefaultAdminRules, Pa
     }
 
     /// @dev A fee recipient cannot be zero or the EDSD contract (EDSD refuses both at release,
-    ///      which would block every settlement).
+    ///      which would block every settlement). It cannot be checked against the suppliers of
+    ///      open orders: if the admin points a recipient at one of them, `settle` of that
+    ///      supplier's milestones reverts (EDSD: FeeRecipientIsHolder) until the admin points it
+    ///      elsewhere; cancelling is not affected.
     function _checkFeeRecipient(address account, address edsd_) private pure {
         if (account == address(0)) revert ZeroAddress();
         if (account == edsd_) revert InvalidRecipient(account);

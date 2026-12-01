@@ -5,8 +5,18 @@
 import { ethers } from "ethers";
 import { ContractClient, callView, contractOf, sendTx, type Runner } from "./base";
 import { toBuyback } from "./convert";
-import { findEvent } from "./decode";
-import type { BurnTotals, Buyback, Hex, TxResult } from "./types";
+import { decodeError, extractRevertData, findEvent } from "./decode";
+import { RoleAdmin } from "./roles";
+import {
+  BuybackState,
+  type BurnTotals,
+  type Buyback,
+  type BuybackPreflight,
+  type DecodedError,
+  type Hex,
+  type PreflightProblem,
+  type TxResult,
+} from "./types";
 
 const ERC20_ABI = [
   "function balanceOf(address account) view returns (uint256)",
@@ -20,10 +30,17 @@ export interface BurnLimits {
   /** most EDM that will ever be burned (18 decimals) */
   burnCap: bigint;
   maxOpenBuybacks: bigint;
+  /** buybacks that can be opened within one period (64) */
+  maxBuybacksPerPeriod: bigint;
   /** scale of `priceE18` */
   priceScale: bigint;
+  /** one whole EDSD in base units (1e6) */
+  edsdUnit: bigint;
   minBuybackWindow: number;
   maxBuybackWindow: number;
+  /** bounds of `periodLength`, seconds */
+  minPeriod: number;
+  maxPeriod: number;
 }
 
 export interface OpenBuybackResult extends TxResult {
@@ -36,7 +53,13 @@ export interface OpenBuybackResult extends TxResult {
 
 export interface CloseBuybackResult extends TxResult {
   id: bigint;
-  edsdAmount: bigint;
+  /**
+   * EDSD covered by this burn: the buyback's whole amount, less only for the close that reached
+   * the cap (the rest is `edsdReturned`).
+   */
+  edsdCovered: bigint;
+  /** EDSD pulled back from the caller in the same call; 0 except for the close that reached the cap */
+  edsdReturned: bigint;
   edmBought: bigint;
   /** EDM destroyed by this call (< edmBought only when the cap was reached) */
   edmBurned: bigint;
@@ -62,11 +85,28 @@ export interface BurnStrayResult extends TxResult {
   capReached: boolean;
 }
 
+/** "12.5" for 12_500000 with 6 decimals: amounts in the sentences of a preflight. */
+function units(amount: bigint, decimals: number): string {
+  return ethers.formatUnits(amount, decimals);
+}
+
+/**
+ * The error EDSD reverts with when a holder cannot cover a debit: its own
+ * `InsufficientFreeBalance` when part of the holder's balance is locked, OpenZeppelin's
+ * `ERC20InsufficientBalance` when nothing is.
+ */
+function edsdShortError(locked: bigint): string {
+  return locked !== 0n ? "InsufficientFreeBalance" : "ERC20InsufficientBalance";
+}
+
 export class BurnReserveClient extends ContractClient {
+  /** Roles of the reserve: DEFAULT_ADMIN_ROLE, OPERATOR_ROLE, PAUSER_ROLE. */
+  readonly roles: RoleAdmin;
   private tokens?: { edsd: ethers.Contract; edm: ethers.Contract };
 
   constructor(address: Hex, runner: Runner) {
     super("BurnReserve", address, runner);
+    this.roles = new RoleAdmin("BurnReserve", this.address, runner);
   }
 
   // ─── Reads ──────────────────────────────────────────────────────────────────
@@ -94,17 +134,30 @@ export class BurnReserveClient extends ContractClient {
   }
 
   async limits(): Promise<BurnLimits> {
-    const [burnCap, maxOpenBuybacks, priceScale, minWindow, maxWindow] = await Promise.all(
-      ["BURN_CAP", "MAX_OPEN_BUYBACKS", "PRICE_SCALE", "MIN_BUYBACK_WINDOW", "MAX_BUYBACK_WINDOW"].map((m) =>
-        this.view(m)
-      )
-    );
+    const [burnCap, maxOpenBuybacks, maxPerPeriod, priceScale, edsdUnit, minWindow, maxWindow, minPeriod, maxPeriod] =
+      await Promise.all(
+        [
+          "BURN_CAP",
+          "MAX_OPEN_BUYBACKS",
+          "MAX_BUYBACKS_PER_PERIOD",
+          "PRICE_SCALE",
+          "EDSD_UNIT",
+          "MIN_BUYBACK_WINDOW",
+          "MAX_BUYBACK_WINDOW",
+          "MIN_PERIOD",
+          "MAX_PERIOD",
+        ].map((m) => this.view(m))
+      );
     return {
       burnCap,
       maxOpenBuybacks,
+      maxBuybacksPerPeriod: maxPerPeriod,
       priceScale,
+      edsdUnit,
       minBuybackWindow: Number(minWindow),
       maxBuybackWindow: Number(maxWindow),
+      minPeriod: Number(minPeriod),
+      maxPeriod: Number(maxPeriod),
     };
   }
 
@@ -128,6 +181,11 @@ export class BurnReserveClient extends ContractClient {
       "buybackCount",
       "maxBuybackAmount",
       "buybackWindow",
+      "periodCap",
+      "periodLength",
+      "minEdmPerEdsd",
+      "withdrawnInPeriod",
+      "periodAllowance",
       "paused",
     ];
     const { edsd } = await this.tokenContracts();
@@ -138,6 +196,7 @@ export class BurnReserveClient extends ContractClient {
     const t: { [name: string]: any } = { edsdBalance };
     names.forEach((name, i) => (t[name] = values[i]));
     t.buybackWindow = Number(t.buybackWindow);
+    t.periodLength = Number(t.periodLength);
     return t as BurnTotals;
   }
 
@@ -170,6 +229,46 @@ export class BurnReserveClient extends ContractClient {
     return this.view("isOverdue", id);
   }
 
+  /** Most EDSD that may be opened within any `periodLength()` seconds. */
+  async periodCap(): Promise<bigint> {
+    return this.view("periodCap");
+  }
+
+  /** Length, in seconds, of the period `periodCap()` applies to. */
+  async periodLength(): Promise<number> {
+    return Number(await this.view("periodLength"));
+  }
+
+  /**
+   * The price bound: least EDM base units (18 decimals) a close must declare per one whole EDSD
+   * (that is, a maximum price). 0 = not set yet: no buyback can be opened (`PriceBoundNotSet`).
+   */
+  async minEdmPerEdsd(): Promise<bigint> {
+    return this.view("minEdmPerEdsd");
+  }
+
+  /**
+   * Least EDM a close must declare for `edsdAmount` EDSD under the CURRENT bound:
+   * `ceil(edsdAmount × minEdmPerEdsd / 1e6)`. Below it `closeBuyback` reverts `PriceAboveBound`.
+   */
+  async minEdmFor(edsdAmount: bigint): Promise<bigint> {
+    return this.view("minEdmFor", edsdAmount);
+  }
+
+  /** EDSD of the buybacks opened in the last `periodLength()` seconds, whatever their state now. */
+  async withdrawnInPeriod(): Promise<bigint> {
+    return this.view("withdrawnInPeriod");
+  }
+
+  /**
+   * EDSD `openBuyback` would still accept now under the period limits (the other limits aside):
+   * `periodCap − withdrawnInPeriod`, and 0 when MAX_BUYBACKS_PER_PERIOD buybacks were already
+   * opened in the period.
+   */
+  async periodAllowance(): Promise<bigint> {
+    return this.view("periodAllowance");
+  }
+
   /** `BurnReserve.impliedPrice` as the chain computes it (see `impliedPrice` of evidence.ts for the local one). */
   async impliedPriceOnChain(edsdAmount: bigint, edmAmount: bigint): Promise<bigint> {
     return this.view("impliedPrice", edsdAmount, edmAmount);
@@ -177,7 +276,10 @@ export class BurnReserveClient extends ContractClient {
 
   // ─── Operator ───────────────────────────────────────────────────────────────
 
-  /** OPERATOR_ROLE: take `edsdAmount` EDSD out of the reserve to `to` (the off-ramp wallet). */
+  /**
+   * OPERATOR_ROLE: take `edsdAmount` EDSD out of the reserve to `to` (the off-ramp wallet).
+   * `checkOpenBuyback` tells beforehand whether the call would pass, and why not.
+   */
   async openBuyback(edsdAmount: bigint, to: Hex, ref: Hex): Promise<OpenBuybackResult> {
     const tx = await this.send("openBuyback", edsdAmount, to, ref);
     const e = findEvent(tx.events, "BuybackOpened", "BurnReserve");
@@ -206,6 +308,10 @@ export class BurnReserveClient extends ContractClient {
   /**
    * OPERATOR_ROLE: burn the EDM bought with an OPEN buyback's EDSD and mark it CLOSED. The
    * caller must hold `edmAmount` EDM and have approved the reserve for it (`approveEdm`).
+   * Reverts `PriceAboveBound` when `edmAmount` is below `minEdmFor(buyback.edsdAmount)`. On the
+   * one close that reaches the burn cap only the EDM that still fits is burned, the EDSD is
+   * covered pro rata and the rest is pulled back from the caller (approve it with `approveEdsd`).
+   * `checkCloseBuyback` tells beforehand whether the call would pass.
    */
   async closeBuyback(id: bigint, edmAmount: bigint, purchaseRef: Hex): Promise<CloseBuybackResult> {
     const tx = await this.send("closeBuyback", id, edmAmount, purchaseRef);
@@ -214,7 +320,8 @@ export class BurnReserveClient extends ContractClient {
     return {
       ...tx,
       id: e.args.id as bigint,
-      edsdAmount: e.args.edsdAmount as bigint,
+      edsdCovered: e.args.edsdCovered as bigint,
+      edsdReturned: (findEvent(tx.events, "BuybackRemainderReturned", "BurnReserve")?.args.edsdReturned as bigint) ?? 0n,
       edmBought: e.args.edmBought as bigint,
       edmBurned: e.args.edmBurned as bigint,
       priceE18: e.args.priceE18 as bigint,
@@ -248,6 +355,256 @@ export class BurnReserveClient extends ContractClient {
     };
   }
 
+  // ─── Preflight: would the call pass, and why not ────────────────────────────
+
+  /**
+   * Would `openBuyback(edsdAmount, to, ref)` pass right now, and if not, why?
+   *
+   * Two things are done, at one block:
+   *   1. the reserve's views are read and every limit is checked, in the contract's own order,
+   *      so that ALL the problems are listed with their figures, not only the first;
+   *   2. when an operator address is known (`operator`, else the client's signer), the call
+   *      itself is simulated as that address (`eth_call`). The simulation is the authority for
+   *      `ok` and `errorName`: it also sees what the views cannot (the EDSD token being paused,
+   *      a concurrent change).
+   * With no operator address only step 1 runs (`simulated: false`) and the role check is skipped.
+   */
+  async checkOpenBuyback(edsdAmount: bigint, to: Hex, ref: Hex, operator?: Hex): Promise<BuybackPreflight> {
+    const from = await this.operatorAddress(operator);
+    const blockNumber = await this.blockNumber();
+    const at = { blockTag: blockNumber };
+    const { edsd } = await this.tokenContracts();
+    const read = (m: string, ...a: unknown[]) => this.view(m, ...a, at);
+    const [
+      paused,
+      capReached,
+      minEdmPerEdsd,
+      maxBuybackAmount,
+      overdue,
+      open,
+      maxOpen,
+      maxPerPeriod,
+      used,
+      allowance,
+      periodCap,
+      periodLength,
+      available,
+      edsdPaused,
+      isOperator,
+    ] = await Promise.all([
+      read("paused"),
+      read("burnCapReached"),
+      read("minEdmPerEdsd"),
+      read("maxBuybackAmount"),
+      read("overdueBuybacks"),
+      read("openBuybacks"),
+      read("MAX_OPEN_BUYBACKS"),
+      read("MAX_BUYBACKS_PER_PERIOD"),
+      read("withdrawnInPeriod"),
+      read("periodAllowance"),
+      read("periodCap"),
+      read("periodLength"),
+      callView(edsd, "EDSD", "balanceOf", [this.address, at]),
+      callView(edsd, "EDSD", "paused", [at]),
+      from ? read("hasRole", this.roles.roleId("OPERATOR_ROLE"), from) : Promise.resolve(true),
+    ]);
+    const problems: PreflightProblem[] = [];
+    const add = (errorName: string, reason: string) => problems.push({ errorName, reason });
+    const edsdAddress = await edsd.getAddress();
+
+    if (!isOperator) add("AccessControlUnauthorizedAccount", `${from} does not hold OPERATOR_ROLE on the reserve`);
+    if (paused) add("EnforcedPause", "the reserve is paused: no buyback can be opened until the admin unpauses it");
+    if (edsdAmount === 0n) add("ZeroAmount", "the amount is zero");
+    if (to === ethers.ZeroAddress) add("ZeroAddress", "the recipient is the zero address");
+    else if (ethers.getAddress(to) === this.address || ethers.getAddress(to) === edsdAddress) {
+      add("InvalidRecipient", "the recipient is the reserve itself or the EDSD token");
+    }
+    if (ref === ethers.ZeroHash) add("ZeroReference", "the reference is zero");
+    if (capReached) add("BurnCapReached", "the burn cap is reached: burning is over");
+    if (minEdmPerEdsd === 0n) {
+      add("PriceBoundNotSet", "the admin has not set the price bound yet (setMinEdmPerEdsd)");
+    }
+    if (edsdAmount > maxBuybackAmount) {
+      add(
+        "BuybackTooLarge",
+        `${units(edsdAmount, 6)} EDSD is more than one buyback may take out (${units(maxBuybackAmount, 6)} EDSD)`
+      );
+    }
+    const overdueIds = Array.from(overdue as bigint[]);
+    if (overdueIds.length > 0) {
+      const lowest = overdueIds.reduce((a, b) => (b < a ? b : a));
+      add(
+        "BuybackOverdue",
+        `buyback ${lowest} is past its deadline: close or cancel every overdue buyback first (overdue: ${overdueIds.join(", ")})`
+      );
+    }
+    if (BigInt((open as bigint[]).length) >= maxOpen) {
+      add("TooManyOpenBuybacks", `${maxOpen} buybacks are open already: close or cancel one first`);
+    }
+    // periodAllowance is 0 with EDSD left under the cap exactly when the count limit is reached.
+    if (allowance === 0n && used < periodCap) {
+      add(
+        "TooManyBuybacksInPeriod",
+        `${maxPerPeriod} buybacks were already opened in the last ${periodLength} seconds`
+      );
+    } else if (used + edsdAmount > periodCap) {
+      add(
+        "PeriodCapExceeded",
+        `${units(used, 6)} EDSD was already opened in the last ${periodLength} seconds; ${units(edsdAmount, 6)} more ` +
+          `would pass the period cap of ${units(periodCap, 6)} EDSD (still available: ${units(allowance, 6)} EDSD)`
+      );
+    }
+    if (edsdAmount > available) {
+      add(
+        "InsufficientReserve",
+        `the reserve holds ${units(available, 6)} EDSD, less than the ${units(edsdAmount, 6)} EDSD asked for`
+      );
+    }
+    if (edsdPaused) add("EnforcedPause", "the EDSD token is paused: its transfer out of the reserve would revert");
+
+    return this.conclude("openBuyback", [edsdAmount, to, ref], from, blockNumber, problems, {});
+  }
+
+  /**
+   * Would `closeBuyback(id, edmAmount, purchaseRef)` pass right now, and if not, why? Same two
+   * steps as `checkOpenBuyback`. Also reports the least EDM the close must declare (`minEdm`),
+   * the EDM that would be pulled and burned (`edmToBurn`: `edmAmount`, or what still fits under
+   * the cap) and the EDSD that would be pulled back (`edsdToReturn`: non-zero only on the close
+   * that reaches the cap), and checks the operator's EDM / EDSD balance and allowance for them.
+   */
+  async checkCloseBuyback(id: bigint, edmAmount: bigint, purchaseRef: Hex, operator?: Hex): Promise<BuybackPreflight> {
+    const from = await this.operatorAddress(operator);
+    const blockNumber = await this.blockNumber();
+    const at = { blockTag: blockNumber };
+    const { edsd, edm } = await this.tokenContracts();
+    const read = (m: string, ...a: unknown[]) => this.view(m, ...a, at);
+    const problems: PreflightProblem[] = [];
+    const add = (errorName: string, reason: string) => problems.push({ errorName, reason });
+    const extra: { minEdm?: bigint; edmToBurn?: bigint; edsdToReturn?: bigint } = {};
+
+    const [count, capacity, isOperator] = await Promise.all([
+      read("buybackCount"),
+      read("remainingBurnCapacity"),
+      from ? read("hasRole", this.roles.roleId("OPERATOR_ROLE"), from) : Promise.resolve(true),
+    ]);
+    if (!isOperator) add("AccessControlUnauthorizedAccount", `${from} does not hold OPERATOR_ROLE on the reserve`);
+    if (id === 0n || id > count) {
+      add("UnknownBuyback", `there is no buyback ${id} (ids are 1..${count})`);
+    } else {
+      const b = toBuyback(await read("getBuyback", id));
+      if (b.state !== BuybackState.OPEN) {
+        add("BuybackNotOpen", `buyback ${id} is ${BuybackState[b.state]}, not OPEN`);
+      } else {
+        if (edmAmount === 0n) add("ZeroAmount", "the EDM amount is zero");
+        if (purchaseRef === ethers.ZeroHash) add("ZeroReference", "the purchase reference is zero");
+        if (capacity === 0n) add("BurnCapReached", "the burn cap is reached: burning is over");
+        const minEdm: bigint = await read("minEdmFor", b.edsdAmount);
+        extra.minEdm = minEdm;
+        if (edmAmount < minEdm) {
+          add(
+            "PriceAboveBound",
+            `${units(edmAmount, 18)} EDM for ${units(b.edsdAmount, 6)} EDSD is above the price bound: ` +
+              `the close must declare at least ${units(minEdm, 18)} EDM`
+          );
+        }
+        if (edmAmount !== 0n && capacity !== 0n) {
+          const edmToBurn = edmAmount > capacity ? capacity : edmAmount;
+          const edsdToReturn = edmAmount > capacity ? b.edsdAmount - (b.edsdAmount * capacity) / edmAmount : 0n;
+          extra.edmToBurn = edmToBurn;
+          extra.edsdToReturn = edsdToReturn;
+          if (from) {
+            const [edmBalance, edmAllowance, edsdFree, edsdLocked, edsdAllowance] = await Promise.all([
+              edm.getFunction("balanceOf").staticCall(from, at),
+              edm.getFunction("allowance").staticCall(from, this.address, at),
+              callView(edsd, "EDSD", "freeBalanceOf", [from, at]),
+              callView(edsd, "EDSD", "lockedOf", [from, at]),
+              callView(edsd, "EDSD", "allowance", [from, this.address, at]),
+            ]);
+            if (edmAllowance < edmToBurn) {
+              add(
+                "ERC20InsufficientAllowance",
+                `${from} approved the reserve for ${units(edmAllowance, 18)} EDM; ${units(edmToBurn, 18)} EDM is needed (approveEdm)`
+              );
+            }
+            if (edmBalance < edmToBurn) {
+              add(
+                "ERC20InsufficientBalance",
+                `${from} holds ${units(edmBalance, 18)} EDM; ${units(edmToBurn, 18)} EDM is needed`
+              );
+            }
+            if (edsdToReturn !== 0n && edsdAllowance < edsdToReturn) {
+              add(
+                "ERC20InsufficientAllowance",
+                `this close reaches the burn cap: ${units(edsdToReturn, 6)} EDSD must come back, but ${from} approved ` +
+                  `the reserve for ${units(edsdAllowance, 6)} EDSD (approveEdsd)`
+              );
+            }
+            if (edsdToReturn !== 0n && edsdFree < edsdToReturn) {
+              add(
+                edsdShortError(edsdLocked),
+                `this close reaches the burn cap: ${units(edsdToReturn, 6)} EDSD must come back, but ${from} holds ` +
+                  `${units(edsdFree, 6)} free EDSD`
+              );
+            }
+          }
+        }
+      }
+    }
+    return this.conclude("closeBuyback", [id, edmAmount, purchaseRef], from, blockNumber, problems, extra);
+  }
+
+  /**
+   * Would `cancelBuyback(id, reason)` pass right now, and if not, why? The caller must hold the
+   * buyback's whole EDSD and have approved the reserve for it; EDSD must not be paused.
+   */
+  async checkCancelBuyback(id: bigint, reason: Hex, operator?: Hex): Promise<BuybackPreflight> {
+    const from = await this.operatorAddress(operator);
+    const blockNumber = await this.blockNumber();
+    const at = { blockTag: blockNumber };
+    const { edsd } = await this.tokenContracts();
+    const read = (m: string, ...a: unknown[]) => this.view(m, ...a, at);
+    const problems: PreflightProblem[] = [];
+    const add = (errorName: string, text: string) => problems.push({ errorName, reason: text });
+
+    const [count, isOperator] = await Promise.all([
+      read("buybackCount"),
+      from ? read("hasRole", this.roles.roleId("OPERATOR_ROLE"), from) : Promise.resolve(true),
+    ]);
+    if (!isOperator) add("AccessControlUnauthorizedAccount", `${from} does not hold OPERATOR_ROLE on the reserve`);
+    if (id === 0n || id > count) {
+      add("UnknownBuyback", `there is no buyback ${id} (ids are 1..${count})`);
+    } else {
+      const b = toBuyback(await read("getBuyback", id));
+      if (b.state !== BuybackState.OPEN) {
+        add("BuybackNotOpen", `buyback ${id} is ${BuybackState[b.state]}, not OPEN`);
+      } else {
+        if (reason === ethers.ZeroHash) add("ZeroReference", "the reason is zero");
+        const edsdPaused = await callView(edsd, "EDSD", "paused", [at]);
+        if (edsdPaused) add("EnforcedPause", "the EDSD token is paused: the EDSD cannot be returned until it is unpaused");
+        if (from) {
+          const [free, locked, allowance] = await Promise.all([
+            callView(edsd, "EDSD", "freeBalanceOf", [from, at]),
+            callView(edsd, "EDSD", "lockedOf", [from, at]),
+            callView(edsd, "EDSD", "allowance", [from, this.address, at]),
+          ]);
+          if (allowance < b.edsdAmount) {
+            add(
+              "ERC20InsufficientAllowance",
+              `${from} approved the reserve for ${units(allowance, 6)} EDSD; the buyback's ${units(b.edsdAmount, 6)} EDSD is needed (approveEdsd)`
+            );
+          }
+          if (free < b.edsdAmount) {
+            add(
+              edsdShortError(locked),
+              `${from} holds ${units(free, 6)} free EDSD; the buyback's ${units(b.edsdAmount, 6)} EDSD must be returned whole`
+            );
+          }
+        }
+      }
+    }
+    return this.conclude("cancelBuyback", [id, reason], from, blockNumber, problems, {});
+  }
+
   // ─── Pauser and admin ───────────────────────────────────────────────────────
 
   /** PAUSER_ROLE: stop `openBuyback` (nothing else is affected). */
@@ -260,12 +617,32 @@ export class BurnReserveClient extends ContractClient {
     return this.send("unpause");
   }
 
-  /** Default admin: set the most EDSD one buyback may take out (never zero). */
+  /**
+   * Default admin: set the period limit — at most `newCap` EDSD opened within any
+   * `newLengthSeconds`. The cap is not zero and not below `maxBuybackAmount`; the length is
+   * MIN_PERIOD (1 hour) to MAX_PERIOD (365 days) and not shorter than `buybackWindow`.
+   * Takes effect at once and looks back: buybacks already opened count against the new limit.
+   */
+  async setPeriodLimit(newCap: bigint, newLengthSeconds: number): Promise<TxResult> {
+    return this.send("setPeriodLimit", newCap, newLengthSeconds);
+  }
+
+  /**
+   * Default admin: set the price bound — the least EDM base units (18 decimals) a close must
+   * declare per one whole EDSD. Example: EDM may cost at most 0.25 EDSD → 4 EDM per EDSD → 4e18.
+   * Never zero (the bound cannot be removed). MUST be called once after deployment: until then
+   * `openBuyback` reverts `PriceBoundNotSet`. Applies to every close from now on.
+   */
+  async setMinEdmPerEdsd(newMin: bigint): Promise<TxResult> {
+    return this.send("setMinEdmPerEdsd", newMin);
+  }
+
+  /** Default admin: set the most EDSD one buyback may take out (never zero, never above `periodCap`). */
   async setMaxBuybackAmount(newMax: bigint): Promise<TxResult> {
     return this.send("setMaxBuybackAmount", newMax);
   }
 
-  /** Default admin: set the seconds a buyback has to be closed or cancelled (1 hour to 90 days). */
+  /** Default admin: set the seconds a buyback has to be closed or cancelled (1 hour to 90 days, never longer than `periodLength`). */
   async setBuybackWindow(seconds: number): Promise<TxResult> {
     return this.send("setBuybackWindow", seconds);
   }
@@ -276,5 +653,73 @@ export class BurnReserveClient extends ContractClient {
     const e = findEvent(tx.events, "SweptAfterCap", "BurnReserve");
     if (!e) throw new Error(`sweepAfterCap: transaction ${tx.txHash} has no SweptAfterCap event`);
     return { ...tx, amount: e.args.edsdAmount as bigint };
+  }
+
+  // ─── Internal ───────────────────────────────────────────────────────────────
+
+  private async blockNumber(): Promise<number> {
+    const provider = this.runner.provider;
+    if (!provider) throw new Error("the runner has no provider");
+    return provider.getBlockNumber();
+  }
+
+  /** The address a preflight simulates as: the one given, else the client's signer, else none. */
+  private async operatorAddress(operator?: Hex): Promise<Hex | undefined> {
+    if (operator !== undefined) return ethers.getAddress(operator);
+    const signer = this.runner as ethers.Signer;
+    return typeof signer.getAddress === "function" ? signer.getAddress() : undefined;
+  }
+
+  /**
+   * Finish a preflight: simulate the call as the operator (when known) and let the simulation
+   * decide `ok` and `errorName`; the problems found from the views explain it.
+   */
+  private async conclude(
+    method: string,
+    args: unknown[],
+    from: Hex | undefined,
+    blockNumber: number,
+    problems: PreflightProblem[],
+    extra: { minEdm?: bigint; edmToBurn?: bigint; edsdToReturn?: bigint }
+  ): Promise<BuybackPreflight> {
+    const first = problems[0];
+    if (!from) {
+      return {
+        ok: problems.length === 0,
+        errorName: first ? first.errorName : "",
+        reason: first ? first.reason : "",
+        problems,
+        simulated: false,
+        ...extra,
+      };
+    }
+    const provider = this.runner.provider!;
+    const data = this.contract.interface.encodeFunctionData(method, args);
+    let simulationError: DecodedError | null | undefined;
+    let raw: unknown;
+    let passed = false;
+    try {
+      // Through the provider: a Signer refuses a `from` other than itself.
+      await provider.call({ to: this.address, from, data, blockTag: blockNumber });
+      passed = true;
+    } catch (error) {
+      if (extractRevertData(error) === null && (error as { code?: unknown } | null)?.code !== "CALL_EXCEPTION") throw error;
+      raw = error;
+      simulationError = decodeError(error);
+    }
+    if (passed) {
+      return { ok: true, errorName: "", reason: "", problems, simulated: true, ...extra };
+    }
+    // The simulation reverted. Name its error; explain it with the matching view-level problem.
+    const errorName = simulationError ? simulationError.name : first ? first.errorName : "revert";
+    const explained = problems.find((x) => x.errorName === errorName) ?? (simulationError ? undefined : first);
+    const reason = explained
+      ? explained.reason
+      : simulationError
+        ? `the call would revert: ${simulationError.message}`
+        : `the call would revert: ${raw instanceof Error ? raw.message : String(raw)}`;
+    // Keep the contract's order: the simulation's error first.
+    const ordered = explained ? [explained, ...problems.filter((x) => x !== explained)] : problems;
+    return { ok: false, errorName, reason, problems: ordered, simulated: true, simulationError, ...extra };
   }
 }

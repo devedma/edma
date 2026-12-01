@@ -52,20 +52,24 @@ const OUTCOME_MEANING = {
 };
 /**
  * Every reason code the contracts emit with a verdict, and what it means.
- * The E_* codes of the gate are listed in IPoVGate.verify; the last two are TradeSettlement's.
+ * The E_* codes of the gate are listed in IPoVGate.verify; E_ORDER_NOT_FUNDED and
+ * E_MILESTONE_FROZEN are TradeSettlement's, E_WINDOW_ALREADY_MINTED is EnergyApplication's
+ * (these three are answered by the application itself: the gate is not asked).
  */
 exports.REASONS = {
     PASS: "the claim was verified and its record written",
     E_SCHEMA_NOT_FOUND: "the schema does not exist or was deactivated",
     E_FACT_TYPE_NOT_ALLOWED: "the application is not allowed, right now, to use the schema's shared fact type",
     E_INSUFFICIENT_ATTESTATIONS: "fewer attestations than the schema requires",
-    E_SIG_INVALID: "a signature does not recover to the attestor named in the attestation",
+    E_SIG_INVALID: "a signature does not recover to the attestor named in the attestation (wrong key, another claim, or signed for another consumer contract)",
     E_ATTESTOR_UNKNOWN: "a signer is not admitted as an attestor of this application",
+    E_ATTESTOR_NOT_NETWORK_APPROVED: "a signer is not approved by the network for the schema's shared fact type (PoVRegistry.setFactTypeAttestor)",
     E_ATTESTOR_NOT_ACTIVE: "an attestor is suspended or revoked (in the application or network-wide)",
     E_ROLE_NOT_ASSIGNED: "an attestor does not hold the role it signed as",
     E_NOT_YET_VALID: "an attestation was issued after the block that verifies it (issuedAt is in the future)",
     E_EXPIRED_ATTESTATION: "an attestation has expired",
     E_STALE_ATTESTATION: "an attestation is older than the schema allows",
+    E_SIGNED_WHILE_INACTIVE: "an attestation was issued before the start of the attestor's current active period (before its admission, or during a suspension)",
     E_DUPLICATE_ATTESTOR: "the same attestor signed twice",
     E_SAME_ORG_DUPLICATE: "two attestors of the same organisation signed",
     E_QUORUM_MISSING: "a role the schema requires is not covered by a distinct attestation",
@@ -73,6 +77,7 @@ exports.REASONS = {
     E_FACT_ALREADY_CLAIMED: "this fact was already used for the same purpose (one-claim)",
     E_ORDER_NOT_FUNDED: "the order is not funded",
     E_MILESTONE_FROZEN: "the milestone is frozen",
+    E_WINDOW_ALREADY_MINTED: "this exact meter window of the device was already minted",
 };
 /** "PASS", "FAIL_SIG", ...; "UNKNOWN(n)" for a value the enum does not have. */
 function outcomeName(outcome) {

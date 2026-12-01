@@ -2,7 +2,7 @@
 // TradeSettlement wired the way production would be. Not a test file.
 const { ethers } = require("hardhat");
 const { time } = require("@nomicfoundation/hardhat-network-helpers");
-const { signAttestation } = require("./attestation");
+const { signAttestation, setDefaultConsumer } = require("./attestation");
 
 const id = (s) => ethers.id(s);
 const u = (n) => ethers.parseUnits(String(n), 6);
@@ -51,7 +51,7 @@ const MAX_AGE_ARRIVAL = 3600;
 
 const PO_TOTAL = u(300000);
 
-/// Delay of a default-admin transfer on EDSD and TradeSettlement in the tests (two days).
+/// Delay of a default-admin transfer on EDSD, FeeRouter and TradeSettlement in the tests (two days).
 const ADMIN_DELAY = 2 * 24 * 3600;
 
 function standardMilestones() {
@@ -80,7 +80,7 @@ async function deployFixture() {
   await registry.connect(admin).setGate(await gate.getAddress());
 
   const edsd = await (await ethers.getContractFactory("EDSD")).deploy(admin.address, ADMIN_DELAY);
-  const feeRouter = await (await ethers.getContractFactory("FeeRouter")).deploy(admin.address);
+  const feeRouter = await (await ethers.getContractFactory("FeeRouter")).deploy(admin.address, ADMIN_DELAY);
 
   // The trade application: its own space, owner, schemas and attestors.
   await registry.connect(admin).registerFactType(FACT_BOL, true);
@@ -98,6 +98,15 @@ async function deployFixture() {
     burnReserve.address
   );
   await registry.connect(appOwner).setConsumer(TRADE_APP, await settlement.getAddress(), true);
+  // Attestations are signed for one consumer: for trade claims that is the settlement contract.
+  await setDefaultConsumer(gate, TRADE_APP, settlement);
+  // Shared fact type: the network registers its purposes and approves the keys that attest it.
+  for (const purpose of [ON_BOARD, CUSTOMS, ARRIVAL_QA]) {
+    await registry.connect(admin).registerFactPurpose(FACT_BOL, purpose);
+  }
+  for (const key of [carrier, broker, qaLab, port, portLab]) {
+    await registry.connect(admin).setFactTypeAttestor(FACT_BOL, key.address, true);
+  }
 
   const schema = (requiredRoles, maxAgeSeconds, purpose) => ({
     requiredRoles,
@@ -186,7 +195,8 @@ async function claimFor(f, orderId, milestoneId, opts = {}) {
 }
 
 /// Genuine evidence for a milestone: the claim plus attestations from the schema's attestors.
-/// opts: povHash, factHash, issuedAt, expiresAt, signers ([[signer, role], ...]), schemaId, appId, subject.
+/// opts: povHash, factHash, issuedAt, expiresAt, signers ([[signer, role], ...]), schemaId, appId, subject,
+/// consumer (who will call gate.verify; default: the settlement contract for trade claims).
 async function evidenceFor(f, orderId, milestoneId, opts = {}) {
   const claim = await claimFor(f, orderId, milestoneId, opts);
   const now = await time.latest();
@@ -195,7 +205,7 @@ async function evidenceFor(f, orderId, milestoneId, opts = {}) {
   const signers = opts.signers ?? f.signersOf[claim.schemaId];
   const attestations = [];
   for (const [signer, role] of signers) {
-    attestations.push(await signAttestation(signer, f.gate, claim, role, issuedAt, expiresAt));
+    attestations.push(await signAttestation(signer, f.gate, claim, role, issuedAt, expiresAt, opts.consumer));
   }
   return { claim, attestations, povHash: claim.povHash, factHash: claim.factHash };
 }

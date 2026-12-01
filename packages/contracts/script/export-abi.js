@@ -7,7 +7,7 @@
 //     | sed -n '/^=====EDMA-ABI-BEGIN=====$/,/^=====EDMA-ABI-END=====$/p' | sed '1d;$d' \
 //     > ../edma-explorer/frontend/src/lib/abi.json
 //
-// Output: { contracts: { <Contract>: { layer } },
+// Output: { contracts: { <Contract>: { layer, artifacts: [{ name, source }] } },
 //           functions: { <4-byte selector>: { name, sig, contracts[], inputs[], outputs[], view } },
 //           events:    { <topic0>:          { name, sig, contracts[], inputs[] } },
 //           errors:    { <4-byte selector>: { name, sig, contracts[], inputs[] } },
@@ -24,9 +24,15 @@
 
 const hre = require("hardhat");
 
+// `contracts.<Contract>.artifacts` records which compiled artifacts the entry was built from
+// (contract name and source file), so a reader can tell which EDM mock "MockEDM" stands for.
+// Members a contract inherits (PermanentAdmin, AccessControlDefaultAdminRules, Pausable…) are in
+// its artifact's ABI, so they are exported without being listed here.
+
 // The current contract set, by layer. `artifacts` lists the compiled contracts whose ABIs are
 // merged under the exported name when it differs from the artifact (the devnet deploys one of the
-// EDM test tokens under the name MockEDM).
+// EDM test tokens under the name MockEDM). `optional: true` exports whichever of them exist in
+// this build (at least one must) instead of failing on a mock that was removed or renamed.
 const CONTRACTS = [
   { name: "PoVRegistry", layer: "pov" },
   { name: "OneClaimLedger", layer: "pov" },
@@ -35,7 +41,8 @@ const CONTRACTS = [
   { name: "TradeSettlement", layer: "settlement" },
   { name: "FeeRouter", layer: "economics" },
   { name: "BurnReserve", layer: "economics" },
-  { name: "MockEDM", layer: "economics", artifacts: ["MockBurnableEDM", "MockBridgedEDM"] },
+  { name: "EdmSink", layer: "economics" },
+  { name: "MockEDM", layer: "economics", artifacts: ["MockBridgedEDM", "MockBurnableEDM"], optional: true },
   { name: "EnergyLedger", layer: "energy" },
   { name: "EnergyCertificate", layer: "energy" },
   { name: "EnergyApplication", layer: "energy" },
@@ -106,10 +113,12 @@ async function main() {
   const out = { contracts: {}, functions: {}, events: {}, errors: {}, enums: {} };
   const declaredEnums = new Map();
   const seenBuildInfo = new Set();
-  for (const { name: contract, layer, artifacts } of CONTRACTS) {
-    out.contracts[contract] = { layer };
+  for (const { name: contract, layer, artifacts, optional } of CONTRACTS) {
+    out.contracts[contract] = { layer, artifacts: [] };
     for (const artifactName of artifacts || [contract]) {
+      if (optional && !(await hre.artifacts.artifactExists(artifactName))) continue;
       const artifact = await hre.artifacts.readArtifact(artifactName);
+      out.contracts[contract].artifacts.push({ name: artifact.contractName, source: artifact.sourceName });
       const buildInfo = await hre.artifacts.getBuildInfo(`${artifact.sourceName}:${artifact.contractName}`);
       if (buildInfo && !seenBuildInfo.has(buildInfo.id)) {
         seenBuildInfo.add(buildInfo.id);
@@ -141,6 +150,9 @@ async function main() {
           });
         }
       }
+    }
+    if (out.contracts[contract].artifacts.length === 0) {
+      throw new Error(`no artifact found for ${contract} (looked for ${(artifacts || [contract]).join(", ")})`);
     }
   }
 

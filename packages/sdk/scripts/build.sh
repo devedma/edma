@@ -9,9 +9,14 @@
 #   packages/sdk/dist/                      the package (js, d.ts, source maps)
 #   packages/contracts/test/sdk/dist/       a copy of the js, for the Hardhat tests
 #
-# The second copy exists because scripts/docker-hardhat.sh mounts only packages/contracts into
-# its container: packages/sdk is not visible to the tests, so they `require("./dist")`.
-# Run this script after every change under packages/sdk/src, before running the tests.
+# The second copy is for a test container that holds only packages/contracts. When
+# scripts/docker-hardhat.sh mounts packages/sdk (EDMA_SDK_DIR), the tests load packages/sdk/dist
+# itself.
+#
+# Both outputs carry SOURCE_SHA256: the SHA-256 of src/*.ts concatenated in byte order of the
+# file names. The test loader (packages/contracts/test/sdk/_sdk.js) recomputes it from the
+# sources and refuses to run against a build made from other sources. So: run this script after
+# every change under packages/sdk/src — if you forget, the tests say so instead of passing.
 #
 # Usage:
 #   packages/sdk/scripts/build.sh            build
@@ -55,7 +60,7 @@ docker run --rm \
     cp dist/* /out-sdk/
     cp dist/*.js /out-test/
     # Fingerprint of the sources this build was made from.
-    cat $(ls src/*.ts | sort) | sha256sum | cut -d" " -f1 > /out-sdk/SOURCE_SHA256
+    cat $(ls src/*.ts | LC_ALL=C sort) | sha256sum | cut -d" " -f1 > /out-sdk/SOURCE_SHA256
     cp /out-sdk/SOURCE_SHA256 /out-test/SOURCE_SHA256
     echo "built $(ls dist/*.js | wc -l | tr -d " ") modules (source $(cut -c1-12 /out-sdk/SOURCE_SHA256))"
   '

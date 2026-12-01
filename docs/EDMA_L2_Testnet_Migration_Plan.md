@@ -1,6 +1,7 @@
 # EDMA L2 — Public Testnet Migration Plan (local devnet → Sepolia)
 
-Status: research and plan only. Nothing in the workspace was changed.
+Status: research and plan only. Nothing in the workspace was changed by the research.
+Addendum of 2026-12-01 (afternoon): section 9 says what the protocol contracts need when they are deployed on the testnet, after the internal review changed them. It was written by reading the contracts and the deploy script; nothing in it was run. Sections 1 to 8 are the original research and are unchanged except where a line says "addendum".
 Research date: 2026-12-01. Every version, date and address below was read from a primary source on that date unless it is listed in section 8.2 "Not verified".
 Marking used in the text: **[C]** = confirmed in a primary source (section 8.1), **[U]** = not verified (section 8.2).
 
@@ -102,7 +103,7 @@ Contract-release changes that matter to the application's messenger export path 
 
 Items the application team must check (found by reading the workspace):
 
-- `edma-contracts/packages/contracts/hardhat.config.js` compiles with solc 0.8.24, `evmVersion: "cancun"`, `viaIR`; that bytecode runs unchanged on a Karst chain. It hard-codes `chainId: 741` in two networks; `edma-explorer/envs/*.env` hard-code 741 as well.
+- `edma-contracts/packages/contracts/hardhat.config.js` compiles with solc 0.8.24, `evmVersion: "cancun"`, `viaIR`; that bytecode runs unchanged on a Karst chain. It hard-codes `chainId: 741` in two networks; `edma-explorer/envs/*.env` hard-code 741 as well. *Addendum: as read on the afternoon of 2026-12-01 the config also has `edma_testnet` (7410) and `edma_mainnet` (7411), which take their RPC URL and deployer key from the environment; the in-process test network is still 741.*
 - Check the largest deployment transaction against the 16,777,216 gas cap.
 - EIP-712 domains using `block.chainid` follow the new id automatically; every off-chain signer, SDK constant and dashboard config does not.
 - The local template enables the governance-token predeploy and renames it "EDMA Governance Token / EDM". op-deployer sets `EnableGovernance: false`. If anything depends on the token at `0x4200000000000000000000000000000000000042`, say so now; the planned L2-native token should be an ordinary deployed contract (section 2.5).
@@ -141,7 +142,7 @@ Fee scalars: op-deployer standard values are `basefeeScalar` 1368 and `blobbasef
 - **ETH:** `bridgeETH` / `bridgeETHTo` on `L1StandardBridge`, or a plain ETH transfer from an EOA to the `L1StandardBridge` proxy **[C]**.
 - **Existing L1 token → L2:** create the L2 representation with the L2 predeploy `OptimismMintableERC20Factory` `0x4200000000000000000000000000000000000012`, `createOptimismMintableERC20(address l1Token, string name, string symbol)`; then `approve` + `bridgeERC20To` on L1 **[C]**. Fee-on-transfer and rebasing tokens are not supported **[C]**. `bridgeERC20` reverts when called by a contract; contracts and Safes use `bridgeERC20To` **[C]**.
 - **New L2-native token → L1:** the bridge is symmetric: the native token is locked in `L2StandardBridge` (`0x4200000000000000000000000000000000000010`) and an `IOptimismMintableERC20` representation whose `remoteToken()` is the L2 token is minted on L1 **[C]**. Create that representation with the chain's **L1** `OptimismMintableERC20Factory` (a per-chain L1 contract, version 1.11.0 in v10; address in op-deployer `state.json`) **[C for the contract's existence; U for the exact call sequence]**. The L2-native token itself needs no special interface.
-- **Arbitrary messages (the application's export path):** L2 `L2CrossDomainMessenger.sendMessage(target, message, minGasLimit)` → `L2ToL1MessagePasser` → prove on `OptimismPortal` against a dispute game → wait → `finalizeWithdrawalTransaction`, which relays through the `L1CrossDomainMessenger` proxy **[C]**. Somebody must send the prove and finalize transactions on L1; nothing relays automatically in this direction **[C]**. Stream F delivers a small relayer script.
+- **Arbitrary messages (the application's export path):** L2 `L2CrossDomainMessenger.sendMessage(target, message, minGasLimit)` → `L2ToL1MessagePasser` → prove on `OptimismPortal` against a dispute game → wait → `finalizeWithdrawalTransaction`, which relays through the `L1CrossDomainMessenger` proxy **[C]**. Somebody must send the prove and finalize transactions on L1; nothing relays automatically in this direction **[C]**. Stream F delivers a small relayer script. *Addendum: a relayer now exists in the contracts repository, `packages/contracts/script/relay/`; it has run on the local devnet only (section 9.5).*
 - **SuperchainERC20 / interop:** not relevant. The interop cluster is for Standard-charter Superchain chains that share an L1 ProxyAdmin owner **[C]**. Keep `useInterop = false`.
 
 ### 2.6 Explorer (Blockscout)
@@ -333,6 +334,7 @@ Each test records L1 and L2 transaction hashes in the stream-K report.
 | T6 | Batch posting cost over 24 h | L1 balance of the batcher at t and t+24 h; count batcher txs; `op_batcher_*` metrics (`blob_used_bytes`, throttle intensity 0) | cadence = one tx per channel duration; cost recorded; weekly projection inside the H9 budget |
 | T7 | Deliberate sequencer restart | (a) orderly stop/start per runbook; (b) kill op-node and op-reth containers ungracefully | unsafe head resumes without reorg in (a); in (b) any reorg depth is recorded and safe head catches up; replica follows; batcher resumes without nonce errors |
 | T8 | Arbitrary L2→L1 message (the application's export path) | app calls `L2CrossDomainMessenger.sendMessage`; relayer script proves and finalizes; target on L1 checks `xDomainMessageSender` | message executed on L1 exactly once; a deliberately under-gassed message stays retryable and succeeds on replay |
+| T8b | *(addendum)* The PoV export itself, with the fixed contracts | `PoVExporter.exportRecord`, `exportAttestors` (also for a record with 16 attestors), then `PoVGate.revoke` and `exportStatus`; `script/relay` proves and finalizes each | `PoVMirror` matches the L2 gate field by field; the revoked record reads REVOKED on L1; `isStatusStale` is false afterwards; gas used inside the mirror is recorded against the exporter's floors (450,000 / 100,000 / 1,200,000); section 9.5 |
 | T9 | Explorer completeness | compare explorer lists with on-chain events | deposits, withdrawals, batches, dispute games present and correct |
 | T10 | Edge security | from an external host: call `admin_*`, `debug_*`, `engine_*`, op-node RPC, metrics; exceed the rate limit | all refused; limits enforced |
 | T11 | Chain config sanity | `rollup.json` forks; `eth_chainId`; `cast call` SystemConfig getters (`gasLimit()`, scalars, `owner()`), portal delays, `respectedGameType()`, role addresses = intent | all match the intent; owners are the Safes |
@@ -420,3 +422,89 @@ All accessed on 2026-12-01.
 17. That reproducible prestate builds are unreliable under arm64 emulation (no platform statement in the docs).
 18. Nethermind as an alternative execution client is listed as supported by the docs but was not evaluated; kona-node was excluded on the strength of its own release notes.
 19. Open pull requests in `ethereum-lists/chains` claiming the candidate chain ids were not checked.
+
+---
+
+## 9. Addendum: deploying the protocol contracts on the testnet (after the internal review of 2026-12-01)
+
+Sections 1 to 8 are about the chain. This section is about the EDMA contracts that are deployed on it (stream I). The internal review of 2026-12-01 changed constructors and added setup steps without which the deployed system does nothing: a schema cannot be created, no attestation is accepted, no buyback can be opened, no serial is accepted. The reference for the contracts is `EDMA_L2_Specification.md` (draft 0.6); for the script, the header of `packages/contracts/script/Deploy.s.js`.
+
+Marking in this section: **[R]** = read in the contracts or in `script/lib/deploy.js` / `script/Deploy.s.js` / `hardhat.config.js` on 2026-12-01 at about 14:05 EET, while those scripts were still being changed by another work stream; **[N]** = not established, needs a decision or a check. Nothing here was run.
+
+### 9.1 What the deployment now has to set
+
+| What | Who can do it | Without it | In the deploy script **[R]** |
+|---|---|---|---|
+| Register each shared fact type (`BILL_OF_LADING`, `METER_WINDOW`, `REGISTRY_SERIAL`) and allow the trade and energy applications for them | network admin | no global schema can be created | done |
+| **Register every purpose of each shared fact type** (`registerFactPurpose`) **before** the schema that uses it: ON_BOARD, CUSTOMS, ARRIVAL_QA, DELIVERY on `BILL_OF_LADING`; ETT_MINT on `METER_WINDOW`; GRO_ISSUE and CLE_BIND on `REGISTRY_SERIAL` | network admin | `setSchema` reverts `SchemaPurposeNotRegistered`. Registration is permanent | done, before the schemas |
+| **Approve every attestor key for the fact type it attests** (`setFactTypeAttestor`), in addition to the application admitting it (`admitAttestor`) | network admin approves; application owner admits | every claim fails with `E_ATTESTOR_NOT_NETWORK_APPROVED` | done only for the demo attestors, and those only on local chains. **On the testnet the script admits and approves nobody**: real attestors are admitted and approved afterwards, by the Safe (section 9.3) |
+| `BurnReserve` constructor: `maxBuybackAmount`, `buybackWindow`, **`periodCap`, `periodLength`**, with `maxBuybackAmount ≤ periodCap` and `buybackWindow ≤ periodLength` | deployer | the constructor reverts | from `BURN_MAX_BUYBACK_EDSD` (default 50,000), `BURN_BUYBACK_WINDOW_SECONDS` (default 7 days), `BURN_PERIOD_CAP_EDSD` (default 50,000, or the buyback bound if larger), `BURN_PERIOD_SECONDS` (default 30 days) |
+| **The reserve's price bound** (`setMinEdmPerEdsd`): least EDM per EDSD a buyback may be closed at | burn admin | `openBuyback` reverts `PriceBoundNotSet` | from `BURN_MIN_EDM_PER_EDSD`; no default on a public network |
+| **Registry allow-list** of the energy application (`setRegistryAllowed`) | energy admin | carbon claims and serial bindings revert `RegistryNotAllowed` | from `ENERGY_REGISTRIES` (default I-REC, VERRA, GOLD-STANDARD; the id of NAME is `keccak256("registry.NAME")`) |
+| **Energy-programme allow-list** (`setEnergyProgramme`) | energy admin | a CLE can only be minted unlabelled | from `ENERGY_PROGRAMMES` (default REC, I-REC, GO; the id of NAME is `keccak256("NAME")`) |
+| `FeeRouter(admin, adminDelay)`: now under the same admin rules as the other contracts | deployer | — | done |
+| The EDM token address | deployer | — | `EDM_ADDRESS`, required on a public network (no mock EDM is deployed there). **[N]** which token: there is no bridged EDM on the testnet until stream F creates one (section 2.5) |
+
+The default values in the right-hand column are the script's, not decisions. The owner has not fixed the testnet's admin delay, price bound, period cap and length, or the registry and programme lists (specification O-12, O-14).
+
+### 9.2 The admin must be a Safe with a non-zero delay: what the script enforces
+
+Decision D-17 names a multisig (Safe) as admin. The contracts cannot check that, and their constructors accept a zero delay. The check is in the deploy script **[R]**. On any chain other than 741 and Hardhat's 31337 it refuses the deployment, before sending anything, when:
+
+1. `ADMIN_DELAY` is 0 or unset;
+2. the final admin (`ADMIN_ADDRESS`, or the deployer if it is not given) has no code on the L2, unless `ALLOW_EOA_ADMIN=1` is set;
+3. the demo attestors would be admitted (`EDMA_DEMO_ATTESTORS=true`);
+4. `EDM_ADDRESS` is not given;
+5. `BURN_MIN_EDM_PER_EDSD` is not given.
+
+It also refuses a guardian that is the same account as the admin. `test/deploy/Deploy.test.js` tests the five refusals (not run for this addendum).
+
+What this does and does not give:
+
+- The check is "the admin address has code", not "the admin is a Safe". Any contract passes. `ALLOW_EOA_ADMIN=1` switches the check off. Whoever runs the deployment must confirm that `ADMIN_ADDRESS` is the intended Safe.
+- **The Safe must exist on the L2 (chain 7410)**, because that is where the protocol contracts live and where the script looks for code. Section 8.2 item 7 lists as not verified whether Safe contracts exist on a fresh op-deployer L2, and H6 says "a Safe only after Safe contracts are confirmed on the new L2". This has to be settled before the contracts can be deployed with the rails on: **[N]**.
+- The deployer key wires everything as admin and only then starts the hand-over: `beginDefaultAdminTransfer` on `EDSD`, `FeeRouter`, `TradeSettlement`, `BurnReserve` and `EnergyApplication`, `transferNetworkAdmin` on `PoVRegistry`, and `transferApplication` of both applications (to `APP_OWNER_ADDRESS`, default the admin). **Until the Safe accepts, the deployer key is still the admin of everything.** The five `acceptDefaultAdminTransfer` calls are possible only after `ADMIN_DELAY` seconds; `acceptNetworkAdmin` and the two `acceptApplication` calls have no delay.
+- `EnergyLedger` and `EnergyCertificate` keep the deployer as their immutable admin; its one power (naming the energy application) is used up during the deployment.
+- Without `OPERATOR_ADDRESS` the deployer key keeps the operator roles of `TradeSettlement`, `EnergyApplication` and `BurnReserve` and the EDSD redeemer role after the hand-over. One `GUARDIAN_ADDRESS` receives the registry's guardian role and every `PAUSER_ROLE`. `TREASURY_ADDRESS` and `GUARDIAN_ADDRESS` have no default on a network with a single configured key.
+
+### 9.3 Steps after the script, for the Safe (additions to section 4)
+
+| # | Human action | Hand back |
+|---|---|---|
+| H14 | Decide and give to the deployment: `ADMIN_ADDRESS` (the L2 Safe), `ADMIN_DELAY`, `TREASURY_ADDRESS`, `GUARDIAN_ADDRESS`, `OPERATOR_ADDRESS`, `EDM_ADDRESS`, `BURN_MIN_EDM_PER_EDSD`, the three other reserve limits, the registry and programme lists. | the values (addresses and numbers; no keys) |
+| H15 | After the deployment and after `ADMIN_DELAY`: from the Safe, `acceptDefaultAdminTransfer` on the five contracts, `PoVRegistry.acceptNetworkAdmin`, and `acceptApplication` for the trade and the energy application. Agents prepare the transactions as Safe Transaction Builder JSON with a simulation. | executed tx hashes; then `defaultAdmin()`, `networkAdmin()` and `applicationOwner()` read back |
+| H16 | For each real attestor: `admitAttestor` (application owner) and `setFactTypeAttestor` for each shared fact type it attests (network admin). Both are the Safe after H15. | attestor addresses, organisation ids, roles |
+| H17 | Fund the relayer key on Sepolia (section 9.5) and, when one exists, the keeper. | funding tx hashes |
+
+Two consequences for whoever produces attestations on the testnet **[R]**: an attestation must be signed with the address of the consumer contract (`TradeSettlement` or `EnergyApplication` of this deployment), and its `issuedAt` must not be earlier than the block time at which the attestor was admitted. Attestations made for the devnet, or before admission, fail.
+
+### 9.4 Verification additions (section 6)
+
+- T11 (chain config sanity) gains a contracts part: `defaultAdmin()` of the five contracts and `networkAdmin()` equal the Safe; `defaultAdminDelay()` equals the intended delay; `minEdmPerEdsd()`, `periodCap()`, `periodLength()`, `maxBuybackAmount()` and `buybackWindow()` equal the intended values; every purpose reads `isFactPurposeRegistered`; the allowed registries and programmes read true. The deploy script reads its own wiring back at the end (`verifyWiring`) **[R]**; that the read-back covers each of these was not checked line by line.
+- T8b in section 6.
+
+### 9.5 Exported records on Sepolia: real delays
+
+On the local devnet the whole export path took 59 seconds, because the devnet's dispute game has no challenge clock (`script/relay/README.md`). On Sepolia a record, and a revocation, reach `PoVMirror` only after the delays the testnet is deployed with:
+
+- With the standard OP Stack values (game clock 3.5 days, game finality delay 3.5 days, proof maturity 7 days) the relayer's README gives **about 7 days** from proposal to finalization.
+- With the minimum delays that op-contracts v10 allows per chain (section 1, R1; D1, D5) this plan estimates **at least 4 days**.
+- Before either, the export must wait for the proposer's next proposal covering its L2 block (`--proposal-interval`, 1 hour in section 5.2) and for the batcher's channel.
+
+Which of these applies is decision D5 together with D1. The relayer reads the values from the contracts and prints them.
+
+What follows for the plan:
+
+- **A revocation takes as long as a record.** A record exported while VALID and revoked on L2 one hour later reads VALID on L1 for days. Any L1 consumer tested on the testnet must be tested with that in mind (the example escrow's `releaseDelay`).
+- **Nothing sends revocations by itself.** A keeper is needed: watch `RecordRevoked`, call `PoVExporter.exportStatus` for records where `isStatusStale` is true, relay. For the testnet a scheduled run of the relayer (`--all-pending --no-wait`, hourly) after a script that sends the stale statuses is enough. Who runs it and who pays the L1 gas in the long term is open (specification O-20) **[N]**.
+- **Run the relayer from a scheduler, not as a week-long process**; all its state is on chain.
+- **Check the relayer against the deployed release first.** Its ABI fragments are those of the October 2024 contracts; the README names the views that moved to the `AnchorStateRegistry` in later releases. `--status` exercises every read without sending anything. Section 2.3 lists the messenger changes of v9/v10 (a failed L1 call now reverts the finalization and stays retryable; changed relay gas constants), which change what the relayer sees on a failed message **[N]**.
+- **Re-measure the exporter's gas floors** against the L1 messenger of the deployed release. They are constants in `PoVExporter` (450,000 / 100,000 / 1,200,000), sized from a mock; the only measurement through a real messenger is from the devnet with the earlier contracts. If a floor is too low on the deployed release, the fix is a new exporter and mirror.
+- **L1 gas of one export**, from the devnet: prove about 215,000; finalize 244,000 to 449,000 used, with gas limits of 1.1 to 2.1 million needed; plus about 214,000 once per game if the relayer has to resolve it. Add this to the H9 budget for however many exports the test plan contains.
+- **A pause of the rollup's L1 contracts stops every export, revocations included.** On EDMA's own testnet the pause belongs to the Guardian Safe (D3, D9). The alert drill (T12) should include: pause, revoke a record on L2, observe that L1 still reads VALID, unpause, relay.
+- The archive requirement of the L2 node (section 5.2) also serves the relayer: it asks `eth_getProof` at the game's L2 block, which is minutes to hours old.
+
+### 9.6 Order within the schedule (section 5.4)
+
+The contracts can be deployed as soon as the chain produces blocks and the L2 Safe exists. Because the first export needs days to arrive, send it on the same day as T2 and T4 (day 4), and send the revocation of T8b immediately after the first record is finalized, so that both cycles fit before sign-off.
+

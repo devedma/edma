@@ -8,8 +8,58 @@ import {PoVTypes} from "../libraries/PoVTypes.sol";
 ///         attestors. An application's attestors count only for that application's schemas
 ///         (spec P-15, P-16). The network keeps a floor: every attestor has an organisation,
 ///         public figures, and can be suspended network-wide in an emergency (P-18).
+///
+///         Shared ("global") facts are the one place where an application's choices reach other
+///         applications, so there the network admin decides three things, not the application:
+///         which applications may use the fact type (`setFactTypeApplication`), which purposes
+///         exist for it (`registerFactPurpose`) and which attestor keys may attest it
+///         (`setFactTypeAttestor`). Local schemas need none of this.
+/// @dev This interface declares every external function, event and custom error of PoVRegistry.
 interface IPoVRegistry {
+    // ─── Errors ─────────────────────────────────────────────────────────────────
+    /// @dev Same signature as in IPoVGate.
+    error NotNetworkAdmin(address caller);
+    error NotPendingNetworkAdmin();
+    error NotApplicationOwner();
+    error NotPendingApplicationOwner();
+    error NotGate();
+    error NotAuthorizedToRegister();
+    error ZeroAddress();
+    error ZeroValue();
+    error GateAlreadySet();
+    error ApplicationExists();
+    error ApplicationNotFound();
+    /// @dev Same signature as in IPoVGate.
+    error SchemaNotFound(bytes32 appId, bytes32 schemaId);
+    error SchemaNotActive();
+    error SchemaNoRequiredRoles();
+    /// @dev More required roles than a claim can carry attestations (`MAX_ATTESTATIONS`).
+    error SchemaTooManyRoles();
+    error SchemaZeroRole();
+    error SchemaDuplicateRole();
+    error SchemaMinAttestationsTooLow();
+    /// @dev `minAttestations` above `MAX_ATTESTATIONS`: no claim could ever satisfy the schema.
+    error SchemaMinAttestationsTooHigh();
+    error SchemaMaxAgeTooLow();
+    error SchemaZeroFactType();
+    error SchemaZeroPurpose();
+    error SchemaFactTypeNotRegistered();
+    error SchemaFactTypeNotAllowed();
+    /// @dev A `globalFact` schema whose (factType, purpose) the network admin has not registered.
+    error SchemaPurposeNotRegistered();
+    error SchemaExists();
+    error AttestorAlreadyAdmitted();
+    error AttestorNotFound();
+    error AttestorNoRoles();
+    error AttestorIsRevoked();
+    error InvalidAttestorStatus();
+
     // ─── Events ─────────────────────────────────────────────────────────────────
+    /// @notice The network admin named `pendingAdmin` as its successor (zero: the pending
+    ///         hand-over was cancelled). Nothing changes until `pendingAdmin` accepts.
+    event NetworkAdminTransferStarted(address indexed currentAdmin, address indexed pendingAdmin);
+    /// @notice `newAdmin` is now the network admin (`previousAdmin` is zero at deployment).
+    event NetworkAdminChanged(address indexed previousAdmin, address indexed newAdmin);
     event ApplicationRegistered(bytes32 indexed appId, address indexed owner, string name);
     /// @notice The owner of `appId` named `pendingOwner` as its successor (zero: the pending
     ///         hand-over was cancelled). Nothing changes until `pendingOwner` accepts.
@@ -25,11 +75,24 @@ interface IPoVRegistry {
     event AttestorNetworkSuspended(address indexed attestor, bool suspended, string reason);
     event FactTypeRegistered(bytes32 indexed factType, bool registered);
     event FactTypeApplicationSet(bytes32 indexed factType, bytes32 indexed appId, bool allowed);
+    /// @notice `purpose` now exists for the shared fact type `factType`. Permanent.
+    event FactPurposeRegistered(bytes32 indexed factType, bytes32 indexed purpose);
+    /// @notice The network admin approved (or withdrew the approval of) `attestor` for claims
+    ///         under global schemas of `factType`.
+    event FactTypeAttestorSet(bytes32 indexed factType, address indexed attestor, bool approved);
     event OpenRegistrationSet(bool open);
     event GateSet(address indexed gate);
     event GuardianSet(address indexed guardian);
 
     // ─── Network administration ─────────────────────────────────────────────────
+    /// @notice Start handing the network admin role to `newAdmin`. Only the network admin.
+    ///         Nothing changes until `newAdmin` calls `acceptNetworkAdmin`; passing zero cancels
+    ///         a pending hand-over.
+    function transferNetworkAdmin(address newAdmin) external;
+
+    /// @notice Complete a hand-over started with `transferNetworkAdmin`. Only the pending admin.
+    function acceptNetworkAdmin() external;
+
     /// @notice The gate allowed to write attestor figures. Settable once.
     function setGate(address gate) external;
 
@@ -52,7 +115,28 @@ interface IPoVRegistry {
     ///         from passing claims until the allowance is restored. Records already written stay.
     function setFactTypeApplication(bytes32 factType, bytes32 appId, bool allowed) external;
 
+    /// @notice Register a purpose of a shared fact type. Only the network admin; the fact type
+    ///         must be registered and `purpose` non-zero. A `globalFact` schema can only be
+    ///         created on a registered (factType, purpose): the shared uniqueness key is
+    ///         (factType, purpose, factHash), so if applications could choose purposes freely a
+    ///         second application could use the same fact again under a purpose of its own
+    ///         spelling. Registration is permanent (schemas, and the keys already spent under
+    ///         them, never change). Registering twice is a no-op that emits again.
+    function registerFactPurpose(bytes32 factType, bytes32 purpose) external;
+
+    /// @notice Approve `attestor` (or withdraw its approval) for claims under global schemas of
+    ///         `factType`. Only the network admin; the fact type must be registered and
+    ///         `attestor` non-zero. An application still admits the key and gives it roles
+    ///         (`admitAttestor`); for a global schema the gate additionally requires this
+    ///         approval for every attestation of the claim (IPoVGate.verify, check 3b2).
+    ///         Otherwise the owner of any allowed application could spend other applications'
+    ///         shared facts with keys it admitted itself. The approval is per fact type, not per
+    ///         application, and is read at every verification. Local schemas ignore it.
+    function setFactTypeAttestor(bytes32 factType, address attestor, bool approved) external;
+
     /// @notice Emergency, network-wide suspension of an attestor key across every application.
+    ///         Lifting it (`suspended` false on a suspended key) restarts the key's active period
+    ///         in every application: see `activeSince`.
     function setNetworkSuspended(address attestor, bool suspended, string calldata reason) external;
 
     /// @notice Network admin can deactivate or reactivate an application.
@@ -76,21 +160,25 @@ interface IPoVRegistry {
 
     /// @notice Create a schema. A schema is immutable: attestors sign its id, so it can never be
     ///         replaced, only deactivated (a new version needs a new id). Reverts if the id is
-    ///         already used, and unless: at least one required role, no duplicate required roles,
-    ///         minAttestations >= requiredRoles.length, maxAgeSeconds >= 60, factType and purpose
-    ///         non-zero, and (if globalFact) factType registered network-wide AND this application
-    ///         allowed for it. Stored active regardless of the `active` field passed in.
+    ///         already used, and unless: between 1 and `MAX_ATTESTATIONS` required roles, none of
+    ///         them zero, no duplicates, requiredRoles.length <= minAttestations <=
+    ///         `MAX_ATTESTATIONS`, maxAgeSeconds >= 60, factType and purpose non-zero, and (if
+    ///         globalFact) factType registered network-wide, this application allowed for it AND
+    ///         (factType, purpose) registered by the network admin (`registerFactPurpose`).
+    ///         Stored active regardless of the `active` field passed in.
     function setSchema(bytes32 appId, bytes32 schemaId, PoVTypes.Schema calldata schema) external;
 
     /// @notice Deactivate a schema. Final: it cannot be reactivated.
     function deactivateSchema(bytes32 appId, bytes32 schemaId) external;
 
     /// @notice Admit an attestor key for this application with an organisation and roles.
-    ///         Reverts on zero key, zero orgId, no roles, or a key already admitted here.
+    ///         Reverts on zero key, zero orgId, no roles, a zero role, or a key already admitted
+    ///         here. The key's active period in this application starts now (`activeSince`).
     function admitAttestor(bytes32 appId, address attestor, bytes32 orgId, bytes32[] calldata roles) external;
 
     /// @notice Suspend, reinstate (ACTIVE) or revoke an attestor within the application.
-    ///         REVOKED is final. NONE is not a valid target.
+    ///         REVOKED is final. NONE is not a valid target. Reinstating a suspended key restarts
+    ///         its active period: what it signed before that moment no longer counts (`activeSince`).
     function setAttestorStatus(bytes32 appId, address attestor, PoVTypes.AttestorStatus status, string calldata reason) external;
 
     // ─── Written by the gate ────────────────────────────────────────────────────
@@ -98,11 +186,21 @@ interface IPoVRegistry {
     /// @notice `recordPass` for every attestor of one claim, in one call. Reverts if any of them
     ///         is not admitted in the application.
     function recordPasses(bytes32 appId, address[] calldata attestors) external;
+    /// @notice Count one failed attestation of `attestor`. The gate calls it at most once per
+    ///         attestation (per signed digest), so replaying a failing attestation does not
+    ///         raise the figure.
     function recordFail(bytes32 appId, address attestor) external;
     function recordReversal(bytes32 appId, address attestor) external;
 
     // ─── Views ──────────────────────────────────────────────────────────────────
+    /// @notice Largest `minAttestations`, and largest number of required roles, a schema may
+    ///         have: the gate's `MAX_ATTESTATIONS` (16).
+    function MAX_ATTESTATIONS() external view returns (uint256);
+    /// @notice Smallest `maxAgeSeconds` a schema may set (60).
+    function MIN_MAX_AGE_SECONDS() external view returns (uint32);
     function networkAdmin() external view returns (address);
+    /// @notice The address that may accept the network admin role; zero when no hand-over is pending.
+    function pendingNetworkAdmin() external view returns (address);
     function gate() external view returns (address);
     function openRegistration() external view returns (bool);
     /// @notice The address that may pause the gate besides the network admin; zero if none.
@@ -114,11 +212,23 @@ interface IPoVRegistry {
     function isConsumer(bytes32 appId, address consumer) external view returns (bool);
     function isFactTypeRegistered(bytes32 factType) external view returns (bool);
     function isFactTypeAllowed(bytes32 factType, bytes32 appId) external view returns (bool);
+    /// @notice True when the network admin registered `purpose` for the shared fact type.
+    function isFactPurposeRegistered(bytes32 factType, bytes32 purpose) external view returns (bool);
+    /// @notice True when the fact type is registered and the network admin approved `attestor`
+    ///         for it (what the gate requires of every attestor of a claim under a global schema).
+    function isFactTypeAttestor(bytes32 factType, address attestor) external view returns (bool);
     function getSchema(bytes32 appId, bytes32 schemaId) external view returns (PoVTypes.Schema memory);
     function getAttestor(bytes32 appId, address attestor) external view returns (PoVTypes.AttestorInfo memory);
     function hasRole(bytes32 appId, address attestor, bytes32 role) external view returns (bool);
     /// @notice True when the attestor is ACTIVE in the application and not suspended network-wide.
     function isAttestorActive(bytes32 appId, address attestor) external view returns (bool);
+    /// @notice Start of the attestor's current active period in the application: the later of
+    ///         (a) its admission or its last change back to ACTIVE in the application and (b) the
+    ///         last time a network-wide suspension of the key was lifted. The gate refuses an
+    ///         attestation with `issuedAt` before this moment (FAIL_STALE, E_SIGNED_WHILE_INACTIVE),
+    ///         so nothing signed before admission or during a suspension counts afterwards.
+    ///         Zero for a key that is not admitted in the application.
+    function activeSince(bytes32 appId, address attestor) external view returns (uint64);
 
     // ─── Views made for the gate (one call instead of several) ──────────────────
     /// @notice What the gate needs to know before it looks at a claim's attestations.
@@ -136,13 +246,25 @@ interface IPoVRegistry {
         returns (bool consumerOk, bool factTypeOk, PoVTypes.Schema memory schema);
 
     /// @notice What the gate needs to know about one attestation's signer.
+    /// @param sharedFactType the schema's fact type when the schema is global, zero when it is
+    ///                       local (no network approval is needed, and none is read).
     /// @return orgId            the attestor's organisation in this application
     /// @return status           NONE when the key is not admitted in this application (the other
     ///                          return values are then empty)
     /// @return networkSuspended the network-wide suspension flag of the key
     /// @return holdsRole        same as `hasRole(appId, attestor, role)`
-    function attestorContext(bytes32 appId, address attestor, bytes32 role)
+    /// @return networkApproved  true when `sharedFactType` is zero; otherwise whether the network
+    ///                          admin approved the key for that fact type (`setFactTypeAttestor`)
+    /// @return activeSince_     same as `activeSince(appId, attestor)`
+    function attestorContext(bytes32 appId, address attestor, bytes32 role, bytes32 sharedFactType)
         external
         view
-        returns (bytes32 orgId, PoVTypes.AttestorStatus status, bool networkSuspended, bool holdsRole);
+        returns (
+            bytes32 orgId,
+            PoVTypes.AttestorStatus status,
+            bool networkSuspended,
+            bool holdsRole,
+            bool networkApproved,
+            uint64 activeSince_
+        );
 }

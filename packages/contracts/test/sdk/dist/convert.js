@@ -97,7 +97,7 @@ function toReceipt(r) {
     };
 }
 function toLock(r) {
-    return { holder: r.holder, amount: r.amount, state: Number(r.state) };
+    return { controller: r.controller, holder: r.holder, amount: r.amount, state: Number(r.state) };
 }
 function toRedemption(r) {
     return { holder: r.holder, amount: r.amount, payoutRef: r.payoutRef, state: Number(r.state) };
@@ -118,15 +118,20 @@ function toBuyback(r) {
         priceE18: r.priceE18,
         ref: r.ref,
         resolveRef: r.resolveRef,
+        edsdCovered: r.edsdCovered,
     };
 }
 function toDevice(r) {
     return {
         producer: r.producer,
         metadataHash: r.metadataHash,
-        active: r.active,
-        maxPowerWatts: Number(r.maxPowerWatts),
+        retired: r.retired,
+        maxPowerWatts: r.maxPowerWatts,
         registeredAt: Number(r.registeredAt),
+        validFrom: Number(r.validFrom),
+        validUntil: Number(r.validUntil),
+        replaces: r.replaces,
+        replacedBy: r.replacedBy,
         firstEntryId: r.firstEntryId,
         lastEntryId: r.lastEntryId,
         lastWindowEnd: Number(r.lastWindowEnd),

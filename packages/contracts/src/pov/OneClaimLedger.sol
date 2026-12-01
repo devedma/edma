@@ -6,19 +6,11 @@ import {IOneClaimLedger} from "../interfaces/IOneClaimLedger.sol";
 /// @title OneClaimLedger — one fact, one record
 /// @notice Maps a uniqueness key to the record that claimed it. Written only by the gate.
 ///         A claimed key is never released, not even when its record is revoked.
-/// @dev Deploy order is Registry → Ledger → Gate, so the gate address is set once by the
+/// @dev Every error and event is declared in IOneClaimLedger.
+///      Deploy order is Registry → Ledger → Gate, so the gate address is set once by the
 ///      deployer after the gate exists and can never be changed afterwards.
 contract OneClaimLedger is IOneClaimLedger {
-    error NotDeployer();
-    error NotGate();
-    error ZeroAddress();
-    error ZeroRecordId();
-    error GateAlreadySet();
-    error AlreadyClaimed(bytes32 uniquenessKey, bytes32 recordId);
-
-    event GateSet(address indexed gate);
-
-    /// @notice The account that deployed the ledger; its only power is the one-time `setGate`.
+    /// @inheritdoc IOneClaimLedger
     address public immutable deployer;
     /// @inheritdoc IOneClaimLedger
     address public gate;
@@ -31,7 +23,7 @@ contract OneClaimLedger is IOneClaimLedger {
         deployer = msg.sender;
     }
 
-    /// @notice Fix the gate allowed to claim keys. Only the deployer, only once.
+    /// @inheritdoc IOneClaimLedger
     function setGate(address gate_) external {
         if (msg.sender != deployer) revert NotDeployer();
         if (gate_ == address(0)) revert ZeroAddress();

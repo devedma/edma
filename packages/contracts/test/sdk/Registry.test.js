@@ -1,10 +1,11 @@
 // @edma/sdk against real deployed contracts in the Hardhat network: the PoV core.
-// RegistryClient (two-step application transfer, guardian, fact-type allow-list, schemas,
-// attestors, network administration) and GateClient (verify, pause state, revoke, records,
-// off-chain record-hash checks), with their failure paths.
+// RegistryClient (two-step application transfer, guardian, shared fact types — allow-list,
+// purposes, network-approved attestors — schemas, attestors and their active period, network
+// administration) and GateClient (verify, pause state, revoke, records, off-chain record-hash
+// checks), with their failure paths.
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
-const { loadFixture } = require("@nomicfoundation/hardhat-network-helpers");
+const { loadFixture, time } = require("@nomicfoundation/hardhat-network-helpers");
 const core = require("../pov/_fixture");
 const sdk = require("./_sdk");
 
@@ -27,12 +28,15 @@ describe("SDK RegistryClient and GateClient: the PoV core", function () {
   const gateAs = (signer) => new GateClient(gateAddr, signer);
   let registry, gate; // read-only clients
 
-  /** Attestations for a claim, signed with the SDK. */
-  async function attestations(claim, signers) {
-    const issuedAt = await gate.latestBlockTimestamp();
+  /**
+   * Attestations for a claim, signed with the SDK for `consumer` (default: the EOA consumer of
+   * application A, which calls the gate directly in these tests).
+   */
+  async function attestations(claim, signers, consumer = f.consumer.address, issuedAt) {
+    const at = issuedAt ?? (await gate.latestBlockTimestamp());
     const out = [];
     for (const [signer, role] of signers) {
-      out.push(await (await gate.attestorSigner(signer)).attest(claim, role, { issuedAt }));
+      out.push(await (await gate.attestorSigner(signer, consumer)).attest(claim, role, { issuedAt: at }));
     }
     return out;
   }
@@ -98,12 +102,61 @@ describe("SDK RegistryClient and GateClient: the PoV core", function () {
       expect(ctx.schema).to.deep.equal(await registry.getSchema(core.APP_A, core.SCHEMA_GLOBAL));
       expect((await registry.claimContext(core.APP_A, core.SCHEMA_GLOBAL, f.stranger.address)).consumerOk).to.equal(false);
 
+      // Local schema (no shared fact type): no network approval is needed, and none is read.
+      const activeSince = Number(await f.registry.activeSince(core.APP_A, f.inspector.address));
       expect(await registry.attestorContext(core.APP_A, f.inspector.address, core.ROLE_INSPECTOR)).to.deep.equal({
         orgId: core.ORG_1, status: AttestorStatus.ACTIVE, networkSuspended: false, holdsRole: true,
+        networkApproved: true, activeSince,
       });
-      expect((await registry.attestorContext(core.APP_A, f.stranger.address, core.ROLE_INSPECTOR)).status).to.equal(
-        AttestorStatus.NONE
+      // The chain's own answer, field by field, for a shared fact type.
+      const raw = await f.registry.attestorContext(core.APP_A, f.inspector.address, core.ROLE_INSPECTOR, core.FACT_BOL);
+      expect(await registry.attestorContext(core.APP_A, f.inspector.address, core.ROLE_INSPECTOR, core.FACT_BOL)).to.deep.equal({
+        orgId: raw.orgId, status: Number(raw.status), networkSuspended: raw.networkSuspended, holdsRole: raw.holdsRole,
+        networkApproved: raw.networkApproved, activeSince: Number(raw.activeSince_),
+      });
+      expect(raw.networkApproved).to.equal(true);
+      // An admitted key whose network approval was withdrawn: not approved under a global schema
+      // of FACT_BOL, while a local schema (no shared fact type) does not ask.
+      await f.registry.connect(f.admin).setFactTypeAttestor(core.FACT_BOL, f.sameOrg.address, false);
+      expect((await registry.attestorContext(core.APP_A, f.sameOrg.address, core.ROLE_CARRIER, core.FACT_BOL)).networkApproved).to.equal(false);
+      expect((await registry.attestorContext(core.APP_A, f.sameOrg.address, core.ROLE_CARRIER)).networkApproved).to.equal(true);
+      // A key that is not admitted in the application: status NONE, everything else empty.
+      expect(await registry.attestorContext(core.APP_A, f.outsider.address, core.ROLE_INSPECTOR)).to.deep.equal({
+        orgId: ethers.ZeroHash, status: AttestorStatus.NONE, networkSuspended: false, holdsRole: false,
+        networkApproved: false, activeSince: 0,
+      });
+      expect(await registry.attestorContext(core.APP_A, f.inspector.address, core.ROLE_CARRIER, core.FACT_BOL)).to.include({
+        holdsRole: false, networkApproved: true,
+      });
+      const none = await registry.attestorContext(core.APP_A, f.stranger.address, core.ROLE_INSPECTOR);
+      expect(none).to.include({ status: AttestorStatus.NONE, orgId: ethers.ZeroHash, activeSince: 0 });
+
+      // attestorContextFor takes the shared fact type from the schema, as the gate does.
+      expect(await registry.attestorContextFor(core.APP_A, core.SCHEMA_GLOBAL, f.inspector.address, core.ROLE_INSPECTOR)).to.deep.equal(
+        await registry.attestorContext(core.APP_A, f.inspector.address, core.ROLE_INSPECTOR, core.FACT_BOL)
       );
+      expect(await registry.attestorContextFor(core.APP_A, core.SCHEMA_ON_BOARD, f.inspector.address, core.ROLE_INSPECTOR)).to.deep.equal(
+        await registry.attestorContext(core.APP_A, f.inspector.address, core.ROLE_INSPECTOR, ethers.ZeroHash)
+      );
+    });
+
+    it("shared fact types: purposes, network-approved attestors, the limits and the active period", async function () {
+      expect(await registry.isFactPurposeRegistered(core.FACT_BOL, core.PURPOSE_ON_BOARD)).to.equal(true);
+      expect(await registry.isFactPurposeRegistered(core.FACT_BOL, core.PURPOSE_CUSTOMS)).to.equal(false);
+      expect(await registry.isFactPurposeRegistered(core.FACT_LOCAL, core.PURPOSE_ON_BOARD)).to.equal(false);
+      expect(await registry.isFactTypeAttestor(core.FACT_BOL, f.inspector.address)).to.equal(true);
+      expect(await registry.isFactTypeAttestor(core.FACT_BOL, f.outsider.address)).to.equal(false);
+      expect(await registry.isFactTypeAttestor(core.FACT_LOCAL, f.inspector.address)).to.equal(false);
+      expect(await registry.maxAttestations()).to.equal(Number(await f.registry.MAX_ATTESTATIONS()));
+      expect(await registry.maxAttestations()).to.equal(await gate.maxAttestations());
+      expect(await gate.maxAttestations()).to.equal(Number(await f.gate.MAX_ATTESTATIONS()));
+      expect(await registry.minMaxAgeSeconds()).to.equal(Number(await f.registry.MIN_MAX_AGE_SECONDS()));
+      const info = await registry.getAttestor(core.APP_A, f.inspector.address);
+      expect(await registry.activeSince(core.APP_A, f.inspector.address)).to.equal(info.admittedAt);
+      expect(await registry.activeSince(core.APP_A, f.inspector.address)).to.equal(
+        Number(await f.registry.activeSince(core.APP_A, f.inspector.address))
+      );
+      expect(await registry.activeSince(core.APP_A, f.stranger.address)).to.equal(0);
     });
   });
 
@@ -198,7 +251,16 @@ describe("SDK RegistryClient and GateClient: the PoV core", function () {
         [{ ...input, factType: ethers.ZeroHash }, "SchemaZeroFactType"],
         [{ ...input, purpose: ethers.ZeroHash }, "SchemaZeroPurpose"],
         [{ ...input, globalFact: true }, "SchemaFactTypeNotRegistered"],
+        // New rules: role count, zero roles, a quorum no claim could carry, unregistered purposes.
+        [{ ...input, requiredRoles: Array.from({ length: 17 }, (_, i) => id("ROLE_" + i)), minAttestations: 17 }, "SchemaTooManyRoles"],
+        [{ ...input, requiredRoles: [core.ROLE_INSPECTOR, ethers.ZeroHash], minAttestations: 2 }, "SchemaZeroRole"],
+        [{ ...input, minAttestations: 17 }, "SchemaMinAttestationsTooHigh"],
+        [{ ...input, factType: core.FACT_BOL, purpose: id("UNREGISTERED_PURPOSE"), globalFact: true }, "SchemaPurposeNotRegistered"],
       ];
+      // 16 roles and 16 attestations are the most a schema may ask for.
+      await registryAs(f.ownerA).setSchema(core.APP_A, id("schema.sixteen"), {
+        ...input, purpose: id("P16"), requiredRoles: Array.from({ length: 16 }, (_, i) => id("ROLE_" + i)), minAttestations: 16,
+      });
       for (const [schema, error, schemaId] of cases) {
         const e = await revertOf(() => registryAs(f.ownerA).setSchema(core.APP_A, schemaId ?? id("schema.bad"), schema));
         expect(e.errorName, error).to.equal(error);
@@ -211,7 +273,8 @@ describe("SDK RegistryClient and GateClient: the PoV core", function () {
       expect((await registry.getSchema(core.APP_A, SCHEMA_NEW)).active).to.equal(false);
       e = await revertOf(() => registryAs(f.ownerA).deactivateSchema(core.APP_A, id("schema.none")));
       expect(e.errorName).to.equal("SchemaNotFound");
-      expect(e.decoded.signature).to.equal("SchemaNotFound()");
+      expect(e.decoded.signature).to.equal("SchemaNotFound(bytes32,bytes32)");
+      expect(e.errorArgs).to.deep.equal({ appId: core.APP_A, schemaId: id("schema.none") });
     });
 
     it("admitAttestor and setAttestorStatus (suspend, reinstate, revoke is final)", async function () {
@@ -230,8 +293,17 @@ describe("SDK RegistryClient and GateClient: the PoV core", function () {
         appId: core.APP_A, attestor: f.outsider.address, status: BigInt(AttestorStatus.SUSPENDED), reason: "audit",
       });
       expect(await registry.isAttestorActive(core.APP_A, f.outsider.address)).to.equal(false);
+      // The active period starts at admission and restarts at every reinstatement.
+      const admittedAt = (await registry.getAttestor(core.APP_A, f.outsider.address)).admittedAt;
+      expect(await registry.activeSince(core.APP_A, f.outsider.address)).to.equal(admittedAt);
       await registryAs(f.ownerA).setAttestorStatus(core.APP_A, f.outsider.address, AttestorStatus.ACTIVE, "cleared");
       expect(await registry.isAttestorActive(core.APP_A, f.outsider.address)).to.equal(true);
+      const reinstatedAt = await time.latest();
+      expect(await registry.activeSince(core.APP_A, f.outsider.address)).to.equal(reinstatedAt);
+      expect(reinstatedAt).to.be.greaterThan(admittedAt);
+      expect(await registry.activeSince(core.APP_A, f.outsider.address)).to.equal(
+        Number(await f.registry.activeSince(core.APP_A, f.outsider.address))
+      );
       await registryAs(f.ownerA).setAttestorStatus(core.APP_A, f.outsider.address, AttestorStatus.REVOKED, "fraud");
       expect((await registry.getAttestor(core.APP_A, f.outsider.address)).status).to.equal(AttestorStatus.REVOKED);
       e = await revertOf(() => registryAs(f.ownerA).setAttestorStatus(core.APP_A, f.outsider.address, AttestorStatus.ACTIVE, "back"));
@@ -253,7 +325,9 @@ describe("SDK RegistryClient and GateClient: the PoV core", function () {
       expect(await registry.guardian()).to.equal(ethers.ZeroAddress);
       const e = await revertOf(() => registryAs(f.guardian).setGuardian(f.guardian.address));
       expect(e.errorName).to.equal("NotNetworkAdmin");
-      expect(e.decoded.signature).to.equal("NotNetworkAdmin()");
+      expect(e.decoded.signature).to.equal("NotNetworkAdmin(address)");
+      expect(e.errorArgs).to.deep.equal({ caller: f.guardian.address });
+      expect(e.decoded.contracts).to.include.members(["PoVRegistry", "PoVGate"]);
     });
 
     it("fact-type allow-list: register a type, allow an application, and the gate follows it at once", async function () {
@@ -272,7 +346,46 @@ describe("SDK RegistryClient and GateClient: the PoV core", function () {
       const allowed = await registryAs(f.admin).setFactTypeApplication(FACT_NEW, core.APP_A, true);
       expect(allowed.events[0].args).to.deep.equal({ factType: FACT_NEW, appId: core.APP_A, allowed: true });
       expect(await registry.isFactTypeAllowed(FACT_NEW, core.APP_A)).to.equal(true);
+
+      // The purpose of a shared fact type is registered by the network, not chosen by the application.
+      e = await revertOf(() => registryAs(f.ownerA).setSchema(core.APP_A, SCHEMA_NEW, schema));
+      expect(e.errorName).to.equal("SchemaPurposeNotRegistered");
+      e = await revertOf(() => registryAs(f.ownerA).registerFactPurpose(FACT_NEW, id("STORAGE")));
+      expect(e.errorName).to.equal("NotNetworkAdmin");
+      expect(e.errorArgs).to.deep.equal({ caller: f.ownerA.address });
+      const purpose = await registryAs(f.admin).registerFactPurpose(FACT_NEW, id("STORAGE"));
+      expect(purpose.events.map((x) => `${x.contract}.${x.name}`)).to.deep.equal(["PoVRegistry.FactPurposeRegistered"]);
+      expect(purpose.events[0].args).to.deep.equal({ factType: FACT_NEW, purpose: id("STORAGE") });
+      expect(await registry.isFactPurposeRegistered(FACT_NEW, id("STORAGE"))).to.equal(true);
+      expect(await f.registry.isFactPurposeRegistered(FACT_NEW, id("STORAGE"))).to.equal(true);
+      e = await revertOf(() => registryAs(f.admin).registerFactPurpose(id("UNKNOWN_TYPE"), id("STORAGE")));
+      expect(e.errorName).to.equal("SchemaFactTypeNotRegistered");
+      e = await revertOf(() => registryAs(f.admin).registerFactPurpose(FACT_NEW, ethers.ZeroHash));
+      expect(e.errorName).to.equal("ZeroValue");
       await registryAs(f.ownerA).setSchema(core.APP_A, SCHEMA_NEW, schema);
+
+      // The application admitted its attestors, but for a shared fact type the network must approve them too.
+      const early = core.makeClaim({ schemaId: SCHEMA_NEW, subject: id("subject.unapproved") });
+      const notApproved = await gateAs(f.consumer).verify(early, await attestations(early, standardSigners()));
+      expect(notApproved).to.include({ passed: false, outcome: Outcome.FAIL_SIG, reason: "E_ATTESTOR_NOT_NETWORK_APPROVED" });
+      expect(notApproved.explanation).to.contain("not approved by the network");
+      e = await revertOf(() => registryAs(f.ownerA).setFactTypeAttestor(FACT_NEW, f.inspector.address, true));
+      expect(e.errorName).to.equal("NotNetworkAdmin");
+      e = await revertOf(() => registryAs(f.admin).setFactTypeAttestor(FACT_NEW, ethers.ZeroAddress, true));
+      expect(e.errorName).to.equal("ZeroAddress");
+      const approved = await registryAs(f.admin).setFactTypeAttestor(FACT_NEW, f.inspector.address, true);
+      expect(approved.events[0]).to.include({ contract: "PoVRegistry", name: "FactTypeAttestorSet" });
+      expect(approved.events[0].args).to.deep.equal({ factType: FACT_NEW, attestor: f.inspector.address, approved: true });
+      await registryAs(f.admin).setFactTypeAttestor(FACT_NEW, f.carrier.address, true);
+      expect(await registry.isFactTypeAttestor(FACT_NEW, f.carrier.address)).to.equal(true);
+      expect(await f.registry.isFactTypeAttestor(FACT_NEW, f.carrier.address)).to.equal(true);
+      // Withdrawing one approval is felt at the next verification.
+      await registryAs(f.admin).setFactTypeAttestor(FACT_NEW, f.carrier.address, false);
+      expect(await registry.isFactTypeAttestor(FACT_NEW, f.carrier.address)).to.equal(false);
+      expect(await gateAs(f.consumer).simulateVerify(early, await attestations(early, standardSigners()))).to.include({
+        passed: false, reason: "E_ATTESTOR_NOT_NETWORK_APPROVED",
+      });
+      await registryAs(f.admin).setFactTypeAttestor(FACT_NEW, f.carrier.address, true);
 
       // Disallow: the existing schema stops passing claims (gate check 1b) until the allowance is back.
       await registryAs(f.admin).setFactTypeApplication(FACT_NEW, core.APP_A, false);
@@ -303,7 +416,20 @@ describe("SDK RegistryClient and GateClient: the PoV core", function () {
       const claim = core.makeClaim({ subject: id("subject.suspended") });
       const result = await gateAs(f.consumer).verify(claim, await attestations(claim, standardSigners()));
       expect(result).to.include({ passed: false, outcome: Outcome.FAIL_REVOKED, reason: "E_ATTESTOR_NOT_ACTIVE" });
+      // Lifting the suspension restarts the key's active period: what it signed before no longer counts.
+      const signedDuring = await time.latest();
       await registryAs(f.admin).setNetworkSuspended(f.inspector.address, false, "rotated");
+      const liftedAt = await time.latest();
+      expect(await registry.activeSince(core.APP_A, f.inspector.address)).to.equal(liftedAt);
+      expect(await registry.activeSince(core.APP_A, f.inspector.address)).to.equal(
+        Number(await f.registry.activeSince(core.APP_A, f.inspector.address))
+      );
+      const old = await attestations(claim, standardSigners(), f.consumer.address, signedDuring);
+      const inactive = await gateAs(f.consumer).verify(claim, old);
+      expect(inactive).to.include({ passed: false, outcome: Outcome.FAIL_STALE, reason: "E_SIGNED_WHILE_INACTIVE" });
+      expect(inactive.explanation).to.contain("before the start of the attestor's current active period");
+      // Signed again after the lifting, the same claim passes.
+      expect((await gateAs(f.consumer).simulateVerify(claim, await attestations(claim, standardSigners()))).passed).to.equal(true);
 
       await registryAs(f.admin).setApplicationActive(core.APP_A, false);
       expect(await registry.isApplicationActive(core.APP_A)).to.equal(false);
@@ -336,14 +462,17 @@ describe("SDK RegistryClient and GateClient: the PoV core", function () {
       expect(await gate.domainSeparator()).to.equal(sdk.domainSeparator(chainId, gateAddr));
       expect(await gate.paused()).to.equal(false);
       expect(await gate.recordCount()).to.equal(0n);
-      const signer = await gate.attestorSigner(f.inspector);
+      const signer = await gate.attestorSigner(f.inspector, f.consumer.address);
       expect(signer).to.be.instanceOf(AttestorSigner);
       expect(signer.chainId).to.equal(chainId);
       expect(signer.gateAddress).to.equal(gateAddr);
+      expect(signer.consumer).to.equal(f.consumer.address);
       const claim = core.makeClaim();
-      expect(await gate.attestationDigest(claim, core.ROLE_INSPECTOR, 100, 200)).to.equal(
-        signer.digest(claim, core.ROLE_INSPECTOR, 100, 200)
-      );
+      // The client's digest is the chain's; the signer's is the same; another consumer gives another digest.
+      const onChain = await f.gate.attestationDigest(claim, core.ROLE_INSPECTOR, f.consumer.address, 100, 200);
+      expect(await gate.attestationDigest(claim, core.ROLE_INSPECTOR, f.consumer.address, 100, 200)).to.equal(onChain);
+      expect(signer.digest(claim, core.ROLE_INSPECTOR, 100, 200)).to.equal(onChain);
+      expect(await gate.attestationDigest(claim, core.ROLE_INSPECTOR, f.consumerB.address, 100, 200)).to.not.equal(onChain);
       const a = [f.inspector.address, f.carrier.address];
       const r = [core.ROLE_INSPECTOR, core.ROLE_CARRIER];
       expect(await gate.attestorsHashOnChain(a, r)).to.equal(sdk.attestorsHashOf(a, r));
@@ -418,6 +547,22 @@ describe("SDK RegistryClient and GateClient: the PoV core", function () {
         passed: false, outcome: Outcome.FAIL_CONFLICT, reason: "E_SAME_ORG_DUPLICATE",
       });
       expect(await gate.recordCount()).to.equal(0n);
+    });
+
+    it("verify → an attestation signed for another consumer is FAIL_SIG / E_SIG_INVALID", async function () {
+      const claim = core.makeClaim({ subject: id("subject.consumer") });
+      // Signed for consumerB (a consumer of application B), submitted by application A's consumer.
+      const forB = await attestations(claim, standardSigners(), f.consumerB.address);
+      expect(forB.map((a) => a.consumer)).to.deep.equal([f.consumerB.address, f.consumerB.address]);
+      const result = await gateAs(f.consumer).verify(claim, forB);
+      expect(result).to.include({ passed: false, outcome: Outcome.FAIL_SIG, reason: "E_SIG_INVALID" });
+      expect(result.explanation).to.contain("signed for another consumer contract");
+      // The same result simulated as that consumer from a read-only client.
+      expect(await gate.simulateVerifyAs(f.consumer.address, claim, forB)).to.include({ passed: false, reason: "E_SIG_INVALID" });
+      // Signed for the right consumer, the same claim passes.
+      const forA = await attestations(claim, standardSigners());
+      expect((await gate.simulateVerifyAs(f.consumer.address, claim, forA)).passed).to.equal(true);
+      expect((await gateAs(f.consumer).verify(claim, forA)).passed).to.equal(true);
     });
 
     it("verify: caller errors revert decoded (not a consumer, too many attestations); unknown record", async function () {

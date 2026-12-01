@@ -264,20 +264,22 @@ export function serialHashOf(serial: string): Hex {
 }
 
 /**
- * PoV subject of a meter window (the reading is part of it, so the attestors sign it):
- * `keccak256(abi.encode("METER_WINDOW", deviceId, windowStart, windowEnd, kWh))`.
+ * PoV subject of a meter window: the device, the producer the device is registered to (who
+ * receives the units), the window and the reading, so the attestors sign all of them:
+ * `keccak256(abi.encode("METER_WINDOW", deviceId, producer, windowStart, windowEnd, kWh))`.
  * Equals `EnergyApplication.meterSubjectOf`.
  */
 export function meterSubjectOf(
   deviceId: Hex,
+  producer: Hex,
   windowStart: bigint | number,
   windowEnd: bigint | number,
   kWh: bigint | number
 ): Hex {
   return ethers.keccak256(
     coder.encode(
-      ["string", "bytes32", "uint64", "uint64", "uint256"],
-      ["METER_WINDOW", deviceId, windowStart, windowEnd, kWh]
+      ["string", "bytes32", "address", "uint64", "uint64", "uint256"],
+      ["METER_WINDOW", deviceId, producer, windowStart, windowEnd, kWh]
     )
   );
 }
@@ -294,7 +296,8 @@ export function meterFactOf(deviceId: Hex, windowStart: bigint | number, windowE
 /**
  * Key of a (registry, serial) pair: `keccak256(abi.encode(registryId, keccak256(bytes(serial))))`.
  * Equals `EnergyCertificate.serialKey`, `EnergyApplication.carbonFactOf` and `bindFactOf`.
- * Serials are compared byte for byte: normalise case and whitespace first.
+ * Serials are compared byte for byte and the chain accepts only canonical ones: pass the
+ * serial through `canonicalSerial` first. (This function hashes whatever it is given.)
  */
 export function serialKeyOf(registryId: Hex, serial: string): Hex {
   return ethers.keccak256(coder.encode(["bytes32", "bytes32"], [registryId, serialHashOf(serial)]));
@@ -307,13 +310,17 @@ export const bindFactOf = serialKeyOf;
 export const carbonFactOf = serialKeyOf;
 
 /**
- * PoV subject of a serial binding:
- * `keccak256(abi.encode("CLE_BIND", tokenId, registryId, keccak256(bytes(serial))))`.
+ * PoV subject of a serial binding: the token, the serial and the programme type the token is
+ * labelled with (so the registry attestor confirms the label):
+ * `keccak256(abi.encode("CLE_BIND", tokenId, registryId, keccak256(bytes(serial)), programmeType))`.
  * Equals `EnergyApplication.bindSubjectOf`.
  */
-export function bindSubjectOf(tokenId: bigint | number, registryId: Hex, serial: string): Hex {
+export function bindSubjectOf(tokenId: bigint | number, registryId: Hex, serial: string, programmeType: Hex): Hex {
   return ethers.keccak256(
-    coder.encode(["string", "uint256", "bytes32", "bytes32"], ["CLE_BIND", tokenId, registryId, serialHashOf(serial)])
+    coder.encode(
+      ["string", "uint256", "bytes32", "bytes32", "bytes32"],
+      ["CLE_BIND", tokenId, registryId, serialHashOf(serial), programmeType]
+    )
   );
 }
 
@@ -348,11 +355,122 @@ export function carbonSubjectOf(claim: {
   );
 }
 
-/** Most kWh a device of `maxPowerWatts` can deliver in `windowSeconds` (0 watts = no bound: null). */
-export function maxKWhOf(maxPowerWatts: bigint | number, windowSeconds: bigint | number): bigint | null {
-  const watts = BigInt(maxPowerWatts);
-  if (watts === 0n) return null;
-  return (watts * BigInt(windowSeconds)) / 3_600_000n;
+/**
+ * Most kWh a device of `maxPowerWatts` can deliver in `windowSeconds`: the bound of
+ * `ReadingAboveCapacity`, floor(watts × seconds / 3,600,000). Every registered device has a
+ * non-zero maximum power.
+ */
+export function maxKWhOf(maxPowerWatts: bigint | number, windowSeconds: bigint | number): bigint {
+  return (BigInt(maxPowerWatts) * BigInt(windowSeconds)) / 3_600_000n;
+}
+
+// ─── Registry serials ─────────────────────────────────────────────────────────
+
+/** Longest serial the certificate contract stores, in bytes; equals `EnergyCertificate.MAX_SERIAL_LENGTH()`. */
+export const MAX_SERIAL_LENGTH = 128;
+
+/**
+ * True when `serial` is in the canonical form the chain accepts: at least one character, every
+ * one of them ASCII `0-9`, `A-Z` or `-`. Mirrors `EnergyCertificate.isCanonicalSerial` exactly
+ * (which, like this function, does not look at the length limit).
+ */
+export function isCanonicalSerial(serial: string): boolean {
+  if (typeof serial !== "string" || serial.length === 0) return false;
+  for (let i = 0; i < serial.length; i++) {
+    const c = serial.charCodeAt(i);
+    const ok = (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5a) || c === 0x2d;
+    if (!ok) return false;
+  }
+  return true;
+}
+
+/**
+ * The custom error `EnergyApplication` would revert with for this serial, checked in the
+ * contract's order, or null when the serial is acceptable: "EmptySerial", "SerialTooLong"
+ * (more than `maxLength` bytes) or "SerialNotCanonical".
+ */
+export function serialProblem(
+  serial: string,
+  maxLength: number = MAX_SERIAL_LENGTH
+): "EmptySerial" | "SerialTooLong" | "SerialNotCanonical" | null {
+  if (typeof serial !== "string") return "SerialNotCanonical";
+  if (serial.length === 0) return "EmptySerial";
+  let bytes: number;
+  try {
+    bytes = ethers.toUtf8Bytes(serial).length;
+  } catch {
+    return "SerialNotCanonical"; // not valid UTF-16 (a lone surrogate): it cannot be sent at all
+  }
+  if (bytes > maxLength) return "SerialTooLong";
+  return isCanonicalSerial(serial) ? null : "SerialNotCanonical";
+}
+
+/** Thrown by `canonicalSerial` and by the energy client before a non-canonical serial is sent. */
+export class SerialNotCanonicalError extends Error {
+  /** the serial as it was given */
+  readonly serial: string;
+  /** the error the chain would revert with */
+  readonly errorName: "EmptySerial" | "SerialTooLong" | "SerialNotCanonical";
+
+  constructor(serial: string, errorName: "EmptySerial" | "SerialTooLong" | "SerialNotCanonical", detail: string) {
+    super(`${errorName}: ${detail}`);
+    this.name = "SerialNotCanonicalError";
+    this.serial = serial;
+    this.errorName = errorName;
+  }
+}
+
+/**
+ * A registry serial in the ONE spelling the chain accepts (ASCII `0-9`, `A-Z`, `-`), from the
+ * way a registry or a person writes it:
+ *   1. leading and trailing whitespace is dropped;
+ *   2. ASCII letters are upper-cased;
+ *   3. each separator `/`, `_`, `.` becomes `-`, and each run of inner whitespace becomes one `-`.
+ * Nothing else is touched and nothing is ever dropped silently: if a character outside the
+ * canonical alphabet remains (an accented letter, `#`, `:`, …), or the result is empty or longer
+ * than `maxLength` bytes, this throws a `SerialNotCanonicalError`. A canonical serial comes back
+ * unchanged. The conversion is an off-chain convention (the chain only refuses what is not
+ * canonical): the attestors of a registry must apply the same one, or they sign another serial.
+ */
+export function canonicalSerial(raw: string, maxLength: number = MAX_SERIAL_LENGTH): string {
+  if (typeof raw !== "string") throw new SerialNotCanonicalError(String(raw), "SerialNotCanonical", "not a string");
+  const serial = raw
+    .trim()
+    .replace(/[a-z]/g, (c) => c.toUpperCase())
+    .replace(/[/_.]/g, "-")
+    .replace(/\s+/g, "-");
+  const problem = serialProblem(serial, maxLength);
+  if (problem === "EmptySerial") throw new SerialNotCanonicalError(raw, problem, "the serial is empty");
+  if (problem === "SerialTooLong") {
+    throw new SerialNotCanonicalError(raw, problem, `the serial is longer than ${maxLength} bytes`);
+  }
+  if (problem !== null) {
+    const bad = Array.from(serial).filter((ch) => !isCanonicalSerial(ch));
+    throw new SerialNotCanonicalError(
+      raw,
+      problem,
+      `"${raw}" cannot be written with 0-9, A-Z and "-" only (offending: ${Array.from(new Set(bad))
+        .map((ch) => JSON.stringify(ch))
+        .join(", ")})`
+    );
+  }
+  return serial;
+}
+
+/**
+ * Throws a `SerialNotCanonicalError` unless `serial` is already acceptable to the chain
+ * (non-empty, at most `maxLength` bytes, canonical). Unlike `canonicalSerial` it converts nothing.
+ */
+export function assertCanonicalSerial(serial: string, maxLength: number = MAX_SERIAL_LENGTH): void {
+  const problem = serialProblem(serial, maxLength);
+  if (problem === null) return;
+  const detail =
+    problem === "EmptySerial"
+      ? "the serial is empty"
+      : problem === "SerialTooLong"
+        ? `the serial is longer than ${maxLength} bytes`
+        : `"${serial}" is not in canonical form (0-9, A-Z and "-" only); convert it with canonicalSerial() first`;
+  throw new SerialNotCanonicalError(serial, problem, detail);
 }
 
 // ─── Burn reserve ─────────────────────────────────────────────────────────────
@@ -364,4 +482,14 @@ export function maxKWhOf(maxPowerWatts: bigint | number, windowSeconds: bigint |
 export function impliedPrice(edsdAmount: bigint, edmAmount: bigint): bigint {
   if (edmAmount === 0n) throw new Error("impliedPrice: edmAmount is zero");
   return (edsdAmount * 10n ** 30n) / edmAmount;
+}
+
+/**
+ * Least EDM (18 decimals) a close must declare for `edsdAmount` EDSD (6 decimals) under a price
+ * bound of `minEdmPerEdsd` EDM base units per whole EDSD: `ceil(edsdAmount × minEdmPerEdsd / 1e6)`.
+ * Equals `BurnReserve.minEdmFor` with that bound in force.
+ */
+export function minEdmFor(edsdAmount: bigint, minEdmPerEdsd: bigint): bigint {
+  const product = edsdAmount * minEdmPerEdsd;
+  return (product + 999_999n) / 1_000_000n;
 }

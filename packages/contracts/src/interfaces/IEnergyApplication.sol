@@ -18,11 +18,16 @@ import {PoVTypes} from "../libraries/PoVTypes.sol";
 ///
 ///           Meter window
 ///             appId    = appId()
-///             subject  = keccak256(abi.encode("METER_WINDOW", deviceId, windowStart, windowEnd, kWh))
+///             subject  = keccak256(abi.encode("METER_WINDOW", deviceId, producer, windowStart,
+///                                             windowEnd, kWh))
 ///             schemaId = meterSchemaId()
 ///             factHash = keccak256(abi.encode(deviceId, windowStart, windowEnd))
-///           The reading (kWh) is in the subject, so the attestors sign it, but NOT in the fact
-///           hash: a window that has been minted cannot be claimed again with another reading.
+///           The reading (kWh) and the producer the device is registered to HERE are in the
+///           subject, so the attestors sign who receives the units and how many; neither is in
+///           the fact hash: a window that has been minted cannot be claimed again with another
+///           reading or for another producer. A signature made for a device registered to one
+///           producer does not verify where the same device id belongs to another. (The gate
+///           additionally binds every signature to the consumer contract that calls it.)
 ///
 ///           Carbon claim
 ///             appId    = appId()
@@ -36,9 +41,12 @@ import {PoVTypes} from "../libraries/PoVTypes.sol";
 ///
 ///           Serial binding (a registry serial for an existing CLE certificate)
 ///             appId    = appId()
-///             subject  = keccak256(abi.encode("CLE_BIND", tokenId, registryId, keccak256(bytes(serial))))
+///             subject  = keccak256(abi.encode("CLE_BIND", tokenId, registryId,
+///                                             keccak256(bytes(serial)), programmeType))
 ///             schemaId = serialBindSchemaId()
 ///             factHash = keccak256(abi.encode(registryId, keccak256(bytes(serial))))
+///           `programmeType` is the label the certificate carries (read from the certificate
+///           contract, never supplied by the submitter), so the registry attestor confirms it.
 ///           The fact hash is the same as a carbon claim's for the same serial, but the schema
 ///           purposes differ (GRO_ISSUE_PURPOSE and CLE_BIND_PURPOSE), so the gate's uniqueness
 ///           keys differ: the gate alone would let one serial back a GRO and a CLE. That a
@@ -47,9 +55,50 @@ import {PoVTypes} from "../libraries/PoVTypes.sol";
 ///           contract checks it before asking the gate and the certificate contract enforces it
 ///           again when it writes.
 ///
-///         Programme type of a CLE: NOT attested; a label. It is declared by the producer in
-///         `mintCLE`, and binding a serial does not change or confirm it (the binding claim does
-///         not contain it). Only a GRO's programme type is attested.
+///         Programme type of a CLE. Declared by the producer in `mintCLE`, where it must be
+///         zero (unlabelled) or an ENERGY programme on the admin's allow-list
+///         (`setEnergyProgramme`): a carbon programme label, or an invented one, cannot be put
+///         on a CLE. Until a serial is bound the label is only declared. `bindSerial` puts the
+///         label into the claim the registry attestor signs, so a serial of one programme cannot
+///         be bound to a CLE labelled with another (the gate answers FAIL_SIG), and a bound CLE
+///         carries a confirmed label. A GRO's programme type is attested at issue.
+///
+///         Registry serials. A serial is accepted, in `submitCarbonClaim` and in `bindSerial`,
+///         only when (a) its `registryId` is on the admin's allow-list (`setRegistryAllowed`),
+///         so one registry cannot appear under two ids, and (b) the serial is in canonical form:
+///         ASCII `0-9`, `A-Z` and `-` only, 1..MAX_SERIAL_LENGTH bytes. Lower case, whitespace
+///         and any other byte revert (`SerialNotCanonical`).
+///         KNOWN LIMIT: a serial that names a RANGE of units is one opaque string here. Two
+///         different strings whose ranges overlap are two different keys; refusing the second is
+///         a duty of the registry attestor, off-chain.
+///
+///         Devices and time. Every device has a validity interval [validFrom, validUntil]:
+///           - `validFrom` is the commissioning time, given by the operator at registration. It
+///             may lie in the past (a device can be registered after it started producing) and
+///             at most MAX_VALID_FROM_LEAD in the future.
+///           - `validUntil` is 0 while the device is in service and is set, once and for good,
+///             by `retireDevice`. A retired device is never reactivated.
+///           - a window is accepted only when validFrom <= windowStart and, for a retired
+///             device, windowEnd <= validUntil. Retirement does not stop late submissions of
+///             windows that lie INSIDE the interval (the last readings before a hand-over may
+///             arrive after it); it stops everything after `validUntil` for ever.
+///         There is no temporary switch-off. To take a device out of service for a while, retire
+///         it and register its successor with `replaces`: the time in between belongs to neither
+///         id and can never be minted. To stop a compromised meter key at once, suspend the
+///         attestor in the PoV registry or pause this contract.
+///         Hand-over. A device that changes hands, meter or device file is retired and its
+///         successor registered with `replaces = <old id>`: the old device must be retired, must
+///         not already have a successor, and the successor's validFrom must be >= the old
+///         device's validUntil. The two intervals cannot share a second, so the same physical
+///         window cannot be minted under both ids.
+///         Device file. `metadataHash` identifies the physical device: a hash carried by a
+///         device in service cannot be registered again, and registering the hash last carried
+///         by a retired device IS a hand-over from that device, whether `replaces` says so or
+///         not: the same three rules apply and the new device is recorded as its successor.
+///         (So a device file whose carrier already has a successor cannot be registered again.)
+///         What the chain cannot know is that two different device files describe the same
+///         meter: giving one physical device two unrelated registrations remains something only
+///         the operator can do, and must not.
 ///
 ///         Units and rounding.
 ///           - kWh are whole kilowatt-hours. Exactly 1 ETT unit per 10 kWh: a reading that is not
@@ -73,20 +122,45 @@ import {PoVTypes} from "../libraries/PoVTypes.sol";
 ///         A hint can go stale if another window of the same device is minted in between: the
 ///         submission then reverts and is simply sent again with a fresh hint.
 ///
-///         Plausibility. A window is at most MAX_WINDOW_SECONDS long, and a device registered
-///         with a maximum power cannot mint more energy than that power sustained over the
-///         whole window: kWh * 3,600,000 <= maxPowerWatts * windowSeconds.
+///         Plausibility. A window is at most MAX_WINDOW_SECONDS long and lies inside the
+///         device's validity interval, and no device can mint more energy than its maximum power
+///         sustained over the whole window: kWh * 3,600,000 <= maxPowerWatts * windowSeconds.
+///         Every device has a maximum power (non-zero, in watts, uint64: uint32 would stop at
+///         4.29 GW, below the largest plants in operation). Together these bound what one
+///         compromised meter key can mint for a device: its nameplate output from validFrom to
+///         now, not from 1970.
+///
+///         Duplicates. The exact window of an existing entry (hint: that entry) is answered by
+///         this contract itself: MeterWindowRejected with FAIL_DUPLICATE and the reason
+///         "E_WINDOW_ALREADY_MINTED", no revert, and NO call to the gate. Replaying the calldata
+///         of a successful mint therefore cannot touch the attestors' counters in the registry.
+///
+///         Roles. DEFAULT_ADMIN_ROLE (one holder, two-step hand-over after a delay): schemas,
+///         allow-lists, roles, unpause. It can be handed over but never renounced or given to
+///         the zero address: this contract cannot be left without an admin.
+///         OPERATOR_ROLE: devices. PAUSER_ROLE: pause.
 ///
 ///         Emergency stop. PAUSER_ROLE can pause; only the admin can unpause. While paused,
 ///         `submitMeterWindow`, `mintCLE`, `bindSerial` and `submitCarbonClaim` revert. Nothing
 ///         else is affected: certificates still transfer and retire (EnergyCertificate has no
-///         pause), and the admin and the operator can still configure.
+///         pause), and the admin and the operator can still configure. If the PoV GATE is
+///         paused, the three entry points that ask it (`submitMeterWindow` for a new window,
+///         `bindSerial`, `submitCarbonClaim`) revert with the gate's `GatePaused`; `mintCLE`
+///         does not use the gate and keeps working.
+///
+///         The OpenZeppelin functions, events and errors this contract inherits
+///         (AccessControlDefaultAdminRules, Pausable, ReentrancyGuard) are not repeated here.
 ///
 ///         Invariants:
 ///           E-1  ETT units are minted only inside `submitMeterWindow`, only after the gate
-///                returned PASS for that device, window and reading, and only to the producer
-///                the device was registered to.
-///           E-2  minted windows of a device never overlap.
+///                returned PASS for that device, producer, window and reading, and only to the
+///                producer the device was registered to.
+///           E-2  minted windows of a device never overlap, and all lie inside the device's
+///                validity interval.
+///           E-8  the validity intervals of a device and of its successor (`replaces`) never
+///                share a second; a device has at most one successor and one predecessor. The
+///                devices linked by `replaces` or by a shared metadata hash therefore form a
+///                chain, and no two minted windows anywhere on a chain overlap.
 ///           E-3  every CLE certificate is backed by exactly 100 consumed ETT units:
 ///                ettConsumedForCLE() == 100 * (number of CLE certificates).
 ///           E-4  a GRO certificate is minted only inside `submitCarbonClaim`, only after the gate
@@ -101,9 +175,13 @@ interface IEnergyApplication {
     struct Device {
         address producer;       // receives the ETT of this device; fixed at registration
         bytes32 metadataHash;   // hash of the off-chain device file (make, model, site, capacity…)
-        bool active;            // an inactive device cannot mint
-        uint32 maxPowerWatts;   // most the device can deliver, in watts; 0 = no bound
-        uint64 registeredAt;
+        bool retired;           // validUntil is set; final
+        uint64 maxPowerWatts;   // most the device can deliver, in watts; never 0 for a device
+        uint64 registeredAt;    // block time of the registration (not the commissioning time)
+        uint64 validFrom;       // commissioning time: no window may start before it
+        uint64 validUntil;      // 0 = in service; otherwise no window may end after it
+        bytes32 replaces;       // the device this one succeeded; zero = none
+        bytes32 replacedBy;     // the device that succeeded this one; zero = none
         uint64 firstEntryId;    // ledger entry of the EARLIEST window in time; 0 = none
         uint64 lastEntryId;     // ledger entry of the LATEST window in time; 0 = none
         uint64 lastWindowEnd;   // end of the latest window in time (not of the last one submitted)
@@ -128,11 +206,20 @@ interface IEnergyApplication {
         address beneficiary;
     }
 
+    /// @param replaces the predecessor recorded for the device (given, or implied by the
+    ///        metadata hash); zero = none
     event DeviceRegistered(
-        bytes32 indexed deviceId, address indexed producer, bytes32 metadataHash, uint32 maxPowerWatts
+        bytes32 indexed deviceId,
+        address indexed producer,
+        bytes32 indexed replaces,
+        bytes32 metadataHash,
+        uint64 maxPowerWatts,
+        uint64 validFrom
     );
-    event DeviceActiveSet(bytes32 indexed deviceId, bool active);
-    event DeviceMaxPowerSet(bytes32 indexed deviceId, uint32 maxPowerWatts);
+    event DeviceRetired(bytes32 indexed deviceId, uint64 validUntil);
+    event DeviceMaxPowerSet(bytes32 indexed deviceId, uint64 maxPowerWatts);
+    event RegistryAllowedSet(bytes32 indexed registryId, bool allowed);
+    event EnergyProgrammeSet(bytes32 indexed programmeType, bool allowed);
     event MeterSchemaSet(bytes32 indexed schemaId);
     event CarbonSchemaSet(bytes32 indexed schemaId);
     event SerialBindSchemaSet(bytes32 indexed schemaId);
@@ -162,8 +249,16 @@ interface IEnergyApplication {
         uint256 unitsConsumed,
         bytes32 programmeType
     );
-    event SerialBound(
-        uint256 indexed tokenId, bytes32 indexed registryId, bytes32 indexed recordId, string serial
+    /// @notice A registry serial was verified and attached to a CLE certificate.
+    /// @dev Named differently from IEnergyCertificate.SerialBound (emitted by the certificate
+    ///      contract in the same transaction, with another layout) so the two cannot be confused.
+    ///      `programmeType` is the certificate's label, which the attestors confirmed.
+    event CLESerialBound(
+        uint256 indexed tokenId,
+        bytes32 indexed registryId,
+        bytes32 indexed recordId,
+        bytes32 programmeType,
+        string serial
     );
     event SerialBindRejected(
         uint256 indexed tokenId,
@@ -192,6 +287,75 @@ interface IEnergyApplication {
         string reason
     );
 
+    error ZeroAddress();
+    error ZeroAppId();
+    error ZeroDeviceId();
+    error ZeroSchemaId();
+    error ZeroKWh();
+    error ZeroAmount();
+    error ZeroRegistryId();
+    error ZeroProgrammeType();
+    error ZeroMetadataHash();
+    error ZeroMaxPower();
+    error ZeroValidFrom();
+    error EmptySerial();
+    error LedgerUnitMismatch(uint256 ledgerKWhPerUnit);
+    /// @dev The default admin role cannot be renounced or handed to the zero address.
+    error DefaultAdminRequired();
+    error DeviceExists(bytes32 deviceId);
+    error DeviceNotFound(bytes32 deviceId);
+    /// @dev The device is retired: it cannot be retired again or reconfigured.
+    error DeviceIsRetired(bytes32 deviceId);
+    /// @dev `validFrom` is later than block time + MAX_VALID_FROM_LEAD (`latest`).
+    error ValidFromTooLate(uint64 validFrom, uint256 latest);
+    /// @dev `validUntil` must lie in [earliest, latest]: not before validFrom or the end of the
+    ///      device's latest minted window, and not in the future.
+    error InvalidValidUntil(bytes32 deviceId, uint64 validUntil, uint256 earliest, uint256 latest);
+    /// @dev `replaces` names a device that is not retired.
+    error ReplacedDeviceNotRetired(bytes32 replaces);
+    /// @dev The metadata hash was last carried by the retired device `metadataCarrier`, so the
+    ///      registration is a hand-over from THAT device; `replaces` names another one.
+    error ReplacesMismatch(bytes32 replaces, bytes32 metadataCarrier);
+    /// @dev The predecessor (named by `replaces` or implied by the metadata hash) already has
+    ///      the successor `replacedBy`.
+    error DeviceAlreadyReplaced(bytes32 replaces, bytes32 replacedBy);
+    /// @dev `validFrom` is before the end of validity of `predecessor` (the device named by
+    ///      `replaces`, which is also the retired device that last carried the metadata hash).
+    error ValidFromBeforePredecessorEnd(bytes32 predecessor, uint64 validFrom, uint64 predecessorValidUntil);
+    /// @dev The metadata hash belongs to `deviceId`, which is still in service.
+    error MetadataInUse(bytes32 metadataHash, bytes32 deviceId);
+    error SchemaNotConfigured();
+    error SchemaNotActive(bytes32 schemaId);
+    error SchemaMismatch(bytes32 schemaId);
+    error InvalidWindow(uint64 windowStart, uint64 windowEnd);
+    error WindowNotEnded(uint64 windowEnd, uint256 nowTimestamp);
+    error WindowTooLong(uint256 windowSeconds, uint256 max);
+    error WindowBeforeValidFrom(bytes32 deviceId, uint64 windowStart, uint64 validFrom);
+    error WindowAfterValidUntil(bytes32 deviceId, uint64 windowEnd, uint64 validUntil);
+    /// @dev The window shares at least one second with the minted window `conflictingEntryId`.
+    error WindowOverlap(bytes32 deviceId, uint64 windowStart, uint64 windowEnd, uint256 conflictingEntryId);
+    /// @dev `prevEntryId` is not the device's window with the greatest start <= the new start.
+    error InvalidWindowHint(bytes32 deviceId, uint256 prevEntryId);
+    /// @dev More energy than the device's maximum power sustained over the whole window.
+    error ReadingAboveCapacity(bytes32 deviceId, uint256 kWh, uint256 maxKWh);
+    error KWhNotMultipleOfTen(uint256 kWh);
+    error InvalidCount(uint256 count, uint256 max);
+    error RegistryNotAllowed(bytes32 registryId);
+    error ProgrammeNotAllowed(bytes32 programmeType);
+    error SerialTooLong(uint256 length, uint256 max);
+    /// @dev The serial has a byte outside `0-9`, `A-Z`, `-`.
+    error SerialNotCanonical();
+    /// @dev `tokenId` is the certificate that holds the serial. Same layout as
+    ///      IEnergyCertificate.SerialAlreadyUsed.
+    error SerialAlreadyUsed(bytes32 registryId, string serial, uint256 tokenId);
+    error NotCLE(uint256 tokenId);
+    error SerialAlreadyBound(uint256 tokenId);
+    /// @dev Same name and layout as the certificate contract's error for a retired certificate.
+    error CertificateIsRetired(uint256 tokenId);
+    error GatePassWithoutRecord();
+    /// @dev The ledger did not give the entry the id this contract linked into the window list.
+    error LedgerOutOfSync(uint256 entryId, uint256 expected);
+
     // ─── Admin ──────────────────────────────────────────────────────────────────
     /// @notice Choose the PoV schema meter-window claims must satisfy.
     /// @dev DEFAULT_ADMIN_ROLE. The schema must be active in the PoV registry for this
@@ -212,6 +376,20 @@ interface IEnergyApplication {
     /// @dev As `setMeterSchema`, with fact type REGISTRY_SERIAL_FACT_TYPE and purpose CLE_BIND_PURPOSE.
     function setSerialBindSchema(bytes32 schemaId) external;
 
+    /// @notice Put a registry id on, or take it off, the list of registries whose serials are
+    ///         accepted by `submitCarbonClaim` and `bindSerial`. DEFAULT_ADMIN_ROLE.
+    /// @dev Reverts on a zero id. One registry must have ONE id: the admin must not list two
+    ///      spellings of the same registry. Taking an id off the list stops new serials of that
+    ///      registry; certificates that already carry one keep it.
+    function setRegistryAllowed(bytes32 registryId, bool allowed) external;
+
+    /// @notice Put a programme type on, or take it off, the list of ENERGY programmes a CLE may
+    ///         be labelled with in `mintCLE`. DEFAULT_ADMIN_ROLE.
+    /// @dev Reverts on zero (zero means "unlabelled" and is always accepted). The admin must
+    ///      list energy-attribute programmes only (REC, GO, I-REC…), never a carbon programme.
+    ///      Taking a programme off the list stops new CLEs with that label; existing ones keep it.
+    function setEnergyProgramme(bytes32 programmeType, bool allowed) external;
+
     /// @notice Stop the four asset-creating entry points. PAUSER_ROLE.
     function pause() external;
 
@@ -219,24 +397,46 @@ interface IEnergyApplication {
     function unpause() external;
 
     // ─── Operator ───────────────────────────────────────────────────────────────
-    /// @notice Register a device and bind it to the producer that will receive its ETT.
-    /// @dev OPERATOR_ROLE. Reverts on a zero device id, a zero producer or a device id already
-    ///      registered. The producer can never be changed: a device that changes hands is
-    ///      deactivated and registered again under a new id. The device starts active.
-    ///      `maxPowerWatts` is the most the device can deliver (its nameplate capacity, with
-    ///      whatever margin the operator allows); 0 means no plausibility bound.
-    ///      A device may be registered after it started producing: windows that began before
-    ///      the registration are accepted.
-    function registerDevice(bytes32 deviceId, address producer, bytes32 metadataHash, uint32 maxPowerWatts)
-        external;
+    /// @notice Register a device, bind it to the producer that will receive its ETT and state
+    ///         when it was commissioned.
+    /// @param deviceId      non-zero, not registered before
+    /// @param producer      non-zero; can never be changed
+    /// @param metadataHash  hash of the device file; non-zero. It must not belong to a device in
+    ///                      service (MetadataInUse). If a retired device carried it last, the
+    ///                      registration is a hand-over from that device: `replaces` must be
+    ///                      zero or that device, and the rules of `replaces` apply.
+    /// @param maxPowerWatts the most the device can deliver (nameplate capacity plus whatever
+    ///                      margin the operator allows), in watts; non-zero
+    /// @param validFrom     commissioning time, unix seconds; non-zero and at most
+    ///                      block time + MAX_VALID_FROM_LEAD. No window of the device may start
+    ///                      before it. It may lie in the past; how far back a device may be
+    ///                      commissioned is the operator's responsibility.
+    /// @param replaces      zero, or the id of the device this one succeeds: that device must be
+    ///                      retired, must not have a successor yet, and `validFrom` must be >=
+    ///                      its validUntil.
+    /// @dev OPERATOR_ROLE. The DeviceRegistered event and `getDevice(...).replaces` carry the
+    ///      predecessor that was recorded: the one given, or the one implied by the metadata hash.
+    function registerDevice(
+        bytes32 deviceId,
+        address producer,
+        bytes32 metadataHash,
+        uint64 maxPowerWatts,
+        uint64 validFrom,
+        bytes32 replaces
+    ) external;
 
-    /// @notice Activate or deactivate a device. An inactive device cannot mint; its history and
-    ///         its producer's balance are untouched. OPERATOR_ROLE.
-    function setDeviceActive(bytes32 deviceId, bool active) external;
+    /// @notice Take a device out of service for good: no window ending after `validUntil` will
+    ///         ever be minted for it. Windows inside its validity interval can still be
+    ///         submitted. OPERATOR_ROLE.
+    /// @dev Reverts if the device is unknown or already retired, or unless
+    ///      max(validFrom, end of the latest minted window) <= validUntil <= max(block time, validFrom).
+    ///      (A device registered by mistake with a future validFrom is retired with
+    ///      validUntil == validFrom: an empty interval.) There is no way back.
+    function retireDevice(bytes32 deviceId, uint64 validUntil) external;
 
-    /// @notice Change a device's maximum power (0 = no bound). Applies to windows submitted from
-    ///         now on; minted windows are not re-examined. OPERATOR_ROLE.
-    function setDeviceMaxPower(bytes32 deviceId, uint32 maxPowerWatts) external;
+    /// @notice Change a device's maximum power (non-zero). Applies to windows submitted from now
+    ///         on; minted windows are not re-examined. Reverts for a retired device. OPERATOR_ROLE.
+    function setDeviceMaxPower(bytes32 deviceId, uint64 maxPowerWatts) external;
 
     // ─── Anyone ─────────────────────────────────────────────────────────────────
     /// @notice Verify a device's meter window and, on PASS, mint `kWh / 10` ETT units to the
@@ -245,16 +445,20 @@ interface IEnergyApplication {
     /// @param prevEntryId the hint: ledger entry id of the device's minted window with the
     ///        greatest windowStart <= `windowStart`, or 0 if the device has none. Get it from
     ///        `findWindowHint(deviceId, windowStart)`.
-    /// @dev Reverts (caller error) if: the contract is paused; the device is unknown or inactive;
+    /// @dev Reverts (caller error) if: the contract is paused; the device is unknown;
     ///      windowEnd <= windowStart; the window is longer than MAX_WINDOW_SECONDS; the window
-    ///      ends in the future; kWh is zero or not a multiple of 10; the device has a maximum
-    ///      power and kWh * 3,600,000 > maxPowerWatts * (windowEnd - windowStart); no meter
-    ///      schema is configured; the hint is wrong (InvalidWindowHint); or the window overlaps a
-    ///      minted window of the device (WindowOverlap) and is not exactly that window.
-    ///      Returns minted=false WITHOUT reverting, emitting MeterWindowRejected with the gate's
-    ///      outcome and reason, when the gate does not return PASS. In particular the exact
-    ///      window of an existing entry (hint: that entry), resubmitted with correctly signed
-    ///      attestations for any reading the device's maximum power allows, yields FAIL_DUPLICATE.
+    ///      ends in the future; it starts before the device's validFrom or, for a retired
+    ///      device, ends after its validUntil; kWh is zero or not a multiple of 10;
+    ///      kWh * 3,600,000 > maxPowerWatts * (windowEnd - windowStart); no meter schema is
+    ///      configured; the hint is wrong (InvalidWindowHint); or the window overlaps a minted
+    ///      window of the device (WindowOverlap) and is not exactly that window. Also reverts
+    ///      with the gate's own errors (GatePaused, NotConsumer, TooManyAttestations…).
+    ///      The exact window of an existing entry (hint: that entry), with any reading that
+    ///      passes the checks above and ANY attestations, returns (false, FAIL_DUPLICATE, 0) and
+    ///      emits MeterWindowRejected with the reason "E_WINDOW_ALREADY_MINTED". The gate is not
+    ///      called, so nothing is recorded there and no attestor counter moves.
+    ///      Otherwise returns minted=false WITHOUT reverting, emitting MeterWindowRejected with
+    ///      the gate's outcome and reason, when the gate does not return PASS.
     ///      On PASS: insert the window in the device's list, mint in the ledger with the PoV
     ///      record id, emit MeterWindowMinted.
     function submitMeterWindow(
@@ -270,9 +474,10 @@ interface IEnergyApplication {
     /// @notice Verify a carbon claim and, on PASS, mint ONE GRO certificate carrying
     ///         `tCO2Amount` whole tonnes to `beneficiary`. One transaction. Anyone may submit.
     /// @dev Reverts (caller error) if: the contract is paused; beneficiary is zero; tCO2Amount
-    ///      is zero; registryId is zero; the serial is empty or longer than the certificate
-    ///      contract allows; no carbon schema is configured; or the (registryId, serial) pair
-    ///      already belongs to a certificate of either family (a GRO, or a CLE it was bound to).
+    ///      is zero; registryId is zero or not on the allow-list; the serial is empty, longer
+    ///      than the certificate contract allows or not canonical; no carbon schema is
+    ///      configured; or the (registryId, serial) pair already belongs to a certificate of
+    ///      either family (a GRO, or a CLE it was bound to).
     ///      The programme type is attested: a value other than the one the attestors signed
     ///      yields FAIL_SIG.
     ///      Returns issued=false WITHOUT reverting, emitting CarbonClaimRejected with the gate's
@@ -292,28 +497,32 @@ interface IEnergyApplication {
     // ─── Producer ───────────────────────────────────────────────────────────────
     /// @notice Convert the caller's own ETT into CLE certificates: consumes exactly
     ///         `100 * count` units from the caller and mints `count` certificates to the caller.
-    /// @dev Reverts if: the contract is paused; count is 0 or above MAX_CLE_PER_CALL; the
-    ///      caller's balance is short.
+    /// @dev Reverts if: the contract is paused; count is 0 or above MAX_CLE_PER_CALL;
+    ///      `programmeType` is neither zero nor an allowed energy programme
+    ///      (ProgrammeNotAllowed); the caller's balance is short.
     ///      Token ids are consecutive from `firstTokenId`; all certificates of the call reference
     ///      the same ledger consumption (`consumptionId`, of 100 * count units).
     ///      The certificates carry NO registry serial: one can be attached later, per
     ///      certificate, with `bindSerial`.
-    ///      The programme type is DECLARED by the producer. It is not attested; a label.
+    ///      The programme type is DECLARED by the producer, from the allow-list; it is
+    ///      confirmed by the registry attestor when a serial is bound.
     function mintCLE(uint256 count, bytes32 programmeType)
         external
         returns (uint256 firstTokenId, uint256 consumptionId);
 
     /// @notice Verify that a registry serial belongs to an existing CLE certificate and, on PASS,
     ///         attach it. One transaction. Anyone may submit: the result depends only on the
-    ///         attestations, which name the token and the serial.
-    /// @dev Reverts (caller error) if: the contract is paused; registryId is zero; the token does
-    ///      not exist (the certificate contract's ERC721NonexistentToken); it is not a CLE; it
-    ///      already has a serial; it is retired; the serial is empty or longer than the
-    ///      certificate contract allows; the (registryId, serial) pair already belongs to a
-    ///      certificate of either family; or no binding schema is configured.
+    ///         attestations, which name the token, the serial and the token's programme type.
+    /// @dev Reverts (caller error) if: the contract is paused; registryId is zero or not on the
+    ///      allow-list; the token does not exist (the certificate contract's
+    ///      ERC721NonexistentToken); it is not a CLE; it already has a serial; it is retired;
+    ///      the serial is empty, longer than the certificate contract allows or not canonical;
+    ///      the (registryId, serial) pair already belongs to a certificate of either family; or
+    ///      no binding schema is configured.
     ///      Returns bound=false WITHOUT reverting, emitting SerialBindRejected with the gate's
-    ///      outcome and reason, when the gate does not return PASS.
-    ///      The certificate's programme type is not touched and stays unattested.
+    ///      outcome and reason, when the gate does not return PASS. In particular attestations
+    ///      made for another programme type than the certificate's label yield FAIL_SIG.
+    ///      On PASS emits CLESerialBound. The certificate's programme type is not changed.
     function bindSerial(
         uint256 tokenId,
         bytes32 registryId,
@@ -323,6 +532,10 @@ interface IEnergyApplication {
     ) external returns (bool bound, PoVTypes.Outcome outcome);
 
     // ─── Views ──────────────────────────────────────────────────────────────────
+    /// @notice keccak256("OPERATOR_ROLE"): registers, retires and configures devices.
+    function OPERATOR_ROLE() external view returns (bytes32);
+    /// @notice keccak256("PAUSER_ROLE"): may pause, not unpause.
+    function PAUSER_ROLE() external view returns (bytes32);
     function KWH_PER_ETT() external view returns (uint256);
     function ETT_PER_CLE() external view returns (uint256);
     /// @notice Most certificates one `mintCLE` call may mint; chosen so that the largest call
@@ -330,6 +543,10 @@ interface IEnergyApplication {
     function MAX_CLE_PER_CALL() external view returns (uint256);
     /// @notice Longest meter window accepted, in seconds (31 days).
     function MAX_WINDOW_SECONDS() external view returns (uint256);
+    /// @notice How far in the future a device's validFrom may lie at registration: 1 day, so a
+    ///         device can be registered the day before it is switched on. (A window can never
+    ///         end in the future, so a future validFrom mints nothing early.)
+    function MAX_VALID_FROM_LEAD() external view returns (uint256);
     /// @notice Watt-seconds in one kWh: 3,600,000.
     function WATT_SECONDS_PER_KWH() external view returns (uint256);
     function METER_WINDOW_FACT_TYPE() external view returns (bytes32);
@@ -348,6 +565,11 @@ interface IEnergyApplication {
     function meterSchemaId() external view returns (bytes32);
     function carbonSchemaId() external view returns (bytes32);
     function serialBindSchemaId() external view returns (bytes32);
+    /// @notice Whether serials of this registry id are accepted.
+    function registryAllowed(bytes32 registryId) external view returns (bool);
+    /// @notice Whether a CLE may be labelled with this programme type (zero is always accepted
+    ///         by `mintCLE` and reads false here).
+    function energyProgrammeAllowed(bytes32 programmeType) external view returns (bool);
 
     /// @notice Device data; `producer` is zero for an unknown device.
     function getDevice(bytes32 deviceId) external view returns (Device memory);
@@ -356,6 +578,8 @@ interface IEnergyApplication {
     function deviceIdAt(uint256 index) external view returns (bytes32);
     function deviceCountOf(address producer) external view returns (uint256);
     function deviceOfProducerAt(address producer, uint256 index) external view returns (bytes32);
+    /// @notice The device that carries, or last carried, this metadata hash; zero if none.
+    function deviceOfMetadata(bytes32 metadataHash) external view returns (bytes32);
 
     /// @notice The window of ledger entry `entryId` in the device's list; all zero if that entry
     ///         is not a window of this device.
@@ -374,11 +598,15 @@ interface IEnergyApplication {
     /// @notice Attested data of a GRO certificate; empty for a CLE or an unknown token.
     function getCarbonIssue(uint256 tokenId) external view returns (CarbonIssue memory);
 
-    /// @notice PoV subject of a meter window (what the attestors sign, with the reading).
-    function meterSubjectOf(bytes32 deviceId, uint64 windowStart, uint64 windowEnd, uint256 kWh)
-        external
-        pure
-        returns (bytes32);
+    /// @notice PoV subject of a meter window (what the attestors sign): the device, the producer
+    ///         that receives the units, the window and the reading.
+    function meterSubjectOf(
+        bytes32 deviceId,
+        address producer,
+        uint64 windowStart,
+        uint64 windowEnd,
+        uint256 kWh
+    ) external pure returns (bytes32);
     /// @notice PoV fact hash of a meter window (device + window, without the reading).
     function meterFactOf(bytes32 deviceId, uint64 windowStart, uint64 windowEnd) external pure returns (bytes32);
     /// @notice PoV subject of a carbon claim (the programme type is part of it).
@@ -393,8 +621,9 @@ interface IEnergyApplication {
     ) external pure returns (bytes32);
     /// @notice PoV fact hash of a carbon claim (registry + serial).
     function carbonFactOf(bytes32 registryId, string calldata serial) external pure returns (bytes32);
-    /// @notice PoV subject of a serial binding.
-    function bindSubjectOf(uint256 tokenId, bytes32 registryId, string calldata serial)
+    /// @notice PoV subject of a serial binding: the token, the serial and the programme type
+    ///         the token is labelled with.
+    function bindSubjectOf(uint256 tokenId, bytes32 registryId, string calldata serial, bytes32 programmeType)
         external
         pure
         returns (bytes32);

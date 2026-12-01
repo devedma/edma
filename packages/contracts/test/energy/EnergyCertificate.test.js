@@ -168,7 +168,7 @@ describe("EnergyCertificate", function () {
         certificate,
         "RegistryReferenceIncomplete"
       );
-      await expect(c.mint(alice.address, gro({ serial: "x".repeat(129) })))
+      await expect(c.mint(alice.address, gro({ serial: "X".repeat(129) })))
         .to.be.revertedWithCustomError(certificate, "SerialTooLong")
         .withArgs(129, 128);
       // a CLE is minted without a registry reference: a serial comes only through bindSerial
@@ -206,7 +206,7 @@ describe("EnergyCertificate", function () {
 
     it("accepts a serial of exactly the maximum length", async function () {
       const { certificate, application, alice } = await loadFixture(deployCertificateAlone);
-      const serial = "x".repeat(128);
+      const serial = "X".repeat(128);
       await certificate.connect(application).mint(alice.address, gro({ registryId: REG_IREC, serial }));
       expect(await certificate.serialUsed(REG_IREC, serial)).to.equal(true);
       await certificate.connect(application).mint(alice.address, cle());
@@ -241,8 +241,21 @@ describe("EnergyCertificate", function () {
       await expect(c.bindSerial(4, REG_VERRA, "VCS-2", id("record.bind.4")))
         .to.be.revertedWithCustomError(certificate, "SerialAlreadyUsed")
         .withArgs(REG_VERRA, "VCS-2", 3n);
-      // Serials are compared byte for byte.
+      // Serials are compared byte for byte, and only canonical ones are ever stored: another
+      // spelling of a taken serial is not "used", and it cannot be used either.
       expect(await certificate.serialUsed(REG_VERRA, "vcs-1")).to.equal(false);
+      for (const serial of ["vcs-1", "VCS-1 ", " VCS-1", "VCS 1", "VCS_1", "VCS-1\n", "VCS/1", "VÇS-1"]) {
+        expect(await certificate.isCanonicalSerial(serial)).to.equal(false);
+        await expect(c.mint(alice.address, gro({ serial, recordId: id("record.5") }))).to.be.revertedWithCustomError(
+          certificate,
+          "SerialNotCanonical"
+        );
+        await expect(c.bindSerial(4, REG_VERRA, serial, id("record.bind.5"))).to.be.revertedWithCustomError(
+          certificate,
+          "SerialNotCanonical"
+        );
+      }
+      expect(await certificate.isCanonicalSerial("VCS-1")).to.equal(true);
       expect(await certificate.certificateCount()).to.equal(4n);
       expect(await certificate.tokenOfSerial(REG_IREC, "VCS-1")).to.equal(2n);
     });
@@ -278,7 +291,7 @@ describe("EnergyCertificate", function () {
         "RegistryReferenceIncomplete"
       );
       await expect(c.bindSerial(1, REG_IREC, "", BIND)).to.be.revertedWithCustomError(certificate, "RegistryReferenceIncomplete");
-      await expect(c.bindSerial(1, REG_IREC, "x".repeat(129), BIND))
+      await expect(c.bindSerial(1, REG_IREC, "X".repeat(129), BIND))
         .to.be.revertedWithCustomError(certificate, "SerialTooLong")
         .withArgs(129, 128);
 
@@ -516,7 +529,7 @@ describe("EnergyCertificate", function () {
       await f.app.connect(f.producer).mintCLE(1, PROG_REC); // #4
       await expect(bindOk(f, 4, REG_IREC, "IREC-0001"))
         .to.be.revertedWithCustomError(f.app, "SerialAlreadyUsed")
-        .withArgs(REG_IREC, "IREC-0001");
+        .withArgs(REG_IREC, "IREC-0001", 1n);
     });
   });
 });

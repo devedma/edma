@@ -322,7 +322,10 @@ describe("Security regression", function () {
 
     it("an attestation it signed in its own application's space does not verify here", async function () {
       const f = await loadFixture(withSecondApp);
-      const ev = await evidenceFor(f, ORDER1, ON_BOARD, { appId: APP_B, signers: [[f.foreignCarrier, ROLE_CARRIER]] });
+      // signed for TradeSettlement as consumer, so that the application is the only difference
+      const ev = await evidenceFor(f, ORDER1, ON_BOARD, {
+        appId: APP_B, signers: [[f.foreignCarrier, ROLE_CARRIER]], consumer: f.settlement,
+      });
       await expectNoRelease(f, ORDER1, ON_BOARD, ev, Outcome.FAIL_SIG, "E_SIG_INVALID", f.attacker);
     });
 
@@ -331,7 +334,8 @@ describe("Security regression", function () {
       await f.registry.connect(f.appBOwner).setConsumer(APP_B, await f.attackerContract.getAddress(), true);
       const claimB = await claimFor(f, ORDER1, ON_BOARD, { appId: APP_B, schemaId: SCHEMA_ON_BOARD });
       const now = await time.latest();
-      const att = await signAttestation(f.foreignCarrier, f.gate, claimB, ROLE_CARRIER, now, now + 3600);
+      // signed for the consumer that will call the gate: the attacker's contract
+      const att = await signAttestation(f.foreignCarrier, f.gate, claimB, ROLE_CARRIER, now, now + 3600, f.attackerContract);
 
       const before = await moneyState(f, [ORDER1, ORDER2]);
       await f.attackerContract.verifyDirect(await f.gate.getAddress(), claimB, [att]);
@@ -346,7 +350,7 @@ describe("Security regression", function () {
         f.attackerContract.passThenSettle(
           await f.gate.getAddress(), await f.settlement.getAddress(),
           claimB2,
-          [await signAttestation(f.foreignCarrier, f.gate, claimB2, ROLE_CARRIER, now, now + 3600)],
+          [await signAttestation(f.foreignCarrier, f.gate, claimB2, ROLE_CARRIER, now, now + 3600, f.attackerContract)],
           ORDER1, ON_BOARD
         )
       ).to.not.be.reverted; // B's pass succeeds; the settle inside is rejected:
@@ -431,13 +435,13 @@ describe("Security regression", function () {
           "AccessControlUnauthorizedAccount"
         );
       }
-      expect((await f.edsd.getLock(lockId)).state).to.equal(LockState.LOCKED);
+      expect((await f.edsd.getLock(await f.settlement.getAddress(), lockId)).state).to.equal(LockState.LOCKED);
     });
   });
 
   // ───────────────────────────────────────────────────────────────────────────
   describe("9. a suspended attestor cannot release funds", function () {
-    it("suspended by the application → FAIL_REVOKED; reinstated → settles", async function () {
+    it("suspended by the application → FAIL_REVOKED; reinstated → what it signs from then on settles", async function () {
       const f = await loadFixture(twoFundedOrders);
       const ev = await evidenceFor(f, ORDER1, ON_BOARD); // signed while the carrier was active
       await f.registry.connect(f.appOwner).setAttestorStatus(TRADE_APP, f.carrier.address, AttestorStatus.SUSPENDED, "investigation");
@@ -446,8 +450,11 @@ describe("Security regression", function () {
       const ev2 = await evidenceFor(f, ORDER1, ON_BOARD);
       await expectNoRelease(f, ORDER1, ON_BOARD, ev2, Outcome.FAIL_REVOKED, "E_ATTESTOR_NOT_ACTIVE", f.attacker);
 
+      await time.increase(5);
       await f.registry.connect(f.appOwner).setAttestorStatus(TRADE_APP, f.carrier.address, AttestorStatus.ACTIVE, "cleared");
-      await expect(settleWith(f, ORDER1, ON_BOARD, ev2)).to.emit(f.settlement, "MilestoneSettled");
+      // what was signed during the suspension stays worthless (group 16); a new signature settles
+      await expectNoRelease(f, ORDER1, ON_BOARD, ev2, Outcome.FAIL_STALE, "E_SIGNED_WHILE_INACTIVE", f.attacker);
+      await expect(settleWith(f, ORDER1, ON_BOARD, await evidenceFor(f, ORDER1, ON_BOARD))).to.emit(f.settlement, "MilestoneSettled");
     });
 
     it("revoked by the application → FAIL_REVOKED, for good", async function () {
@@ -605,7 +612,7 @@ describe("Security regression", function () {
       await f.settlement.connect(f.operator).fundOrder(ORDER1, id("wire"));
       let lockedSum = 0n;
       for (const mid of await f.settlement.getMilestoneIds(ORDER1)) {
-        const lock = await f.edsd.getLock(subjectOf(ORDER1, mid));
+        const lock = await f.edsd.getLock(await f.settlement.getAddress(), subjectOf(ORDER1, mid));
         expect(lock.state).to.equal(LockState.LOCKED);
         expect(lock.holder).to.equal(f.supplier.address);
         expect(lock.amount).to.equal((await f.settlement.getMilestone(ORDER1, mid)).amount);
@@ -689,7 +696,7 @@ describe("Security regression", function () {
           for (const m of o.milestones) {
             const ms = await f.settlement.getMilestone(o.orderId, m.milestoneId);
             amounts += ms.amount;
-            const lock = await edsd.getLock(subjectOf(o.orderId, m.milestoneId));
+            const lock = await edsd.getLock(await f.settlement.getAddress(), subjectOf(o.orderId, m.milestoneId));
             if (Number(ms.status) === MilestoneStatus.PENDING) {
               open += 1n;
               if (Number(ord.status) === OrderStatus.FUNDED) {
@@ -833,7 +840,217 @@ describe("Security regression", function () {
   });
 
   // ───────────────────────────────────────────────────────────────────────────
-  describe("observations on the PoV core (documented behaviour, not one of the twelve)", function () {
+  // Groups 13–17: the internal adversarial review of 1 Dec 2026 (PoV core findings F-3, F-1,
+  // F-2, F-4 and observation O-1), replayed against the trade application.
+  const APP_X = id("app.allow-listed-rival");
+  const S_X = id("schema.x.on_board");
+
+  /// A second application that the network DID allow for BILL_OF_LADING (the premise of the
+  /// review's findings), with a global ON_BOARD schema, its own carrier key and an EOA consumer.
+  async function withAllowListedRival() {
+    const f = await twoFundedOrders();
+    await f.registry.connect(f.admin).registerApplication(APP_X, f.appBOwner.address, "Allow-listed rival");
+    await f.registry.connect(f.admin).setFactTypeApplication(FACT_BOL, APP_X, true);
+    await f.registry.connect(f.appBOwner).setConsumer(APP_X, f.attacker.address, true);
+    await f.registry.connect(f.appBOwner).admitAttestor(APP_X, f.foreignCarrier.address, id("org.x"), [ROLE_CARRIER]);
+    await f.registry.connect(f.appBOwner).setSchema(APP_X, S_X, {
+      requiredRoles: [ROLE_CARRIER], minAttestations: 1, maxAgeSeconds: 3600,
+      factType: FACT_BOL, purpose: ON_BOARD, globalFact: true, active: true,
+    });
+    return f;
+  }
+
+  /// The rival's claim on a bill of lading, signed by its own key for its own consumer.
+  async function rivalClaim(f, factHash, schemaId = S_X) {
+    const claim = { appId: APP_X, subject: id("rival subject"), schemaId, povHash: id("x"), factHash };
+    const now = await time.latest();
+    const atts = [await signAttestation(f.foreignCarrier, f.gate, claim, ROLE_CARRIER, now, now + 3600, f.attacker)];
+    const res = await f.gate.connect(f.attacker).verify.staticCall(claim, atts);
+    await f.gate.connect(f.attacker).verify(claim, atts);
+    return res;
+  }
+
+  describe("13. an attestation is valid for one consumer only (review F-3)", function () {
+    it("a second consumer of the trade application cannot take evidence signed for TradeSettlement, and cannot lock the milestone out", async function () {
+      const f = await loadFixture(twoFundedOrders);
+      // The application owner registers another module as a consumer of the trade application.
+      await f.registry.connect(f.appOwner).setConsumer(TRADE_APP, f.attacker.address, true);
+      const ev = await evidenceFor(f, ORDER1, ON_BOARD); // signed for the settlement contract
+      const before = await moneyState(f, [ORDER1, ORDER2]);
+
+      const res = await f.gate.connect(f.attacker).verify.staticCall(ev.claim, ev.attestations);
+      expect(res.outcome).to.equal(Outcome.FAIL_SIG);
+      expect(res.reason).to.equal("E_SIG_INVALID");
+      await expect(f.gate.connect(f.attacker).verify(ev.claim, ev.attestations))
+        .to.emit(f.gate, "ClaimFailed").withArgs(TRADE_APP, ev.claim.subject, ev.claim.schemaId, Outcome.FAIL_SIG, "E_SIG_INVALID");
+      expect(await moneyState(f, [ORDER1, ORDER2])).to.deep.equal(before);
+      expect(await f.ledger.isClaimed(res.uniquenessKey)).to.equal(false);
+      expect((await f.registry.getAttestor(TRADE_APP, f.carrier.address)).failCount).to.equal(0n);
+
+      // The milestone settles with the very same evidence; the record names TradeSettlement.
+      await expect(settleWith(f, ORDER1, ON_BOARD, ev)).to.emit(f.settlement, "MilestoneSettled");
+      const rec = await f.gate.getRecord(await f.gate.recordOf(TRADE_APP, subjectOf(ORDER1, ON_BOARD)));
+      expect(rec.consumer).to.equal(await f.settlement.getAddress());
+    });
+
+    it("evidence signed for another consumer releases nothing through TradeSettlement", async function () {
+      const f = await loadFixture(twoFundedOrders);
+      await f.registry.connect(f.appOwner).setConsumer(TRADE_APP, f.attacker.address, true);
+      for (const consumer of [f.attacker, f.gate, ethers.ZeroAddress]) {
+        const ev = await evidenceFor(f, ORDER1, ON_BOARD, { consumer });
+        await expectNoRelease(f, ORDER1, ON_BOARD, ev, Outcome.FAIL_SIG, "E_SIG_INVALID", f.attacker);
+      }
+      // one of the two ARRIVAL_QA signatures made for another consumer is enough to reject
+      const good = await evidenceFor(f, ORDER1, ARRIVAL_QA);
+      const other = await evidenceFor(f, ORDER1, ARRIVAL_QA, { consumer: f.attacker });
+      const mixed = { ...good, attestations: [good.attestations[0], other.attestations[1]] };
+      await expectNoRelease(f, ORDER1, ARRIVAL_QA, mixed, Outcome.FAIL_SIG, "E_SIG_INVALID", f.attacker);
+    });
+  });
+
+  describe("14. an allow-listed application cannot occupy a shared fact with keys only it admitted (review F-1)", function () {
+    it("the rival's claim on the pending settlement's bill of lading → FAIL_SIG / E_ATTESTOR_NOT_NETWORK_APPROVED; the settlement goes through", async function () {
+      const f = await loadFixture(withAllowListedRival);
+      const genuine = await evidenceFor(f, ORDER1, ON_BOARD); // its factHash is visible in the pending transaction
+      const tradeKey = await f.gate.uniquenessKeyFor(TRADE_APP, SCHEMA_ON_BOARD, genuine.factHash);
+      // same shared key: this is the claim that used to burn the fact
+      expect(await f.gate.uniquenessKeyFor(APP_X, S_X, genuine.factHash)).to.equal(tradeKey);
+
+      const before = await moneyState(f, [ORDER1, ORDER2]);
+      const res = await rivalClaim(f, genuine.factHash);
+      expect(res.outcome).to.equal(Outcome.FAIL_SIG);
+      expect(res.reason).to.equal("E_ATTESTOR_NOT_NETWORK_APPROVED");
+      expect(await f.ledger.isClaimed(tradeKey)).to.equal(false);
+      expect(await moneyState(f, [ORDER1, ORDER2])).to.deep.equal(before);
+
+      // The rival's owner cannot approve its own key; the trade application's owner cannot either.
+      for (const signer of [f.appBOwner, f.attacker, f.appOwner]) {
+        await expect(f.registry.connect(signer).setFactTypeAttestor(FACT_BOL, f.foreignCarrier.address, true))
+          .to.be.revertedWithCustomError(f.registry, "NotNetworkAdmin");
+      }
+      expect((await rivalClaim(f, genuine.factHash)).reason).to.equal("E_ATTESTOR_NOT_NETWORK_APPROVED");
+
+      await expect(settleWith(f, ORDER1, ON_BOARD, genuine)).to.emit(f.settlement, "MilestoneSettled");
+      expect(await f.ledger.isClaimed(tradeKey)).to.equal(true);
+      expect(await f.edsd.freeBalanceOf(f.supplier.address)).to.equal(u(89550));
+      expect(await f.edsd.balanceOf(f.attacker.address)).to.equal(0n);
+    });
+
+    it("a trade attestor whose network approval is withdrawn stops releasing funds until it is restored", async function () {
+      const f = await loadFixture(twoFundedOrders);
+      const ev = await evidenceFor(f, ORDER1, ON_BOARD);
+      await f.registry.connect(f.admin).setFactTypeAttestor(FACT_BOL, f.carrier.address, false);
+      await expectNoRelease(f, ORDER1, ON_BOARD, ev, Outcome.FAIL_SIG, "E_ATTESTOR_NOT_NETWORK_APPROVED", f.attacker);
+      await f.registry.connect(f.admin).setFactTypeAttestor(FACT_BOL, f.carrier.address, true);
+      await expect(settleWith(f, ORDER1, ON_BOARD, ev)).to.emit(f.settlement, "MilestoneSettled");
+    });
+  });
+
+  describe("15. the purposes of a shared fact type are the network's (review F-2)", function () {
+    it("after a bill of lading settled ON_BOARD, an allow-listed rival with network-approved keys cannot reuse it under a purpose of its own spelling", async function () {
+      const f = await loadFixture(withAllowListedRival);
+      // give the rival everything short of the bypass: its key is approved by the network
+      await f.registry.connect(f.admin).setFactTypeAttestor(FACT_BOL, f.foreignCarrier.address, true);
+      const { ev } = await settleOk(f, ORDER1, ON_BOARD);
+
+      // its registered-purpose schema is refused by One-Claim…
+      const res = await rivalClaim(f, ev.factHash);
+      expect(res.outcome).to.equal(Outcome.FAIL_DUPLICATE);
+      expect(res.reason).to.equal("E_FACT_ALREADY_CLAIMED");
+
+      // …and the twin schema with a made-up purpose cannot be created at all.
+      const S_TWIN = id("schema.x.twin");
+      for (const purpose of [id("on_board"), id("ON_BOARD.v2"), id("SHIPPED")]) {
+        await expect(
+          f.registry.connect(f.appBOwner).setSchema(APP_X, S_TWIN, {
+            requiredRoles: [ROLE_CARRIER], minAttestations: 1, maxAgeSeconds: 3600,
+            factType: FACT_BOL, purpose, globalFact: true, active: true,
+          })
+        ).to.be.revertedWithCustomError(f.registry, "SchemaPurposeNotRegistered");
+      }
+      for (const signer of [f.appBOwner, f.attacker, f.appOwner]) {
+        await expect(f.registry.connect(signer).registerFactPurpose(FACT_BOL, id("on_board")))
+          .to.be.revertedWithCustomError(f.registry, "NotNetworkAdmin");
+      }
+      const twin = await rivalClaim(f, ev.factHash, S_TWIN);
+      expect(twin.reason).to.equal("E_SCHEMA_NOT_FOUND");
+      expect(await f.gate.recordCount()).to.equal(1n); // the trade milestone's record, nothing else
+      // The three purposes of the trade flow are registered, and nothing else is.
+      for (const purpose of [ON_BOARD, CUSTOMS, ARRIVAL_QA]) {
+        expect(await f.registry.isFactPurposeRegistered(FACT_BOL, purpose)).to.equal(true);
+      }
+      expect(await f.registry.isFactPurposeRegistered(FACT_BOL, id("on_board"))).to.equal(false);
+    });
+  });
+
+  describe("16. signatures from a suspended period release nothing later (review F-4)", function () {
+    it("signed while the carrier was suspended by the application, submitted after it was reinstated → FAIL_STALE / E_SIGNED_WHILE_INACTIVE", async function () {
+      const f = await loadFixture(twoFundedOrders);
+      const earlier = await evidenceFor(f, ORDER2, ON_BOARD); // signed before the suspension
+      await f.registry.connect(f.appOwner).setAttestorStatus(TRADE_APP, f.carrier.address, AttestorStatus.SUSPENDED, "key leak?");
+      const during = await evidenceFor(f, ORDER1, ON_BOARD); // whoever holds the key signs now
+      await expectNoRelease(f, ORDER1, ON_BOARD, during, Outcome.FAIL_REVOKED, "E_ATTESTOR_NOT_ACTIVE", f.attacker);
+      await time.increase(60);
+      await f.registry.connect(f.appOwner).setAttestorStatus(TRADE_APP, f.carrier.address, AttestorStatus.ACTIVE, "cleared");
+      expect(await f.registry.activeSince(TRADE_APP, f.carrier.address)).to.equal(BigInt(await time.latest()));
+      await expectNoRelease(f, ORDER1, ON_BOARD, during, Outcome.FAIL_STALE, "E_SIGNED_WHILE_INACTIVE", f.attacker);
+      // also what it signed BEFORE the suspension: the owner reinstated the key, not its past
+      await expectNoRelease(f, ORDER2, ON_BOARD, earlier, Outcome.FAIL_STALE, "E_SIGNED_WHILE_INACTIVE", f.attacker);
+      await expect(settleWith(f, ORDER1, ON_BOARD, await evidenceFor(f, ORDER1, ON_BOARD))).to.emit(f.settlement, "MilestoneSettled");
+    });
+
+    it("signed during a network-wide suspension, submitted after it was lifted → FAIL_STALE, in a two-signature milestone too", async function () {
+      const f = await loadFixture(twoFundedOrders);
+      await f.registry.connect(f.admin).setNetworkSuspended(f.port.address, true, "key compromised");
+      const during = await evidenceFor(f, ORDER1, ARRIVAL_QA);
+      await time.increase(60);
+      await f.registry.connect(f.admin).setNetworkSuspended(f.port.address, false, "rotated");
+      // the lab's signature is fine, the port's (second) is from the suspended period
+      await expectNoRelease(f, ORDER1, ARRIVAL_QA, during, Outcome.FAIL_STALE, "E_SIGNED_WHILE_INACTIVE", f.attacker);
+      await expect(settleWith(f, ORDER1, ARRIVAL_QA, await evidenceFor(f, ORDER1, ARRIVAL_QA))).to.emit(f.settlement, "MilestoneSettled");
+    });
+
+    it("signed by a key before the application admitted it → FAIL_STALE once admitted", async function () {
+      const f = await loadFixture(twoFundedOrders);
+      const early = await evidenceFor(f, ORDER1, ON_BOARD, { signers: [[f.foreignCarrier, ROLE_CARRIER]] });
+      await expectNoRelease(f, ORDER1, ON_BOARD, early, Outcome.FAIL_SIG, "E_ATTESTOR_UNKNOWN", f.attacker);
+      await time.increase(60);
+      await f.registry.connect(f.appOwner).admitAttestor(TRADE_APP, f.foreignCarrier.address, id("org.new-carrier"), [ROLE_CARRIER]);
+      await f.registry.connect(f.admin).setFactTypeAttestor(FACT_BOL, f.foreignCarrier.address, true);
+      await expectNoRelease(f, ORDER1, ON_BOARD, early, Outcome.FAIL_STALE, "E_SIGNED_WHILE_INACTIVE", f.attacker);
+    });
+  });
+
+  describe("17. an attestor's fail counter cannot be inflated by replay (review O-1)", function () {
+    it("an expired attestation resubmitted by anyone counts one failure, and no money moves", async function () {
+      const f = await loadFixture(twoFundedOrders);
+      const now = await time.latest();
+      const ev = await evidenceFor(f, ORDER1, ON_BOARD, { issuedAt: now, expiresAt: now + 60 });
+      await time.increase(120);
+      for (let i = 0; i < 10; i++) await settleWith(f, ORDER1, ON_BOARD, ev, i % 2 ? f.attacker : f.stranger);
+      expect((await f.registry.getAttestor(TRADE_APP, f.carrier.address)).failCount).to.equal(1n);
+      expect(await f.edsd.lockedOf(f.supplier.address)).to.equal(PO_TOTAL); // no money moves
+    });
+
+    it("the attestations of a settled milestone cannot be turned into failures of the honest attestor", async function () {
+      const f = await loadFixture(twoFundedOrders);
+      // Order 2's carrier attestation settles its milestone…
+      const { ev } = await settleOk(f, ORDER2, ON_BOARD);
+      // …and a genuine, never-settled attestation for order 1 goes stale in somebody's mempool.
+      const ev1 = await evidenceFor(f, ORDER1, ON_BOARD);
+      await time.increase(h.MAX_AGE_ON_BOARD + 3601);
+      // The settled milestone no longer reaches the gate at all…
+      await expect(settleWith(f, ORDER2, ON_BOARD, ev, f.attacker)).to.be.revertedWithCustomError(f.settlement, "MilestoneNotPending");
+      // …and the stale one counts once however often it is replayed.
+      for (let i = 0; i < 25; i++) await settleWith(f, ORDER1, ON_BOARD, ev1, f.attacker);
+      const info = await f.registry.getAttestor(TRADE_APP, f.carrier.address);
+      expect(info.passCount).to.equal(1n);
+      expect(info.failCount).to.equal(1n);
+    });
+  });
+
+  // ───────────────────────────────────────────────────────────────────────────
+  describe("observations on the PoV core (documented behaviour, not one of the numbered groups)", function () {
     it("another registered application cannot occupy the trade application's bills of lading (the old squatting observation)", async function () {
       // Global fact types share one uniqueness space. Before the per-fact-type allow-list, any
       // application owner could publish its own global schema on BILL_OF_LADING / ON_BOARD, read
@@ -870,7 +1087,7 @@ describe("Security regression", function () {
       const tradeKey = await f.gate.uniquenessKeyFor(TRADE_APP, SCHEMA_ON_BOARD, genuine.factHash);
       const sign = async (claim) => {
         const now = await time.latest();
-        return [await signAttestation(f.foreignCarrier, f.gate, claim, ROLE_CARRIER, now, now + 3600)];
+        return [await signAttestation(f.foreignCarrier, f.gate, claim, ROLE_CARRIER, now, now + 3600, f.attackerContract)];
       };
 
       // 3. A claim under the schema that was never created fails and occupies nothing.
@@ -912,16 +1129,6 @@ describe("Security regression", function () {
       expect(await f.edsd.lockedOf(f.supplier.address)).to.equal(PO_TOTAL - u(90000));
       expect(await f.edsd.balanceOf(f.attacker.address)).to.equal(0n);
       expect(await f.edsd.balanceOf(await f.attackerContract.getAddress())).to.equal(0n);
-    });
-
-    it("anyone can raise an attestor's fail counter by resubmitting its expired attestation", async function () {
-      const f = await loadFixture(twoFundedOrders);
-      const now = await time.latest();
-      const ev = await evidenceFor(f, ORDER1, ON_BOARD, { issuedAt: now, expiresAt: now + 60 });
-      await time.increase(120);
-      for (let i = 0; i < 3; i++) await settleWith(f, ORDER1, ON_BOARD, ev, f.attacker);
-      expect((await f.registry.getAttestor(TRADE_APP, f.carrier.address)).failCount).to.equal(3n);
-      expect(await f.edsd.lockedOf(f.supplier.address)).to.equal(PO_TOTAL); // no money moves
     });
   });
 });

@@ -3,11 +3,11 @@
 // re-computation of a record's hash.
 
 import { ethers } from "ethers";
-import { ContractClient, type Runner } from "./base";
+import { ContractClient, wrapError, type Runner } from "./base";
 import { toRecord } from "./convert";
 import { describeOutcome, findEvent } from "./decode";
 import { attestorsHashOf, recordHashOf } from "./evidence";
-import { AttestorSigner } from "./signer";
+import { AttestorSigner, requireConsumer } from "./signer";
 import {
   Outcome,
   type Attestation,
@@ -28,6 +28,54 @@ export interface VerifyResult extends TxResult, Verdict {
   recordId: Hex;
   /** zero hash when the claim failed */
   uniquenessKey: Hex;
+}
+
+/** What a simulated `PoVGate.verify` returns: the full PoVTypes.Result, read as a verdict. */
+export interface SimulatedVerify extends Verdict {
+  passed: boolean;
+  /** the id the record would get; zero hash when the claim fails */
+  recordId: Hex;
+  /** the uniqueness key of the fact; zero hash when the schema does not exist */
+  uniquenessKey: Hex;
+}
+
+/**
+ * Simulate `PoVGate.verify(claim, attestations)` AS `consumer` — an `eth_call` whose `from` is
+ * the consumer contract (TradeSettlement, EnergyApplication) — and return the full result,
+ * including the E_* reason, which a transaction only puts in its events. Nothing is sent and no
+ * key of the consumer is needed. `blockTag` pins the block the call is made at.
+ *
+ * This is how the clients give a reason for a simulated rejection: the gate's verdict depends
+ * only on the claim, the attestations, the caller and the chain state, so the gate answers the
+ * consumer's `eth_call` exactly as it would answer the consumer inside a transaction mined on
+ * that state. Caller errors revert (decoded): `GatePaused`, `NotConsumer`, `TooManyAttestations`.
+ */
+export async function simulateVerifyAs(
+  gate: ethers.Contract,
+  consumer: Hex,
+  claim: Claim,
+  attestations: readonly Attestation[],
+  blockTag?: number | string
+): Promise<SimulatedVerify> {
+  const provider = gate.runner?.provider;
+  if (!provider) throw new Error("the runner has no provider");
+  const from = requireConsumer(consumer, "simulateVerifyAs");
+  const fn = gate.interface.getFunction("verify")!;
+  const data = gate.interface.encodeFunctionData(fn, [claim, attestations]);
+  let returned: string;
+  try {
+    // Through the provider, not the contract's runner: a Signer refuses a `from` other than itself.
+    returned = await provider.call({ to: await gate.getAddress(), from, data, blockTag });
+  } catch (error) {
+    throw wrapError("PoVGate.verify", error);
+  }
+  const [r] = gate.interface.decodeFunctionResult(fn, returned);
+  return {
+    ...describeOutcome(r.outcome, r.reason),
+    passed: Number(r.outcome) === Outcome.PASS,
+    recordId: r.recordId,
+    uniquenessKey: r.uniquenessKey,
+  };
 }
 
 export class GateClient extends ContractClient {
@@ -83,9 +131,30 @@ export class GateClient extends ContractClient {
     return this.view("uniquenessKeyFor", appId, schemaId, factHash);
   }
 
-  /** The digest the gate recomputes for an attestation (compare with `attestationDigest` of signer.ts). */
-  async attestationDigest(claim: Claim, role: Hex, issuedAt: number, expiresAt: number): Promise<Hex> {
-    return this.view("attestationDigest", claim, role, issuedAt, expiresAt);
+  /**
+   * The digest the gate recomputes for an attestation made for `consumer` (compare with
+   * `attestationDigest` of signer.ts).
+   */
+  async attestationDigest(
+    claim: Claim,
+    role: Hex,
+    consumer: Hex,
+    issuedAt: number,
+    expiresAt: number
+  ): Promise<Hex> {
+    return this.view(
+      "attestationDigest",
+      claim,
+      role,
+      requireConsumer(consumer, "GateClient.attestationDigest"),
+      issuedAt,
+      expiresAt
+    );
+  }
+
+  /** Upper bound on attestations per claim (16); `verify` reverts above it. */
+  async maxAttestations(): Promise<number> {
+    return Number(await this.view("MAX_ATTESTATIONS"));
   }
 
   /** `gate.recordHash(recordId)` as the chain computes it (reverts RecordNotFound for an unknown id). */
@@ -119,9 +188,19 @@ export class GateClient extends ContractClient {
     return { ok: computed === record.attestorsHash, computed, expected: record.attestorsHash, ...list };
   }
 
-  /** An attestation signer bound to this gate and the runner's chain. */
-  async attestorSigner(signer: ethers.Signer): Promise<AttestorSigner> {
-    return new AttestorSigner(signer, await this.chainId(), this.address);
+  /**
+   * An attestation signer bound to this gate, the runner's chain and `consumer`: the contract
+   * that will call `verify` with what it signs. The consumer is required — the gate does not
+   * know which application a signer works for. `EdmaClient.attestorSigner` and
+   * `EnergyClient.attestorSigner` pass their own contract.
+   */
+  async attestorSigner(signer: ethers.Signer, consumer: Hex): Promise<AttestorSigner> {
+    return new AttestorSigner(
+      signer,
+      await this.chainId(),
+      this.address,
+      requireConsumer(consumer, "GateClient.attestorSigner")
+    );
   }
 
   // ─── Writes ─────────────────────────────────────────────────────────────────
@@ -172,11 +251,11 @@ export class GateClient extends ContractClient {
     };
   }
 
-  /** What `verify` would return right now, without sending a transaction. */
-  async simulateVerify(
-    claim: Claim,
-    attestations: Attestation[]
-  ): Promise<Verdict & { passed: boolean; recordId: Hex; uniquenessKey: Hex }> {
+  /**
+   * What `verify` would return right now for the runner's own address (a consumer that talks
+   * to the gate directly), without sending a transaction.
+   */
+  async simulateVerify(claim: Claim, attestations: Attestation[]): Promise<SimulatedVerify> {
     const r = await this.view("verify", claim, attestations);
     return {
       ...describeOutcome(r.outcome, r.reason),
@@ -184,5 +263,18 @@ export class GateClient extends ContractClient {
       recordId: r.recordId,
       uniquenessKey: r.uniquenessKey,
     };
+  }
+
+  /**
+   * What `verify` would return to `consumer` (a consumer CONTRACT such as TradeSettlement):
+   * an `eth_call` made as that contract. See `simulateVerifyAs`.
+   */
+  async simulateVerifyAs(
+    consumer: Hex,
+    claim: Claim,
+    attestations: Attestation[],
+    blockTag?: number | string
+  ): Promise<SimulatedVerify> {
+    return simulateVerifyAs(this.contract, consumer, claim, attestations, blockTag);
   }
 }

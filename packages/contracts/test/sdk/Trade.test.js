@@ -1,7 +1,9 @@
 // @edma/sdk against real deployed contracts in the Hardhat network: the trade stream.
 // EdmaClient (TradeSettlement, EDSD, FeeRouter) and its GateClient (`client.pov`): order
-// lifecycle, settle in one transaction, EDSD locks and redemption, pause state, fee quoting,
-// and the failure paths (rejected claims decoded, paused contracts, wrong signer, wrong caller).
+// lifecycle, settle in one transaction, EDSD locks and redemption, pause state, fee terms fixed
+// at funding and fee quoting, role administration, simulated settlements with their E_* reason
+// (every reason code, against the reason the mined transaction records), and the failure paths
+// (rejected claims decoded, paused contracts, wrong signer, wrong consumer, wrong caller).
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
 const { loadFixture, time } = require("@nomicfoundation/hardhat-network-helpers");
@@ -34,7 +36,10 @@ describe("SDK EdmaClient: trade settlement, EDSD and fees", function () {
     const issuedAt = opts.issuedAt ?? (await client.latestBlockTimestamp());
     const attestations = [];
     for (const [signer, role] of opts.signers ?? f.signersOf[claim.schemaId]) {
-      const attestor = new AttestorSigner(signer, chainId, addresses.gate);
+      // The client's signer is bound to its own TradeSettlement as consumer; opts.consumer signs for another one.
+      const attestor = opts.consumer
+        ? new AttestorSigner(signer, chainId, addresses.gate, opts.consumer)
+        : await client.attestorSigner(signer);
       attestations.push(await attestor.attest(opts.signedClaim ?? claim, role, { issuedAt, ttlSeconds: opts.ttlSeconds ?? 3600 }));
     }
     return { claim, povHash, factHash, attestations };
@@ -149,9 +154,29 @@ describe("SDK EdmaClient: trade settlement, EDSD and fees", function () {
       expect(await reader.lockedBalanceOf(f.supplier.address)).to.equal(h.PO_TOTAL);
       expect(await reader.freeBalanceOf(f.supplier.address)).to.equal(0n);
       const lock = await reader.lockOf(ORDER, h.ON_BOARD);
-      expect(lock).to.deep.equal({ holder: f.supplier.address, amount: h.u(90000), state: LockState.LOCKED });
+      expect(lock).to.deep.equal({
+        controller: addresses.settlement, holder: f.supplier.address, amount: h.u(90000), state: LockState.LOCKED,
+      });
+      const lockId = await f.settlement.subjectOf(ORDER, h.ON_BOARD);
       expect(await reader.getLock(sdk.subjectOf(ORDER, h.ON_BOARD))).to.deep.equal(lock);
-      expect(await reader.getLock(await f.settlement.subjectOf(ORDER, h.ON_BOARD))).to.deep.equal(lock);
+      expect(await reader.getLock(lockId)).to.deep.equal(lock);
+      expect(await reader.getLock(lockId, addresses.settlement)).to.deep.equal(lock);
+      // The chain's own answer, field by field.
+      const raw = await f.edsd.getLock(addresses.settlement, lockId);
+      expect(lock).to.deep.equal({ controller: raw.controller, holder: raw.holder, amount: raw.amount, state: Number(raw.state) });
+      // Locks are per controller: the same id under another controller is an unrelated (here: absent) lock.
+      expect(await reader.getLock(lockId, f.operator.address)).to.deep.equal({
+        controller: ethers.ZeroAddress, holder: ethers.ZeroAddress, amount: 0n, state: LockState.NONE,
+      });
+      // LockedMint carries the controller.
+      const minted = fundedTx.events.filter((e) => e.name === "LockedMint");
+      expect(minted[0].args).to.deep.equal({
+        lockId, holder: f.supplier.address, amount: h.u(90000), paymentRef: id("payment-1"), controller: addresses.settlement,
+      });
+      // OrderFeeTermsFixed: the terms every settlement of this order will use.
+      expect(sdk.findEvent(fundedTx.events, "OrderFeeTermsFixed", "TradeSettlement").args).to.deep.equal({
+        orderId: ORDER, rateBps: 50n, cumulativeCapBps: 150n,
+      });
       const totals = await reader.edsdTotals();
       expect(totals).to.deep.equal({
         totalSupply: h.PO_TOTAL, totalLocked: h.PO_TOTAL, totalRedeemed: 0n, totalReclaimed: 0n,
@@ -179,11 +204,15 @@ describe("SDK EdmaClient: trade settlement, EDSD and fees", function () {
       const quote = await reader.quoteMilestoneFee(ORDER, h.ON_BOARD);
       // 30% of 300,000 = 90,000; 0.50% = 450; half to the treasury, half to the burn reserve.
       expect(quote).to.deep.equal({
-        fee: h.u(450), treasuryShare: h.u(225), burnShare: h.u(225), trancheGross: h.u(90000), netToSupplier: h.u(89550),
+        fee: h.u(450), treasuryShare: h.u(225), burnShare: h.u(225), rateBps: 50, cumulativeCapBps: 150,
+        termsFrom: "order", trancheCap: await f.settlement.trancheFeeCapOf(ORDER, h.ON_BOARD),
+        trancheGross: h.u(90000), netToSupplier: h.u(89550),
       });
       const ev = await evidence(reader, ORDER, h.ON_BOARD);
+      expect(await reader.checkSignatures(ev.claim, ev.attestations)).to.deep.equal([true]);
       const sim = await asStranger.simulateSettle(ORDER, h.ON_BOARD, ev.povHash, ev.factHash, ev.attestations);
-      expect(sim).to.include({ settled: true, outcome: Outcome.PASS, outcomeName: "PASS" });
+      expect(sim).to.include({ settled: true, outcome: Outcome.PASS, outcomeName: "PASS", reason: "PASS", reasonFrom: "gate" });
+      expect(sim.blockNumber).to.equal(await ethers.provider.getBlockNumber());
 
       const before = await ethers.provider.getBlockNumber();
       const result = await asStranger.settle(ORDER, h.ON_BOARD, ev.povHash, ev.factHash, ev.attestations);
@@ -212,7 +241,9 @@ describe("SDK EdmaClient: trade settlement, EDSD and fees", function () {
       const names = result.events.map((e) => `${e.contract}.${e.name}`);
       expect(names).to.include.members(["PoVGate.ClaimPassed", "EDSD.Released", "TradeSettlement.MilestoneSettled"]);
       const released = sdk.findEvent(result.events, "Released");
-      expect(released.args).to.include({ gross: h.u(90000), feeTotal: h.u(450), net: h.u(89550) });
+      expect(released.args).to.include({
+        gross: h.u(90000), feeTotal: h.u(450), net: h.u(89550), controller: addresses.settlement,
+      });
 
       // The record: eleven fields, the same as the gate's, with a hash that can be recomputed.
       const record = await reader.getRecord(result.recordId);
@@ -282,6 +313,9 @@ describe("SDK EdmaClient: trade settlement, EDSD and fees", function () {
       expect(cancelled.events.map((e) => `${e.contract}.${e.name}`)).to.include.members([
         "EDSD.Reclaimed", "TradeSettlement.MilestoneCancelled",
       ]);
+      expect(sdk.findEvent(cancelled.events, "Reclaimed", "EDSD").args).to.include({
+        amount: h.u(120000), refundRef: id("refund-1"), controller: addresses.settlement,
+      });
       expect((await reader.getMilestone(ORDER, h.CUSTOMS)).status).to.equal(MilestoneStatus.CANCELLED);
       expect((await reader.lockOf(ORDER, h.CUSTOMS)).state).to.equal(LockState.RECLAIMED);
       expect((await reader.edsdTotals()).totalReclaimed).to.equal(h.u(120000));
@@ -322,7 +356,10 @@ describe("SDK EdmaClient: trade settlement, EDSD and fees", function () {
     it("wrong signer: an address that is not an attestor → FAIL_SIG, E_ATTESTOR_UNKNOWN", async function () {
       const ev = await evidence(reader, ORDER, h.ON_BOARD, { signers: [[f.stranger, h.ROLE_CARRIER]] });
       const sim = await asStranger.simulateSettle(ORDER, h.ON_BOARD, ev.povHash, ev.factHash, ev.attestations);
-      expect(sim).to.include({ settled: false, outcome: Outcome.FAIL_SIG, outcomeName: "FAIL_SIG", receiptId: ethers.ZeroHash });
+      expect(sim).to.include({
+        settled: false, outcome: Outcome.FAIL_SIG, outcomeName: "FAIL_SIG", reason: "E_ATTESTOR_UNKNOWN",
+        reasonFrom: "gate", receiptId: ethers.ZeroHash,
+      });
       await expectRejected(ev, Outcome.FAIL_SIG, "E_ATTESTOR_UNKNOWN");
     });
 
@@ -330,7 +367,10 @@ describe("SDK EdmaClient: trade settlement, EDSD and fees", function () {
       const ev = await evidence(reader, ORDER, h.ON_BOARD);
       const forged = await evidence(reader, ORDER, h.ON_BOARD, { signers: [[f.attacker, h.ROLE_CARRIER]] });
       ev.attestations[0] = { ...ev.attestations[0], signature: forged.attestations[0].signature };
-      expect(sdk.recoverAttestor(chainId, addresses.gate, ev.claim, ev.attestations[0])).to.equal(f.attacker.address);
+      expect(sdk.recoverAttestor(chainId, addresses.gate, ev.claim, addresses.settlement, ev.attestations[0])).to.equal(
+        f.attacker.address
+      );
+      expect(await reader.checkSignatures(ev.claim, ev.attestations)).to.deep.equal([false]);
       await expectRejected(ev, Outcome.FAIL_SIG, "E_SIG_INVALID");
     });
 
@@ -373,6 +413,65 @@ describe("SDK EdmaClient: trade settlement, EDSD and fees", function () {
       const result = await asStranger.settle(ORDER_2, h.ON_BOARD, second.povHash, second.factHash, second.attestations);
       expect(result).to.include({ settled: false, outcome: Outcome.FAIL_DUPLICATE, reason: "E_FACT_ALREADY_CLAIMED" });
       expect(result.explanation).to.contain("one-claim");
+    });
+
+    it("an attestation signed for ANOTHER consumer → FAIL_SIG, E_SIG_INVALID (and it is caught locally first)", async function () {
+      const other = f.recipient.address;
+      const ev = await evidence(reader, ORDER, h.ON_BOARD, { consumer: other });
+      expect(ev.attestations[0].consumer).to.equal(other);
+      // The digest signed is the gate's digest for THAT consumer, not for TradeSettlement.
+      const a = ev.attestations[0];
+      const forOther = await f.gate.attestationDigest(ev.claim, a.role, other, a.issuedAt, a.expiresAt);
+      const forSettlement = await f.gate.attestationDigest(ev.claim, a.role, addresses.settlement, a.issuedAt, a.expiresAt);
+      expect(ethers.recoverAddress(forOther, a.signature)).to.equal(f.carrier.address);
+      expect(ethers.recoverAddress(forSettlement, a.signature)).to.not.equal(f.carrier.address);
+      // Local check: not signed for this client's consumer.
+      expect(await reader.checkSignatures(ev.claim, ev.attestations)).to.deep.equal([false]);
+      expect(sdk.isSignedFor(chainId, addresses.gate, ev.claim, other, a)).to.equal(true);
+      expect(sdk.isSignedFor(chainId, addresses.gate, ev.claim, addresses.settlement, a)).to.equal(false);
+      expect(sdk.isSignedFor(chainId, addresses.gate, ev.claim, other, { ...a, signature: "0x1234" })).to.equal(false);
+
+      const sim = await reader.simulateSettle(ORDER, h.ON_BOARD, ev.povHash, ev.factHash, ev.attestations);
+      expect(sim).to.include({ settled: false, outcome: Outcome.FAIL_SIG, reason: "E_SIG_INVALID", reasonFrom: "gate" });
+      await expectRejected(ev, Outcome.FAIL_SIG, "E_SIG_INVALID");
+
+      // Even when that other address IS a consumer of the application, TradeSettlement cannot use
+      // the signature; through the consumer it was made for, the very same attestation passes.
+      await f.registry.connect(f.appOwner).setConsumer(h.TRADE_APP, other, true);
+      await expectRejected(ev, Outcome.FAIL_SIG, "E_SIG_INVALID");
+      const direct = await f.gate.connect(f.recipient).verify.staticCall(ev.claim, ev.attestations);
+      expect(direct.outcome).to.equal(BigInt(Outcome.PASS));
+    });
+
+    it("there is no default consumer: a signer cannot be built, nor a digest computed, without one", async function () {
+      expect(() => new AttestorSigner(f.carrier, chainId, addresses.gate)).to.throw("the consumer address is required");
+      expect(() => new AttestorSigner(f.carrier, chainId, addresses.gate, "0x1234")).to.throw("the consumer address is required");
+      expect(() => new AttestorSigner(f.carrier, chainId, addresses.gate, ethers.ZeroAddress)).to.throw(
+        "the consumer cannot be the zero address"
+      );
+      const claim = await reader.claimFor(ORDER, h.ON_BOARD, id("p"), id("f"));
+      expect(() => sdk.attestationDigest(chainId, addresses.gate, claim, h.ROLE_CARRIER, undefined, 1, 2)).to.throw(
+        "the consumer address is required"
+      );
+      // The old six-argument call (issuedAt where the consumer now is) is refused, not mis-signed.
+      expect(() => sdk.attestationDigest(chainId, addresses.gate, claim, h.ROLE_CARRIER, 1, 2)).to.throw(
+        "the consumer address is required"
+      );
+      expect(() => sdk.recoverAttestor(chainId, addresses.gate, claim, { attestor: f.carrier.address })).to.throw(
+        "the consumer address is required"
+      );
+      let message = "";
+      await reader.pov.attestorSigner(f.carrier).catch((e) => (message = e.message));
+      expect(message).to.contain("GateClient.attestorSigner: the consumer address is required");
+      await reader.pov.attestationDigest(claim, h.ROLE_CARRIER, 1, 2).catch((e) => (message = e.message));
+      expect(message).to.contain("GateClient.attestationDigest: the consumer address is required");
+      // The trade client fills in its own TradeSettlement.
+      expect(reader.consumer).to.equal(addresses.settlement);
+      const signer = await reader.attestorSigner(f.carrier);
+      expect(signer.consumer).to.equal(addresses.settlement);
+      expect(signer.gateAddress).to.equal(addresses.gate);
+      expect(signer.chainId).to.equal(chainId);
+      expect((await reader.pov.attestorSigner(f.carrier, addresses.settlement)).consumer).to.equal(addresses.settlement);
     });
 
     it("fact type no longer allowed for the application → FAIL_INCOMPLETE, E_FACT_TYPE_NOT_ALLOWED", async function () {
@@ -541,6 +640,13 @@ describe("SDK EdmaClient: trade settlement, EDSD and fees", function () {
         expect(e.errorName).to.equal("EnforcedPause");
       }
       expect((await reader.getMilestone(ORDER, h.CUSTOMS)).status).to.equal(MilestoneStatus.PENDING);
+      // EDSD is reached only on a PASS: a claim the gate rejects is still answered (and recorded) as a
+      // verdict while EDSD is paused, by the transaction and by the simulation alike.
+      const bad = await evidence(reader, ORDER, h.CUSTOMS, { signers: [[f.stranger, h.ROLE_CUSTOMS_BROKER]] });
+      const simulated = await reader.simulateSettle(ORDER, h.CUSTOMS, bad.povHash, bad.factHash, bad.attestations);
+      expect(simulated).to.include({ settled: false, reason: "E_ATTESTOR_UNKNOWN" });
+      const verdict = await asStranger.settle(ORDER, h.CUSTOMS, bad.povHash, bad.factHash, bad.attestations);
+      expect(verdict).to.include({ settled: false, outcome: Outcome.FAIL_SIG, reason: "E_ATTESTOR_UNKNOWN" });
 
       // Unwinding during the incident.
       const rejected = await asOperator.rejectRedemption(redemptionId, "incident");
@@ -620,7 +726,188 @@ describe("SDK EdmaClient: trade settlement, EDSD and fees", function () {
     });
   });
 
-  describe("fee quoting", function () {
+  describe("simulateSettle: the outcome AND its reason, for every reason code", function () {
+    const ORDER = id("PO-sdk-sim");
+    const ORDER_2 = id("PO-sdk-sim-2");
+
+    beforeEach(async function () {
+      await funded(ORDER);
+    });
+
+    // One scenario per reason code a settlement can end with. Each returns what to submit.
+    const scenarios = {
+      E_SCHEMA_NOT_FOUND: async () => {
+        await f.registry.connect(f.appOwner).deactivateSchema(h.TRADE_APP, h.SCHEMA_ON_BOARD);
+        return { ev: await evidence(reader, ORDER, h.ON_BOARD) };
+      },
+      E_FACT_TYPE_NOT_ALLOWED: async () => {
+        await f.registry.connect(f.admin).setFactTypeApplication(h.FACT_BOL, h.TRADE_APP, false);
+        return { ev: await evidence(reader, ORDER, h.ON_BOARD) };
+      },
+      E_INSUFFICIENT_ATTESTATIONS: async () => ({ ev: await evidence(reader, ORDER, h.ON_BOARD, { signers: [] }) }),
+      E_SIG_INVALID: async () => {
+        const ev = await evidence(reader, ORDER, h.ON_BOARD);
+        return { ev: { ...ev, povHash: id("other evidence") } };
+      },
+      E_ATTESTOR_UNKNOWN: async () => ({
+        ev: await evidence(reader, ORDER, h.ON_BOARD, { signers: [[f.stranger, h.ROLE_CARRIER]] }),
+      }),
+      E_ATTESTOR_NOT_NETWORK_APPROVED: async () => {
+        await f.registry.connect(f.admin).setFactTypeAttestor(h.FACT_BOL, f.carrier.address, false);
+        return { ev: await evidence(reader, ORDER, h.ON_BOARD) };
+      },
+      E_ATTESTOR_NOT_ACTIVE: async () => {
+        await f.registry.connect(f.appOwner).setAttestorStatus(h.TRADE_APP, f.carrier.address, h.AttestorStatus.SUSPENDED, "audit");
+        return { ev: await evidence(reader, ORDER, h.ON_BOARD) };
+      },
+      E_ROLE_NOT_ASSIGNED: async () => ({
+        ev: await evidence(reader, ORDER, h.ON_BOARD, { signers: [[f.broker, h.ROLE_CARRIER]] }),
+      }),
+      E_NOT_YET_VALID: async () => ({
+        ev: await evidence(reader, ORDER, h.ON_BOARD, { issuedAt: (await time.latest()) + 10_000 }),
+      }),
+      E_EXPIRED_ATTESTATION: async () => ({
+        ev: await evidence(reader, ORDER, h.ON_BOARD, { issuedAt: (await time.latest()) - 100, ttlSeconds: 50 }),
+      }),
+      E_STALE_ATTESTATION: async () => ({
+        ev: await evidence(reader, ORDER, h.ON_BOARD, {
+          issuedAt: (await time.latest()) - h.MAX_AGE_ON_BOARD - 100, ttlSeconds: 1_000_000,
+        }),
+      }),
+      E_SIGNED_WHILE_INACTIVE: async () => {
+        // Signed (dated) before the key's current active period began: suspended, then reinstated.
+        const issuedAt = await time.latest();
+        const registry = f.registry.connect(f.appOwner);
+        await registry.setAttestorStatus(h.TRADE_APP, f.carrier.address, h.AttestorStatus.SUSPENDED, "audit");
+        await registry.setAttestorStatus(h.TRADE_APP, f.carrier.address, h.AttestorStatus.ACTIVE, "cleared");
+        expect(Number(await f.registry.activeSince(h.TRADE_APP, f.carrier.address))).to.be.greaterThan(issuedAt);
+        return { ev: await evidence(reader, ORDER, h.ON_BOARD, { issuedAt }) };
+      },
+      E_DUPLICATE_ATTESTOR: async () => ({
+        milestoneId: h.ARRIVAL_QA,
+        ev: await evidence(reader, ORDER, h.ARRIVAL_QA, { signers: [[f.qaLab, h.ROLE_QA_LAB], [f.qaLab, h.ROLE_QA_LAB]] }),
+      }),
+      E_SAME_ORG_DUPLICATE: async () => ({
+        milestoneId: h.ARRIVAL_QA,
+        ev: await evidence(reader, ORDER, h.ARRIVAL_QA, {
+          signers: [[f.portLab, h.ROLE_QA_LAB], [f.port, h.ROLE_PORT_AUTHORITY]],
+        }),
+      }),
+      E_QUORUM_MISSING: async () => ({
+        milestoneId: h.ARRIVAL_QA,
+        ev: await evidence(reader, ORDER, h.ARRIVAL_QA, {
+          signers: [[f.qaLab, h.ROLE_QA_LAB], [f.portLab, h.ROLE_QA_LAB]],
+        }),
+      }),
+      E_SUBJECT_ALREADY_VERIFIED: async () => {
+        // A second consumer of the application verifies the milestone's subject first.
+        await f.registry.connect(f.appOwner).setConsumer(h.TRADE_APP, f.recipient.address, true);
+        const first = await evidence(reader, ORDER, h.ON_BOARD, { consumer: f.recipient.address, factHash: id("another fact") });
+        await f.gate.connect(f.recipient).verify(first.claim, first.attestations);
+        return { ev: await evidence(reader, ORDER, h.ON_BOARD) };
+      },
+      E_FACT_ALREADY_CLAIMED: async () => {
+        const first = await evidence(reader, ORDER, h.ON_BOARD, { factHash: id("shared-bol") });
+        expect((await asStranger.settle(ORDER, h.ON_BOARD, first.povHash, first.factHash, first.attestations)).settled).to.equal(true);
+        await funded(ORDER_2);
+        return { orderId: ORDER_2, ev: await evidence(reader, ORDER_2, h.ON_BOARD, { factHash: id("shared-bol") }) };
+      },
+      E_ORDER_NOT_FUNDED: async () => {
+        await asOperator.createOrder(ORDER_2, f.supplier.address, h.CORRIDOR, h.PO_TOTAL, h.standardMilestones());
+        return { orderId: ORDER_2, ev: await evidence(reader, ORDER_2, h.ON_BOARD), from: "application" };
+      },
+      E_MILESTONE_FROZEN: async () => {
+        await asOperator.setFrozen(ORDER, h.ON_BOARD, true, "upstream evidence revoked");
+        return { ev: await evidence(reader, ORDER, h.ON_BOARD), from: "application" };
+      },
+    };
+    // E_WINDOW_ALREADY_MINTED belongs to the energy application: test/sdk/Energy.test.js.
+    const ELSEWHERE = ["E_WINDOW_ALREADY_MINTED"];
+
+    it("every reason code the contracts can emit has a scenario here (or in the energy tests)", function () {
+      const codes = Object.keys(sdk.REASONS).filter((c) => c !== "PASS");
+      expect([...Object.keys(scenarios), ...ELSEWHERE].sort()).to.deep.equal(codes.sort());
+    });
+
+    for (const code of Object.keys(scenarios)) {
+      it(`${code}: the simulation gives the reason the mined transaction records`, async function () {
+        const s = await scenarios[code]();
+        const orderId = s.orderId ?? ORDER;
+        const milestoneId = s.milestoneId ?? h.ON_BOARD;
+        const args = [orderId, milestoneId, s.ev.povHash, s.ev.factHash, s.ev.attestations];
+
+        // Simulated twice: by a client that can sign, and by a read-only one. Nothing is sent.
+        const block = await ethers.provider.getBlockNumber();
+        const attestor = s.ev.attestations[0]?.attestor;
+        const failsBefore = attestor ? (await f.registry.getAttestor(h.TRADE_APP, attestor)).failCount : 0n;
+        const sim = await asStranger.simulateSettle(...args);
+        const simReadOnly = await reader.simulateSettle(...args);
+        expect(await ethers.provider.getBlockNumber()).to.equal(block);
+        if (attestor) expect((await f.registry.getAttestor(h.TRADE_APP, attestor)).failCount).to.equal(failsBefore);
+        expect(simReadOnly).to.deep.equal(sim);
+        expect(sim.settled).to.equal(false);
+        expect(sim.reason).to.equal(code);
+        expect(sim.reasonFrom).to.equal(s.from ?? "gate");
+        expect(sim.receiptId).to.equal(ethers.ZeroHash);
+        expect(sim.blockNumber).to.equal(block);
+        expect(sim.explanation).to.contain(sdk.REASONS[code]);
+
+        // The oracle: the reason the chain itself records when the transaction is mined.
+        const mined = await asStranger.settle(...args);
+        const recorded = sdk.findEvent(mined.events, "SettlementRejected", "TradeSettlement").args;
+        expect(recorded.reason).to.equal(code);
+        expect(sim.outcome).to.equal(Number(recorded.outcome));
+        expect({ outcome: sim.outcome, outcomeName: sim.outcomeName, reason: sim.reason, explanation: sim.explanation }).to.deep.equal({
+          outcome: mined.outcome, outcomeName: mined.outcomeName, reason: mined.reason, explanation: mined.explanation,
+        });
+        const gateEvent = sdk.findEvent(mined.events, "ClaimFailed", "PoVGate");
+        if (sim.reasonFrom === "gate") expect(gateEvent.args.reason).to.equal(code);
+        else expect(gateEvent).to.equal(undefined);
+      });
+    }
+
+    it("GateClient.simulateVerifyAs: the gate's full result as the consumer contract; caller errors decoded", async function () {
+      const ev = await evidence(reader, ORDER, h.ON_BOARD);
+      const pass = await reader.pov.simulateVerifyAs(addresses.settlement, ev.claim, ev.attestations);
+      expect(pass).to.include({ passed: true, outcome: Outcome.PASS, reason: "PASS" });
+      expect(pass.recordId).to.equal(sdk.recordIdOf(chainId, addresses.gate, h.TRADE_APP, ev.claim.subject, 1n));
+      expect(pass.uniquenessKey).to.equal(await f.gate.uniquenessKeyFor(h.TRADE_APP, h.SCHEMA_ON_BOARD, ev.factHash));
+      // The same through a client built on a signer (the call is still made as the consumer).
+      expect(await asStranger.pov.simulateVerifyAs(addresses.settlement, ev.claim, ev.attestations)).to.deep.equal(pass);
+      expect(await sdk.simulateVerifyAs(f.gate, addresses.settlement, ev.claim, ev.attestations)).to.deep.equal(pass);
+      expect(await f.gate.recordCount()).to.equal(0n); // nothing was written
+
+      // Pinned to a block: before the order was funded the answer is the same (the gate does not know orders).
+      const block = await ethers.provider.getBlockNumber();
+      expect((await reader.pov.simulateVerifyAs(addresses.settlement, ev.claim, [], block)).reason).to.equal(
+        "E_INSUFFICIENT_ATTESTATIONS"
+      );
+
+      // An address that is not a consumer of the application: the gate reverts, decoded.
+      let e = await revertOf(() => reader.pov.simulateVerifyAs(f.stranger.address, ev.claim, ev.attestations));
+      expect(e.errorName).to.equal("NotConsumer");
+      expect(e.errorArgs).to.deep.equal({ appId: h.TRADE_APP, caller: f.stranger.address });
+      expect(e.method).to.equal("PoVGate.verify");
+      await asGuardian.pov.pause();
+      e = await revertOf(() => reader.pov.simulateVerifyAs(addresses.settlement, ev.claim, ev.attestations));
+      expect(e.errorName).to.equal("GatePaused");
+      let message = "";
+      await reader.pov.simulateVerifyAs(undefined, ev.claim, ev.attestations).catch((x) => (message = x.message));
+      expect(message).to.contain("the consumer address is required");
+    });
+
+    it("a simulation pinned to an earlier block answers for the state of that block", async function () {
+      const ev = await evidence(reader, ORDER, h.ON_BOARD);
+      const before = await ethers.provider.getBlockNumber();
+      await asOperator.setFrozen(ORDER, h.ON_BOARD, true, "hold");
+      const args = [ORDER, h.ON_BOARD, ev.povHash, ev.factHash, ev.attestations];
+      expect(await reader.simulateSettle(...args)).to.include({ settled: false, reason: "E_MILESTONE_FROZEN" });
+      const earlier = await reader.simulateSettle(...args, { blockTag: before });
+      expect(earlier).to.include({ settled: true, reason: "PASS", blockNumber: before });
+    });
+  });
+
+  describe("fees: terms fixed at funding, quotes, the fee router", function () {
     it("quoteFee equals FeeRouter.quote: rate, tranche cap, cumulative cap and the half-half split", async function () {
       const code = await f.feeRouter.FEE_MILESTONE();
       expect(await reader.milestoneFeeCode()).to.equal(code);
@@ -642,14 +929,61 @@ describe("SDK EdmaClient: trade settlement, EDSD and fees", function () {
       expect((await reader.quoteFee(h.CORRIDOR, h.u(100000), h.u(300000), h.u(4400))).fee).to.equal(h.u(100));
     });
 
+    it("feeTerms, trancheCap, computeFee and feeLimits equal the fee router's own answers", async function () {
+      const code = await f.feeRouter.FEE_MILESTONE();
+      const [rateBps, cumulativeCapBps] = await f.feeRouter.feeTerms(h.CORRIDOR, code);
+      expect(await reader.feeTerms(h.CORRIDOR)).to.deep.equal({ rateBps: Number(rateBps), cumulativeCapBps: Number(cumulativeCapBps) });
+      expect(await reader.feeTerms(h.CORRIDOR, code)).to.deep.equal({ rateBps: 50, cumulativeCapBps: 150 });
+      for (const base of [1n, h.u(90000), h.u(1_000_000), h.u(1_000_001), h.u(5_000_000), h.u(5_000_001)]) {
+        expect(await reader.trancheCap(base)).to.equal(await f.feeRouter.trancheCap(base));
+      }
+      expect(await reader.trancheCap(h.u(1_000_000))).to.equal(await f.feeRouter.CAP_TIER1_MAX());
+      expect(await reader.trancheCap(h.u(5_000_001))).to.equal(await f.feeRouter.CAP_TIER3_MAX());
+      const cases = [
+        [h.u(90000), { rateBps: 50, cumulativeCapBps: 150 }, h.u(5000), h.u(300000), 0n],
+        [h.u(2_000_000), { rateBps: 50, cumulativeCapBps: 150 }, h.u(25000), h.u(4_000_000), 0n],
+        [h.u(100000), { rateBps: 75, cumulativeCapBps: 100 }, h.u(5000), h.u(300000), h.u(2900)],
+        [7n, { rateBps: 1000, cumulativeCapBps: 1000 }, 1n, 7n, 0n],
+      ];
+      for (const [base, terms, cap, total, charged] of cases) {
+        const [fee, treasuryShare, burnShare] = await f.feeRouter.computeFee(
+          base, terms.rateBps, cap, terms.cumulativeCapBps, total, charged
+        );
+        expect(await reader.computeFee(base, terms, cap, total, charged)).to.deep.equal({ fee, treasuryShare, burnShare });
+      }
+      // On the router's current terms computeFee is quote.
+      const terms = await reader.feeTerms(h.CORRIDOR);
+      expect(await reader.computeFee(h.u(90000), terms, await reader.trancheCap(h.u(90000)), h.u(300000))).to.deep.equal(
+        await reader.quoteFee(h.CORRIDOR, h.u(90000), h.u(300000))
+      );
+      expect(await reader.feeLimits()).to.deep.equal({
+        maxRateBps: Number(await f.feeRouter.MAX_RATE_BPS()),
+        maxCumulativeCapBps: Number(await f.feeRouter.MAX_CUMULATIVE_CAP_BPS()),
+        burnRatioBps: Number(await f.feeRouter.BURN_RATIO_BPS()),
+      });
+      expect((await reader.feeLimits()).maxCumulativeCapBps).to.equal(1000);
+
+      const e = await revertOf(() => reader.feeTerms(h.CORRIDOR, id("NO_SUCH_FEE")));
+      expect(e.errorName).to.equal("FeeCodeNotActive");
+      expect(e.method).to.equal("FeeRouter.feeTerms");
+    });
+
     it("effectiveFee follows a corridor override; an inactive fee code reverts decoded", async function () {
       expect(await reader.effectiveFee(h.CORRIDOR)).to.deep.equal({ rateBps: 50, cumulativeCapBps: 150, active: true });
       const code = await f.feeRouter.FEE_MILESTONE();
-      await f.feeRouter.connect(f.admin).setCorridorOverride(h.CORRIDOR, code, 25, 100);
+      const set = await asAdmin.setCorridorOverride(h.CORRIDOR, code, 25, 100);
+      expect(set.events.map((e) => `${e.contract}.${e.name}`)).to.deep.equal(["FeeRouter.CorridorOverrideSet"]);
+      expect(set.events[0].args).to.deep.equal({ corridorId: h.CORRIDOR, feeCode: code, rateBps: 25n, cumulativeCapBps: 100n });
       expect(await reader.effectiveFee(h.CORRIDOR)).to.deep.equal({ rateBps: 25, cumulativeCapBps: 100, active: true });
       expect(await reader.effectiveFee(h.CORRIDOR, code)).to.deep.equal({ rateBps: 25, cumulativeCapBps: 100, active: true });
+      expect(await reader.feeTerms(h.CORRIDOR)).to.deep.equal({ rateBps: 25, cumulativeCapBps: 100 });
       expect((await reader.quoteFee(h.CORRIDOR, h.u(90000), h.u(300000))).fee).to.equal(h.u(225));
       expect((await reader.quoteFee(id("other corridor"), h.u(90000), h.u(300000))).fee).to.equal(h.u(450));
+      expect(await reader.effectiveFee(h.CORRIDOR, id("NO_SUCH_FEE"))).to.deep.equal({ rateBps: 0, cumulativeCapBps: 0, active: false });
+
+      const cleared = await asAdmin.clearCorridorOverride(h.CORRIDOR, code);
+      expect(cleared.events[0]).to.include({ contract: "FeeRouter", name: "CorridorOverrideCleared" });
+      expect(await reader.feeTerms(h.CORRIDOR)).to.deep.equal({ rateBps: 50, cumulativeCapBps: 150 });
 
       const e = await revertOf(() => reader.quoteFee(h.CORRIDOR, 1n, 1n, 0n, id("NO_SUCH_FEE")));
       expect(e.errorName).to.equal("FeeCodeNotActive");
@@ -657,22 +991,413 @@ describe("SDK EdmaClient: trade settlement, EDSD and fees", function () {
       expect(e.method).to.equal("FeeRouter.quote");
     });
 
-    it("the fee charged by settle is the fee quoted, including under the cumulative cap", async function () {
-      // One milestone of 100%: the tranche equals the order, so 0.50% applies once.
+    it("the fee router's configuration: bounds and the admin, decoded by name", async function () {
+      const code = await f.feeRouter.FEE_MILESTONE();
+      let e = await revertOf(() => asAdmin.setGlobalFee(code, 50, 0));
+      expect(e.errorName).to.equal("InvalidCumulativeCap");
+      expect(e.errorArgs).to.deep.equal({ cumulativeCapBps: 0n });
+      expect(e.method).to.equal("FeeRouter.setGlobalFee");
+      e = await revertOf(() => asAdmin.setGlobalFee(code, 50, 1001));
+      expect(e.errorName).to.equal("InvalidCumulativeCap");
+      e = await revertOf(() => asAdmin.setCorridorOverride(h.CORRIDOR, code, 1001, 150));
+      expect(e.errorName).to.equal("RateTooHigh");
+      expect(e.errorArgs).to.deep.equal({ rateBps: 1001n });
+      e = await revertOf(() => asAdmin.setCorridorOverride(h.CORRIDOR, id("NO_SUCH_FEE"), 10, 10));
+      expect(e.errorName).to.equal("FeeCodeNotActive");
+      e = await revertOf(() => asOperator.setGlobalFee(code, 10, 10));
+      expect(e.errorName).to.equal("AccessControlUnauthorizedAccount");
+      expect(e.errorArgs).to.deep.equal({ account: f.operator.address, neededRole: ethers.ZeroHash });
+      e = await revertOf(() => asOperator.clearCorridorOverride(h.CORRIDOR, code));
+      expect(e.errorName).to.equal("AccessControlUnauthorizedAccount");
+
+      const set = await asAdmin.setGlobalFee(id("NEW_FEE"), 10, 20);
+      expect(set.events[0]).to.include({ contract: "FeeRouter", name: "GlobalFeeSet" });
+      expect(set.events[0].args).to.deep.equal({ feeCode: id("NEW_FEE"), rateBps: 10n, cumulativeCapBps: 20n });
+      expect(await reader.feeTerms(h.CORRIDOR, id("NEW_FEE"))).to.deep.equal({ rateBps: 10, cumulativeCapBps: 20 });
+    });
+
+    it("an EXISTING order is quoted on the terms fixed at funding; a PROSPECTIVE one on the router's current terms", async function () {
+      const code = await f.feeRouter.FEE_MILESTONE();
+      const FUNDED = id("PO-sdk-fee-funded");
+      const LATER = id("PO-sdk-fee-later");
+      await asOperator.createOrder(LATER, f.supplier.address, h.CORRIDOR, h.PO_TOTAL, h.standardMilestones());
+
+      // Not funded: no terms yet; the quote comes from the router as it is now.
+      expect(await reader.feeTermsOf(LATER)).to.deep.equal({ fixed: false, rateBps: 0, cumulativeCapBps: 0 });
+      expect(await reader.trancheFeeCapOf(LATER, h.ON_BOARD)).to.equal(0n);
+      let prospective = await reader.quoteMilestoneFee(LATER, h.ON_BOARD);
+      expect(prospective).to.include({ termsFrom: "router", rateBps: 50, cumulativeCapBps: 150, fee: h.u(450) });
+      expect(prospective.trancheCap).to.equal(await f.feeRouter.trancheCap(h.u(90000)));
+
+      // Funded now: 0.50% / 1.50% are copied into the order.
+      await funded(FUNDED);
+      const [fixed_, rate, cap] = await f.settlement.feeTermsOf(FUNDED);
+      expect(await reader.feeTermsOf(FUNDED)).to.deep.equal({ fixed: fixed_, rateBps: Number(rate), cumulativeCapBps: Number(cap) });
+      expect(await reader.feeTermsOf(FUNDED)).to.deep.equal({ fixed: true, rateBps: 50, cumulativeCapBps: 150 });
+      expect(await reader.trancheFeeCapOf(FUNDED, h.ON_BOARD)).to.equal(await f.settlement.trancheFeeCapOf(FUNDED, h.ON_BOARD));
+      expect(await reader.trancheFeeCapOf(FUNDED, h.ON_BOARD)).to.equal(await f.feeRouter.trancheCap(h.u(90000)));
+      expect(await reader.trancheFeeCapOf(FUNDED, id("NOPE"))).to.equal(0n);
+      const fixedQuote = await reader.quoteMilestoneFee(FUNDED, h.ON_BOARD);
+      expect(fixedQuote).to.include({ termsFrom: "order", rateBps: 50, cumulativeCapBps: 150, fee: h.u(450), netToSupplier: h.u(89550) });
+
+      // The admin doubles the fee. The router's current terms change at once…
+      await asAdmin.setGlobalFee(code, 100, 300);
+      expect(await reader.feeTerms(h.CORRIDOR)).to.deep.equal({ rateBps: 100, cumulativeCapBps: 300 });
+      expect((await reader.quoteFee(h.CORRIDOR, h.u(90000), h.PO_TOTAL)).fee).to.equal(h.u(900));
+      // …the funded order is not re-priced…
+      expect(await reader.feeTermsOf(FUNDED)).to.deep.equal({ fixed: true, rateBps: 50, cumulativeCapBps: 150 });
+      expect(await reader.quoteMilestoneFee(FUNDED, h.ON_BOARD)).to.deep.equal(fixedQuote);
+      // …and the order that is not funded yet is now quoted at the new terms, like FeeRouter.quote.
+      prospective = await reader.quoteMilestoneFee(LATER, h.ON_BOARD);
+      const [routerFee, routerTreasury, routerBurn] = await f.feeRouter.quote(h.CORRIDOR, code, h.u(90000), h.PO_TOTAL, 0n);
+      expect(prospective).to.include({
+        termsFrom: "router", rateBps: 100, cumulativeCapBps: 300, fee: routerFee, treasuryShare: routerTreasury, burnShare: routerBurn,
+      });
+      expect(prospective.fee).to.equal(h.u(900));
+
+      // The chain charges exactly what was quoted for each.
+      let ev = await evidence(reader, FUNDED, h.ON_BOARD);
+      let result = await asStranger.settle(FUNDED, h.ON_BOARD, ev.povHash, ev.factHash, ev.attestations);
+      expect(result.receipt.fee).to.equal(fixedQuote.fee);
+      expect(result.receipt.netToSupplier).to.equal(fixedQuote.netToSupplier);
+
+      const fundedLater = await asOperator.fundOrder(LATER, id("payment-later"));
+      expect(sdk.findEvent(fundedLater.events, "OrderFeeTermsFixed").args).to.deep.equal({
+        orderId: LATER, rateBps: 100n, cumulativeCapBps: 300n,
+      });
+      expect(await reader.feeTermsOf(LATER)).to.deep.equal({ fixed: true, rateBps: 100, cumulativeCapBps: 300 });
+      await asAdmin.setGlobalFee(code, 10, 10); // a later change does not reach it either
+      const laterQuote = await reader.quoteMilestoneFee(LATER, h.ON_BOARD);
+      expect(laterQuote).to.include({ termsFrom: "order", rateBps: 100, cumulativeCapBps: 300, fee: h.u(900) });
+      ev = await evidence(reader, LATER, h.ON_BOARD, { factHash: id("bol-later") });
+      result = await asStranger.settle(LATER, h.ON_BOARD, ev.povHash, ev.factHash, ev.attestations);
+      expect(result.receipt.fee).to.equal(h.u(900));
+      expect(result.receipt.treasuryAmount).to.equal(laterQuote.treasuryShare);
+      expect(result.receipt.burnReserveAmount).to.equal(laterQuote.burnShare);
+      expect(await reader.quoteMilestoneFee(FUNDED, h.CUSTOMS)).to.include({ termsFrom: "order", rateBps: 50, fee: h.u(600) });
+    });
+
+    it("the fee charged by settle is the fee quoted, including the tranche cap and the cumulative cap", async function () {
+      // One milestone of 100% on a 20,000,000 order: 0.50% would be 100,000; the tranche cap (50,000) applies.
       const ORDER = id("PO-sdk-fee");
-      await asOperator.createOrder(ORDER, f.supplier.address, h.CORRIDOR, h.u(2_000_000), [
+      const TOTAL = h.u(20_000_000);
+      await asOperator.createOrder(ORDER, f.supplier.address, h.CORRIDOR, TOTAL, [
         { milestoneId: h.ON_BOARD, weightBps: 10000, schemaId: h.SCHEMA_ON_BOARD },
       ]);
       await asOperator.fundOrder(ORDER, id("pay"));
       const quote = await reader.quoteMilestoneFee(ORDER, h.ON_BOARD);
-      const [fee] = await f.feeRouter.quote(h.CORRIDOR, await f.feeRouter.FEE_MILESTONE(), h.u(2_000_000), h.u(2_000_000), 0n);
+      const [fee] = await f.feeRouter.quote(h.CORRIDOR, await f.feeRouter.FEE_MILESTONE(), TOTAL, TOTAL, 0n);
       expect(quote.fee).to.equal(fee);
+      expect(quote.fee).to.equal(quote.trancheCap);
+      expect(quote.fee).to.equal(await f.feeRouter.CAP_TIER3_MAX());
       const ev = await evidence(reader, ORDER, h.ON_BOARD);
       const result = await asStranger.settle(ORDER, h.ON_BOARD, ev.povHash, ev.factHash, ev.attestations);
       expect(result.receipt.fee).to.equal(quote.fee);
       expect(result.receipt.treasuryAmount).to.equal(quote.treasuryShare);
       expect(result.receipt.burnReserveAmount).to.equal(quote.burnShare);
       expect(result.receipt.netToSupplier).to.equal(quote.netToSupplier);
+    });
+
+    it("the cumulative cap of a funded order: later milestones are quoted and charged on what is left", async function () {
+      // Rate 1.00%, cumulative cap 1.50% of the order: 3,000 + 1,500 + 0 on 300,000.
+      const code = await f.feeRouter.FEE_MILESTONE();
+      await asAdmin.setGlobalFee(code, 100, 150);
+      const ORDER = id("PO-sdk-cumulative");
+      await funded(ORDER);
+      const expected = { [h.ON_BOARD]: h.u(900), [h.CUSTOMS]: h.u(1200), [h.ARRIVAL_QA]: h.u(900) };
+      // Tighten the order's room by settling in order; each quote equals computeFee on the chain's own inputs.
+      let charged = 0n;
+      for (const milestone of [h.ON_BOARD, h.CUSTOMS, h.ARRIVAL_QA]) {
+        const quote = await reader.quoteMilestoneFee(ORDER, milestone);
+        const m = await f.settlement.getMilestone(ORDER, milestone);
+        const [fee] = await f.feeRouter.computeFee(
+          m.amount, 100, await f.settlement.trancheFeeCapOf(ORDER, milestone), 150, h.PO_TOTAL, charged
+        );
+        expect(quote.fee).to.equal(fee);
+        expect(quote.fee).to.equal(expected[milestone]);
+        const ev = await evidence(reader, ORDER, milestone);
+        const result = await asStranger.settle(ORDER, milestone, ev.povHash, ev.factHash, ev.attestations);
+        expect(result.receipt.fee).to.equal(quote.fee);
+        charged += quote.fee;
+      }
+      expect((await reader.getOrder(ORDER)).feesCharged).to.equal(h.u(3000));
+      // With a cap of 0.50% the last milestones pay what is left, then nothing.
+      await asAdmin.setGlobalFee(code, 100, 50);
+      const TIGHT = id("PO-sdk-cumulative-tight");
+      await funded(TIGHT);
+      const fees = [];
+      for (const milestone of [h.ON_BOARD, h.CUSTOMS, h.ARRIVAL_QA]) {
+        const quote = await reader.quoteMilestoneFee(TIGHT, milestone);
+        const ev = await evidence(reader, TIGHT, milestone, { factHash: id("bol-tight") });
+        const result = await asStranger.settle(TIGHT, milestone, ev.povHash, ev.factHash, ev.attestations);
+        expect(result.receipt.fee).to.equal(quote.fee);
+        fees.push(quote.fee);
+      }
+      expect(fees).to.deep.equal([h.u(900), h.u(600), 0n]); // 1,500 = 0.50% of 300,000 in total
+    });
+
+    it("fee recipients: setTreasury / setBurnReserve, and a supplier can never be one", async function () {
+      const ORDER = id("PO-sdk-recipients");
+      let e = await revertOf(() =>
+        asOperator.createOrder(ORDER, f.treasury.address, h.CORRIDOR, h.PO_TOTAL, h.standardMilestones())
+      );
+      expect(e.errorName).to.equal("SupplierIsFeeRecipient");
+      expect(e.errorArgs).to.deep.equal({ supplier: f.treasury.address });
+      e = await revertOf(() => asOperator.createOrder(ORDER, f.burnReserve.address, h.CORRIDOR, h.PO_TOTAL, h.standardMilestones()));
+      expect(e.errorName).to.equal("SupplierIsFeeRecipient");
+
+      const set = await asAdmin.setTreasury(f.recipient.address);
+      expect(set.events[0]).to.include({ contract: "TradeSettlement", name: "TreasurySet" });
+      await asAdmin.setBurnReserve(f.stranger.address);
+      expect(await reader.feeRecipients()).to.deep.equal({ treasury: f.recipient.address, burnReserve: f.stranger.address });
+      e = await revertOf(() => asAdmin.setTreasury(ethers.ZeroAddress));
+      expect(e.errorName).to.equal("ZeroAddress");
+      e = await revertOf(() => asAdmin.setBurnReserve(addresses.edsd));
+      expect(e.errorName).to.equal("InvalidRecipient");
+      expect(e.errorArgs).to.deep.equal({ account: addresses.edsd });
+      e = await revertOf(() => asOperator.setTreasury(f.operator.address));
+      expect(e.errorName).to.equal("AccessControlUnauthorizedAccount");
+
+      // The treasury becomes the supplier of an open order: EDSD refuses the fee, settle reverts.
+      await funded(ORDER);
+      await asAdmin.setTreasury(f.supplier.address);
+      const ev = await evidence(reader, ORDER, h.ON_BOARD);
+      e = await revertOf(() => asStranger.settle(ORDER, h.ON_BOARD, ev.povHash, ev.factHash, ev.attestations));
+      expect(e.errorName).to.equal("FeeRecipientIsHolder");
+      expect(e.errorArgs).to.deep.equal({ holder: f.supplier.address });
+      expect(e.decoded.contracts).to.deep.equal(["EDSD"]);
+      // The simulation reverts the same way; unwinding still works.
+      e = await revertOf(() => reader.simulateSettle(ORDER, h.ON_BOARD, ev.povHash, ev.factHash, ev.attestations));
+      expect(e.errorName).to.equal("FeeRecipientIsHolder");
+      await asOperator.cancelMilestone(ORDER, h.ON_BOARD, id("refund"));
+    });
+  });
+
+  describe("role administration (RoleAdmin): TradeSettlement, EDSD, FeeRouter", function () {
+    it("the named roles of each contract, and their ids, are the contract's own", async function () {
+      const settlement = reader.settlementRoles;
+      const edsd = reader.edsdRoles;
+      const router = await reader.feeRouterRoles();
+      expect(await reader.feeRouterRoles()).to.equal(router); // cached
+      expect(settlement.roles.map((r) => r.name)).to.deep.equal(["DEFAULT_ADMIN_ROLE", "OPERATOR_ROLE", "PAUSER_ROLE"]);
+      expect(edsd.roles.map((r) => r.name)).to.deep.equal(["DEFAULT_ADMIN_ROLE", "CONTROLLER_ROLE", "REDEEMER_ROLE", "PAUSER_ROLE"]);
+      expect(router.roles.map((r) => r.name)).to.deep.equal(["DEFAULT_ADMIN_ROLE"]);
+      expect(router.address).to.equal(await f.feeRouter.getAddress());
+
+      expect(settlement.roleId("OPERATOR_ROLE")).to.equal(await f.settlement.OPERATOR_ROLE());
+      expect(settlement.roleId("OPERATOR")).to.equal(await f.settlement.OPERATOR_ROLE());
+      expect(settlement.roleId("PAUSER_ROLE")).to.equal(await f.settlement.PAUSER_ROLE());
+      expect(settlement.roleId("DEFAULT_ADMIN")).to.equal(await f.settlement.DEFAULT_ADMIN_ROLE());
+      expect(settlement.roleId(await f.settlement.PAUSER_ROLE())).to.equal(await f.settlement.PAUSER_ROLE());
+      expect(edsd.roleId("CONTROLLER_ROLE")).to.equal(await f.edsd.CONTROLLER_ROLE());
+      expect(edsd.roleId("REDEEMER_ROLE")).to.equal(await f.edsd.REDEEMER_ROLE());
+      expect(edsd.roleId("PAUSER_ROLE")).to.equal(await f.edsd.PAUSER_ROLE());
+      expect(edsd.roleId("DEFAULT_ADMIN_ROLE")).to.equal(await f.edsd.DEFAULT_ADMIN_ROLE());
+      expect(router.roleId("DEFAULT_ADMIN_ROLE")).to.equal(await f.feeRouter.DEFAULT_ADMIN_ROLE());
+      expect(sdk.DEFAULT_ADMIN_ROLE).to.equal(ethers.ZeroHash);
+      expect(settlement.roleName(await f.settlement.OPERATOR_ROLE())).to.equal("OPERATOR_ROLE");
+      expect(settlement.roleName(id("SOMETHING"))).to.equal(id("SOMETHING"));
+      for (const r of [...settlement.roles, ...edsd.roles]) {
+        expect(await settlement.getRoleAdmin(settlement.roles[0].id)).to.equal(ethers.ZeroHash);
+        if (r.name !== "DEFAULT_ADMIN_ROLE") expect(r.id).to.equal(sdk.roleId(r.name));
+      }
+      expect(await edsd.getRoleAdmin("CONTROLLER_ROLE")).to.equal(await f.edsd.getRoleAdmin(await f.edsd.CONTROLLER_ROLE()));
+
+      // A role the contract does not have is refused before anything is sent.
+      expect(() => settlement.roleId("CONTROLLER_ROLE")).to.throw('TradeSettlement has no role "CONTROLLER_ROLE"');
+      expect(() => edsd.roleId("OPERATOR")).to.throw('EDSD has no role "OPERATOR"');
+      expect(() => router.roleId(id("PAUSER_ROLE"))).to.throw("FeeRouter has no role");
+      let message = "";
+      await asAdmin.settlementRoles.grantRole("REDEEMER_ROLE", f.stranger.address).catch((e) => (message = e.message));
+      expect(message).to.contain('TradeSettlement has no role "REDEEMER_ROLE"');
+      expect(() => new sdk.RoleAdmin("PoVGate", addresses.gate, ethers.provider)).to.throw("PoVGate has no AccessControl roles");
+      expect(Object.keys(sdk.CONTRACT_ROLES).sort()).to.deep.equal(
+        ["BurnReserve", "EDSD", "EnergyApplication", "FeeRouter", "TradeSettlement"]
+      );
+    });
+
+    it("hasRole, grantRole, revokeRole, renounceRole: effect on the chain, events, and who may", async function () {
+      const roles = asAdmin.settlementRoles;
+      const OPERATOR = await f.settlement.OPERATOR_ROLE();
+      expect(await reader.settlementRoles.hasRole("OPERATOR_ROLE", f.operator.address)).to.equal(true);
+      expect(await reader.settlementRoles.hasRole("OPERATOR_ROLE", f.stranger.address)).to.equal(false);
+
+      const granted = await roles.grantRole("OPERATOR_ROLE", f.stranger.address);
+      expect(granted.events.map((e) => `${e.contract}.${e.name}`)).to.deep.equal(["TradeSettlement.RoleGranted"]);
+      expect(granted.events[0].args).to.deep.equal({ role: OPERATOR, account: f.stranger.address, sender: f.admin.address });
+      expect(await f.settlement.hasRole(OPERATOR, f.stranger.address)).to.equal(true);
+      expect(await roles.hasRole(OPERATOR, f.stranger.address)).to.equal(true);
+      // The new operator can act at once.
+      await asStranger.createOrder(id("PO-by-new-operator"), f.supplier.address, h.CORRIDOR, h.PO_TOTAL, h.standardMilestones());
+
+      const revoked = await roles.revokeRole("OPERATOR", f.stranger.address);
+      expect(revoked.events[0]).to.include({ contract: "TradeSettlement", name: "RoleRevoked" });
+      expect(await f.settlement.hasRole(OPERATOR, f.stranger.address)).to.equal(false);
+      let e = await revertOf(() =>
+        asStranger.createOrder(id("PO-after-revoke"), f.supplier.address, h.CORRIDOR, h.PO_TOTAL, h.standardMilestones())
+      );
+      expect(e.errorName).to.equal("AccessControlUnauthorizedAccount");
+
+      // Only the default admin grants and revokes.
+      e = await revertOf(() => asOperator.settlementRoles.grantRole("OPERATOR_ROLE", f.attacker.address));
+      expect(e.errorName).to.equal("AccessControlUnauthorizedAccount");
+      expect(e.errorArgs).to.deep.equal({ account: f.operator.address, neededRole: ethers.ZeroHash });
+      expect(e.method).to.equal("TradeSettlement.grantRole");
+      e = await revertOf(() => asOperator.edsdRoles.revokeRole("CONTROLLER_ROLE", addresses.settlement));
+      expect(e.errorName).to.equal("AccessControlUnauthorizedAccount");
+      // The default admin role itself is neither granted nor revoked, only handed over.
+      e = await revertOf(() => roles.grantRole("DEFAULT_ADMIN_ROLE", f.stranger.address));
+      expect(e.errorName).to.equal("AccessControlEnforcedDefaultAdminRules");
+      e = await revertOf(() => roles.revokeRole("DEFAULT_ADMIN_ROLE", f.admin.address));
+      expect(e.errorName).to.equal("AccessControlEnforcedDefaultAdminRules");
+
+      // A holder gives up its own role; the default admin cannot give up its own.
+      const renounced = await asOperator.settlementRoles.renounceRole("OPERATOR_ROLE");
+      expect(renounced.events[0].args).to.deep.equal({ role: OPERATOR, account: f.operator.address, sender: f.operator.address });
+      expect(await f.settlement.hasRole(OPERATOR, f.operator.address)).to.equal(false);
+      for (const admin of [asAdmin.settlementRoles, asAdmin.edsdRoles, await asAdmin.feeRouterRoles()]) {
+        e = await revertOf(() => admin.renounceRole("DEFAULT_ADMIN_ROLE"));
+        expect(e.errorName, admin.contractName).to.equal("DefaultAdminRequired");
+        expect(await admin.defaultAdmin()).to.equal(f.admin.address);
+      }
+      let message = "";
+      await reader.settlementRoles.renounceRole("PAUSER_ROLE").catch((x) => (message = x.message));
+      expect(message).to.contain("TradeSettlement.renounceRole needs a signer");
+    });
+
+    it("PAUSER_ROLE: a granted pauser can pause at once, a revoked one cannot; only the admin unpauses", async function () {
+      const PAUSER = await f.edsd.PAUSER_ROLE();
+      expect(await reader.edsdRoles.hasRole("PAUSER_ROLE", f.guardian.address)).to.equal(true);
+      expect(await reader.settlementRoles.hasRole("PAUSER", f.guardian.address)).to.equal(true);
+      let e = await revertOf(() => asStranger.pauseEdsd());
+      expect(e.errorArgs).to.deep.equal({ account: f.stranger.address, neededRole: PAUSER });
+
+      await asAdmin.edsdRoles.grantRole("PAUSER_ROLE", f.stranger.address);
+      await asStranger.pauseEdsd();
+      expect((await reader.pauseState()).edsd).to.equal(true);
+      e = await revertOf(() => asStranger.unpauseEdsd());
+      expect(e.errorArgs).to.deep.equal({ account: f.stranger.address, neededRole: ethers.ZeroHash });
+      await asAdmin.unpauseEdsd();
+
+      await asAdmin.edsdRoles.revokeRole("PAUSER_ROLE", f.stranger.address);
+      e = await revertOf(() => asStranger.pauseEdsd());
+      expect(e.errorName).to.equal("AccessControlUnauthorizedAccount");
+      // Revoking the old guardian and naming a new one, on TradeSettlement.
+      await asAdmin.settlementRoles.revokeRole("PAUSER_ROLE", f.guardian.address);
+      await asAdmin.settlementRoles.grantRole("PAUSER_ROLE", f.recipient.address);
+      e = await revertOf(() => asGuardian.pauseSettlement());
+      expect(e.errorName).to.equal("AccessControlUnauthorizedAccount");
+      await new EdmaClient(addresses, f.recipient).pauseSettlement();
+      expect((await reader.pauseState()).settlement).to.equal(true);
+    });
+
+    it("who holds what: holdersOf, roleHolders and rolesOf agree with hasRole on the chain", async function () {
+      const settlement = reader.settlementRoles;
+      const edsd = reader.edsdRoles;
+      expect(await settlement.roleHolders()).to.deep.equal({
+        DEFAULT_ADMIN_ROLE: [f.admin.address], OPERATOR_ROLE: [f.operator.address], PAUSER_ROLE: [f.guardian.address],
+      });
+      expect(await edsd.roleHolders()).to.deep.equal({
+        DEFAULT_ADMIN_ROLE: [f.admin.address], CONTROLLER_ROLE: [addresses.settlement], REDEEMER_ROLE: [],
+        PAUSER_ROLE: [f.guardian.address],
+      });
+      expect(await (await reader.feeRouterRoles()).roleHolders()).to.deep.equal({ DEFAULT_ADMIN_ROLE: [f.admin.address] });
+
+      await asAdmin.edsdRoles.grantRole("REDEEMER_ROLE", f.operator.address);
+      await asAdmin.edsdRoles.grantRole("REDEEMER_ROLE", f.recipient.address);
+      await asAdmin.edsdRoles.grantRole("REDEEMER_ROLE", f.operator.address); // twice: listed once
+      await asAdmin.edsdRoles.revokeRole("REDEEMER_ROLE", f.recipient.address);
+      await asAdmin.edsdRoles.grantRole("PAUSER_ROLE", f.operator.address);
+      expect(await edsd.holdersOf("REDEEMER_ROLE")).to.deep.equal([f.operator.address]);
+      expect(await edsd.holdersOf(await f.edsd.PAUSER_ROLE())).to.deep.equal([f.guardian.address, f.operator.address]);
+      // Every listed holder holds the role on the chain, and nobody else among the accounts does.
+      const everyone = [f.admin, f.operator, f.guardian, f.recipient, f.stranger, f.supplier].map((x) => x.address);
+      const holders = await edsd.roleHolders();
+      for (const role of edsd.roles) {
+        for (const account of [...everyone, addresses.settlement]) {
+          expect(holders[role.name].includes(account), `${role.name} ${account}`).to.equal(await f.edsd.hasRole(role.id, account));
+        }
+      }
+      expect(await edsd.rolesOf(f.operator.address)).to.deep.equal(["REDEEMER_ROLE", "PAUSER_ROLE"]);
+      expect(await edsd.rolesOf(f.admin.address)).to.deep.equal(["DEFAULT_ADMIN_ROLE"]);
+      expect(await edsd.rolesOf(f.stranger.address)).to.deep.equal([]);
+      expect(await settlement.rolesOf(f.guardian.address)).to.deep.equal(["PAUSER_ROLE"]);
+      // A block range that starts after the grants finds no candidates.
+      const latest = await ethers.provider.getBlockNumber();
+      expect(await edsd.holdersOf("REDEEMER_ROLE", latest + 1)).to.deep.equal([]);
+      expect(await edsd.holdersOf("DEFAULT_ADMIN_ROLE", latest + 1)).to.deep.equal([f.admin.address]);
+    });
+
+    it("default-admin hand-over: begin, the delay, accept; cancel; never to the zero address", async function () {
+      for (const [roles, contract] of [
+        [asAdmin.settlementRoles, f.settlement],
+        [asAdmin.edsdRoles, f.edsd],
+        [await asAdmin.feeRouterRoles(), f.feeRouter],
+      ]) {
+        const name = roles.contractName;
+        const asNew = new sdk.RoleAdmin(name, roles.address, f.recipient);
+        const asOther = new sdk.RoleAdmin(name, roles.address, f.stranger);
+        expect(await roles.defaultAdmin(), name).to.equal(f.admin.address);
+        expect(await roles.defaultAdminDelay(), name).to.equal(h.ADMIN_DELAY);
+        expect(await roles.defaultAdminDelay()).to.equal(Number(await contract.defaultAdminDelay()));
+        expect(await roles.pendingDefaultAdmin()).to.deep.equal({ newAdmin: ethers.ZeroAddress, acceptSchedule: 0 });
+
+        let e = await revertOf(() => roles.beginDefaultAdminTransfer(ethers.ZeroAddress));
+        expect(e.errorName, name).to.equal("DefaultAdminRequired");
+        e = await revertOf(() => asOther.beginDefaultAdminTransfer(f.stranger.address));
+        expect(e.errorName, name).to.equal("AccessControlUnauthorizedAccount");
+
+        // Begin, then cancel.
+        let begun = await roles.beginDefaultAdminTransfer(f.stranger.address);
+        expect(begun.newAdmin).to.equal(f.stranger.address);
+        const cancelled = await roles.cancelDefaultAdminTransfer();
+        expect(cancelled.events[0]).to.include({ contract: name, name: "DefaultAdminTransferCanceled" });
+        expect(await roles.pendingDefaultAdmin()).to.deep.equal({ newAdmin: ethers.ZeroAddress, acceptSchedule: 0 });
+
+        // Begin again: the schedule is the block time plus the delay, as the chain reports it.
+        begun = await roles.beginDefaultAdminTransfer(f.recipient.address);
+        expect(begun.acceptSchedule).to.equal((await time.latest()) + h.ADMIN_DELAY);
+        const [pendingAdmin, schedule] = await contract.pendingDefaultAdmin();
+        expect(await roles.pendingDefaultAdmin()).to.deep.equal({ newAdmin: pendingAdmin, acceptSchedule: Number(schedule) });
+        expect(await roles.pendingDefaultAdmin()).to.deep.equal({ newAdmin: f.recipient.address, acceptSchedule: begun.acceptSchedule });
+        expect(await roles.defaultAdmin()).to.equal(f.admin.address); // nothing changed yet
+
+        // Too early; and nobody but the pending admin.
+        e = await revertOf(() => asNew.acceptDefaultAdminTransfer());
+        expect(e.errorName, name).to.equal("AccessControlEnforcedDefaultAdminDelay");
+        expect(e.errorArgs).to.deep.equal({ schedule: BigInt(begun.acceptSchedule) });
+        await time.increaseTo(begun.acceptSchedule + 1);
+        e = await revertOf(() => asOther.acceptDefaultAdminTransfer());
+        expect(e.errorName, name).to.equal("AccessControlInvalidDefaultAdmin");
+        expect(e.errorArgs).to.deep.equal({ defaultAdmin: f.stranger.address });
+
+        const accepted = await asNew.acceptDefaultAdminTransfer();
+        expect(accepted.events.map((x) => x.name)).to.include.members(["RoleRevoked", "RoleGranted"]);
+        expect(await roles.defaultAdmin(), name).to.equal(f.recipient.address);
+        expect(await contract.defaultAdmin()).to.equal(f.recipient.address);
+        expect(await roles.holdersOf("DEFAULT_ADMIN_ROLE")).to.deep.equal([f.recipient.address]);
+        expect(await roles.hasRole("DEFAULT_ADMIN_ROLE", f.admin.address)).to.equal(false);
+        expect(await roles.pendingDefaultAdmin()).to.deep.equal({ newAdmin: ethers.ZeroAddress, acceptSchedule: 0 });
+        // The previous admin has no power left.
+        e = await revertOf(() => roles.beginDefaultAdminTransfer(f.admin.address));
+        expect(e.errorName, name).to.equal("AccessControlUnauthorizedAccount");
+      }
+    });
+
+    it("the delay itself: changeDefaultAdminDelay schedules, rollbackDefaultAdminDelay cancels", async function () {
+      const roles = asAdmin.settlementRoles;
+      expect(await roles.pendingDefaultAdminDelay()).to.deep.equal({ newDelay: 0, effectSchedule: 0 });
+      const changed = await roles.changeDefaultAdminDelay(h.ADMIN_DELAY * 2);
+      expect(changed.events[0]).to.include({ contract: "TradeSettlement", name: "DefaultAdminDelayChangeScheduled" });
+      const [newDelay, schedule] = await f.settlement.pendingDefaultAdminDelay();
+      expect(await roles.pendingDefaultAdminDelay()).to.deep.equal({ newDelay: Number(newDelay), effectSchedule: Number(schedule) });
+      expect((await roles.pendingDefaultAdminDelay()).newDelay).to.equal(h.ADMIN_DELAY * 2);
+      expect(await roles.defaultAdminDelay()).to.equal(h.ADMIN_DELAY); // not yet
+      const rolled = await roles.rollbackDefaultAdminDelay();
+      expect(rolled.events[0]).to.include({ contract: "TradeSettlement", name: "DefaultAdminDelayChangeCanceled" });
+      expect(await roles.pendingDefaultAdminDelay()).to.deep.equal({ newDelay: 0, effectSchedule: 0 });
+      const e = await revertOf(() => asOperator.settlementRoles.changeDefaultAdminDelay(1));
+      expect(e.errorName).to.equal("AccessControlUnauthorizedAccount");
     });
   });
 });

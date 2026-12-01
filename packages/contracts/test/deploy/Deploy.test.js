@@ -88,13 +88,28 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
       expect(new Date(d.deployedAt).getTime()).to.equal((await ethers.provider.getBlock(d.blockNumber)).timestamp * 1000);
       expect(Object.keys(d)).to.deep.equal([
         "chainId", "network", "deployer", "deployedAt", "blockNumber", "contracts", "accounts", "config", "roles",
-        "trade", "energy", "burn", "export",
+        "fees", "trade", "energy", "burn", "export",
       ]);
       expect(d.accounts).to.deep.equal({
-        admin: deployer.address, operator: deployer.address, redeemer: deployer.address, guardian: guardian.address,
+        admin: deployer.address, pendingAdmin: null, operator: deployer.address, redeemer: deployer.address, guardian: guardian.address,
         treasury: treasury.address, applicationOwner: deployer.address, pendingApplicationOwner: null,
       });
-      expect(d.config).to.deep.equal({ adminDelay: 0, maxBuybackAmount: "50000000000", buybackWindow: 604800, demoAttestors: true });
+      expect(d.config).to.deep.equal({
+        adminDelay: 0, maxBuybackAmount: "50000000000", buybackWindow: 604800, demoAttestors: true, allowEoaAdmin: false,
+      });
+      expect(d.fees).to.deep.equal({ milestone: { rateBps: 50, cumulativeCapBps: 150 } });
+      expect(d.burn).to.include({ periodCap: "50000000000", periodLength: 2592000, minEdmPerEdsd: "2000000000000000000" });
+      expect(d.trade.purposes).to.deep.equal(common.PURPOSES);
+      expect(d.trade.factPurposes.map((p) => `${p.factTypeName}/${p.purposeName}`)).to.deep.equal([
+        "BILL_OF_LADING/ON_BOARD", "BILL_OF_LADING/CUSTOMS", "BILL_OF_LADING/ARRIVAL_QA", "BILL_OF_LADING/DELIVERY",
+      ]);
+      expect(d.energy.factPurposes.map((p) => `${p.factTypeName}/${p.purposeName}`)).to.deep.equal([
+        "METER_WINDOW/ETT_MINT", "REGISTRY_SERIAL/GRO_ISSUE", "REGISTRY_SERIAL/CLE_BIND",
+      ]);
+      expect(d.energy.registries).to.deep.equal({
+        "I-REC": ethers.id("registry.I-REC"), VERRA: ethers.id("registry.VERRA"), "GOLD-STANDARD": ethers.id("registry.GOLD-STANDARD"),
+      });
+      expect(d.energy.programmes).to.deep.equal({ REC: ethers.id("REC"), "I-REC": ethers.id("I-REC"), GO: ethers.id("GO") });
       // keys the previous address file had under `trade` are all still there
       expect(d.trade).to.include.keys("appId", "schemas", "roles", "factTypes", "treasury", "burnReserve");
       expect(d.trade.appId).to.equal(common.APP_ID);
@@ -147,21 +162,26 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
       }
     });
 
-    it("access control: admin, delay and every role on EDSD, TradeSettlement, BurnReserve, EnergyApplication", async function () {
+    it("access control: admin, delay and every role on EDSD, FeeRouter, TradeSettlement, BurnReserve, EnergyApplication", async function () {
       const f = await loadFixture(plainFixture);
       const [deployer, , , , , , guardian] = f.signers;
       const c = f.deployment.contracts;
-      for (const [name, contract] of [["EDSD", f.edsd], ["TradeSettlement", f.settlement], ["BurnReserve", f.reserve], ["EnergyApplication", f.energyApp]]) {
+      for (const [name, contract] of [["EDSD", f.edsd], ["FeeRouter", f.feeRouter], ["TradeSettlement", f.settlement], ["BurnReserve", f.reserve], ["EnergyApplication", f.energyApp]]) {
         const ADMIN = await contract.DEFAULT_ADMIN_ROLE();
-        const PAUSER = await contract.PAUSER_ROLE();
-        expect(PAUSER, name).to.equal(ethers.id("PAUSER_ROLE"));
         expect(await contract.defaultAdmin(), name).to.equal(deployer.address);
         expect(await contract.defaultAdminDelay(), name).to.equal(0n);
+        expect((await contract.pendingDefaultAdmin())[0], name).to.equal(ethers.ZeroAddress);
         expect(await contract.hasRole(ADMIN, deployer.address), name).to.equal(true);
         expect(await contract.hasRole(ADMIN, guardian.address), name).to.equal(false);
+        if (name === "FeeRouter") continue; // FeeRouter has no pause and no other role
+        const PAUSER = await contract.PAUSER_ROLE();
+        expect(PAUSER, name).to.equal(ethers.id("PAUSER_ROLE"));
         expect(await contract.hasRole(PAUSER, guardian.address), name).to.equal(true);
         expect(await contract.hasRole(PAUSER, deployer.address), name).to.equal(false);
       }
+      // FeeRouter: only its default admin can change a fee
+      await expect(f.feeRouter.connect(guardian).setGlobalFee(await f.feeRouter.FEE_MILESTONE(), 60, 150))
+        .to.be.revertedWithCustomError(f.feeRouter, "AccessControlUnauthorizedAccount");
       expect(await f.edsd.hasRole(await f.edsd.CONTROLLER_ROLE(), c.TradeSettlement)).to.equal(true);
       expect(await f.edsd.hasRole(await f.edsd.CONTROLLER_ROLE(), deployer.address)).to.equal(false);
       expect(await f.edsd.hasRole(await f.edsd.REDEEMER_ROLE(), deployer.address)).to.equal(true);
@@ -172,6 +192,7 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
       // the roles section of the file names exactly these grants
       expect(f.deployment.roles).to.deep.equal({
         EDSD: { DEFAULT_ADMIN_ROLE: [deployer.address], CONTROLLER_ROLE: [c.TradeSettlement], REDEEMER_ROLE: [deployer.address], PAUSER_ROLE: [guardian.address] },
+        FeeRouter: { DEFAULT_ADMIN_ROLE: [deployer.address] },
         TradeSettlement: { DEFAULT_ADMIN_ROLE: [deployer.address], OPERATOR_ROLE: [deployer.address], PAUSER_ROLE: [guardian.address] },
         BurnReserve: { DEFAULT_ADMIN_ROLE: [deployer.address], OPERATOR_ROLE: [deployer.address], PAUSER_ROLE: [guardian.address] },
         EnergyApplication: { DEFAULT_ADMIN_ROLE: [deployer.address], OPERATOR_ROLE: [deployer.address], PAUSER_ROLE: [guardian.address] },
@@ -190,9 +211,16 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
       expect(await f.settlement.treasury()).to.equal(treasury.address);
       expect(await f.settlement.burnReserve()).to.equal(c.BurnReserve);
       expect(await f.settlement.burnReserve()).to.not.equal(guardian.address); // signer #6 was the old burn reserve
-      expect(await f.feeRouter.admin()).to.equal(deployer.address);
+      expect(await f.feeRouter.defaultAdmin()).to.equal(deployer.address);
       const fee = await f.feeRouter.effectiveFee(ethers.ZeroHash, await f.feeRouter.FEE_MILESTONE());
       expect([fee.rateBps, fee.cumulativeCapBps, fee.active]).to.deep.equal([50n, 150n, true]);
+      expect([...(await f.feeRouter.feeTerms(ethers.id("any corridor"), await f.feeRouter.FEE_MILESTONE()))]).to.deep.equal([50n, 150n]);
+      // the purposes of the shared fact type were registered by the network before the schemas
+      for (const purpose of Object.values(common.PURPOSES)) {
+        expect(await f.registry.isFactPurposeRegistered(common.FACT_TYPES.BILL_OF_LADING, purpose)).to.equal(true);
+        expect(await f.registry.isFactPurposeRegistered(common.ENERGY_FACT_TYPES.METER_WINDOW, purpose)).to.equal(false);
+      }
+      expect(await f.registry.isFactPurposeRegistered(common.FACT_TYPES.BILL_OF_LADING, ethers.id("MADE_UP"))).to.equal(false);
 
       expect(await f.registry.applicationOwner(common.APP_ID)).to.equal(deployer.address);
       expect(await f.registry.pendingApplicationOwner(common.APP_ID)).to.equal(ethers.ZeroAddress);
@@ -211,7 +239,7 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
       }
     });
 
-    it("burn reserve: EDSD, mock EDM whose bridge is the deployer, bounds, sink", async function () {
+    it("burn reserve: EDSD, mock EDM whose bridge is the deployer, bounds, period cap, price bound, sink", async function () {
       const f = await loadFixture(plainFixture);
       const [deployer] = f.signers;
       const c = f.deployment.contracts;
@@ -219,6 +247,14 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
       expect(await f.reserve.edm()).to.equal(c.EDM);
       expect(await f.reserve.maxBuybackAmount()).to.equal(ethers.parseUnits("50000", 6));
       expect(await f.reserve.buybackWindow()).to.equal(7n * 24n * 3600n);
+      expect(await f.reserve.periodCap()).to.equal(ethers.parseUnits("50000", 6));
+      expect(await f.reserve.periodLength()).to.equal(30n * 24n * 3600n);
+      expect(await f.reserve.periodAllowance()).to.equal(ethers.parseUnits("50000", 6));
+      // the price bound is set, so a buyback is not refused with PriceBoundNotSet
+      expect(await f.reserve.minEdmPerEdsd()).to.equal(ethers.parseUnits("2", 18));
+      expect(await f.reserve.minEdmFor(ethers.parseUnits("250", 6))).to.equal(ethers.parseUnits("500", 18));
+      await expect(f.reserve.openBuyback(1n, f.signers[15].address, ethers.id("ref")))
+        .to.be.revertedWithCustomError(f.reserve, "InsufficientReserve");
       expect(await f.reserve.sink()).to.equal(f.deployment.burn.sink);
       expect(await ethers.provider.getCode(f.deployment.burn.sink)).to.not.equal("0x");
       expect(await f.reserve.totalEdmBurned()).to.equal(0n);
@@ -252,9 +288,18 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
       expect(await f.certificate.application()).to.equal(c.EnergyApplication);
       expect(await f.energyLedger.admin()).to.equal(deployer.address);
       expect(await f.certificate.admin()).to.equal(deployer.address);
+      expect(f.checks.map((c) => c.label)).to.include.members(["EnergyLedger.admin == deployer", "EnergyCertificate.admin == deployer"]);
       expect(await f.energyApp.meterSchemaId()).to.equal(E.ENERGY_SCHEMA_IDS.METER_WINDOW);
       expect(await f.energyApp.carbonSchemaId()).to.equal(E.ENERGY_SCHEMA_IDS.CARBON);
       expect(await f.energyApp.serialBindSchemaId()).to.equal(E.ENERGY_SCHEMA_IDS.CLE_BIND);
+      // registries and energy programmes: exactly the listed ones are allowed
+      for (const registryId of Object.values(E.ENERGY_REGISTRIES)) expect(await f.energyApp.registryAllowed(registryId)).to.equal(true);
+      for (const programme of Object.values(E.ENERGY_PROGRAMME_TYPES)) expect(await f.energyApp.energyProgrammeAllowed(programme)).to.equal(true);
+      expect(await f.energyApp.registryAllowed(ethers.id("registry.OTHER"))).to.equal(false);
+      expect(await f.energyApp.registryAllowed(ethers.id("I-REC"))).to.equal(false); // the id is keccak256("registry.I-REC")
+      expect(await f.energyApp.energyProgrammeAllowed(ethers.id("VCU"))).to.equal(false); // a carbon programme is not an energy programme
+      for (const p of E.ENERGY_FACT_PURPOSES) expect(await f.registry.isFactPurposeRegistered(p.factType, p.purpose), p.purposeName).to.equal(true);
+      expect(await f.registry.isFactPurposeRegistered(E.ENERGY_FACT_TYPES.METER_WINDOW, E.ENERGY_PURPOSES.CLE_BIND)).to.equal(false);
       // the ids in lib/common.js are the contract's own constants
       expect(await f.energyApp.METER_WINDOW_FACT_TYPE()).to.equal(E.ENERGY_FACT_TYPES.METER_WINDOW);
       expect(await f.energyApp.REGISTRY_SERIAL_FACT_TYPE()).to.equal(E.ENERGY_FACT_TYPES.REGISTRY_SERIAL);
@@ -295,6 +340,34 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
           expect(await f.registry.isAttestorActive(other.appId, a.address)).to.equal(false);
         }
       }
+    });
+
+    it("demo attestors: each is network-approved for exactly the shared fact types its role signs", async function () {
+      const f = await loadFixture(plainFixture);
+      const d = f.deployment;
+      const T = common.FACT_TYPES.BILL_OF_LADING;
+      const { METER_WINDOW, REGISTRY_SERIAL } = common.ENERGY_FACT_TYPES;
+      expect(d.trade.attestors.map((a) => a.factTypes)).to.deep.equal([["BILL_OF_LADING"], ["BILL_OF_LADING"], ["BILL_OF_LADING"], ["BILL_OF_LADING"]]);
+      expect(d.energy.attestors.map((a) => a.factTypes)).to.deep.equal([["METER_WINDOW"], ["REGISTRY_SERIAL"], ["REGISTRY_SERIAL"]]);
+      for (const a of d.trade.attestors) {
+        expect(await f.registry.isFactTypeAttestor(T, a.address)).to.equal(true);
+        expect(await f.registry.isFactTypeAttestor(METER_WINDOW, a.address)).to.equal(false);
+        expect(await f.registry.isFactTypeAttestor(REGISTRY_SERIAL, a.address)).to.equal(false);
+      }
+      const [meterOperator, verifier, registryAttestor] = d.energy.attestors;
+      expect(await f.registry.isFactTypeAttestor(METER_WINDOW, meterOperator.address)).to.equal(true);
+      expect(await f.registry.isFactTypeAttestor(REGISTRY_SERIAL, meterOperator.address)).to.equal(false);
+      for (const a of [verifier, registryAttestor]) {
+        expect(await f.registry.isFactTypeAttestor(REGISTRY_SERIAL, a.address)).to.equal(true);
+        expect(await f.registry.isFactTypeAttestor(METER_WINDOW, a.address)).to.equal(false);
+        expect(await f.registry.isFactTypeAttestor(T, a.address)).to.equal(false);
+      }
+      // the demo's "unapproved broker" is not touched by the deployment
+      const unapproved = common.devWallet(common.UNAPPROVED_DEMO_ATTESTOR.signerIndex).address;
+      expect(await f.registry.isAttestorActive(d.trade.appId, unapproved)).to.equal(false);
+      expect(await f.registry.isFactTypeAttestor(T, unapproved)).to.equal(false);
+      // an attestation is admitted with a timestamp: activeSince is the admission block
+      expect(await f.registry.activeSince(d.trade.appId, d.trade.attestors[0].address)).to.be.greaterThan(0n);
     });
 
     it("exporter: reads the gate, sends through the L2 messenger predeploy, mirror unset → exports revert", async function () {
@@ -430,6 +503,30 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
       await failing(d, /PoVExporter\.mirror ==/);
     });
 
+    it("when the file's new settings differ from the chain: fee terms, period limit, price bound, purposes, approvals, registries, pending admin", async function () {
+      const f = await loadFixture(plainFixture);
+      const edit = async (mutate, pattern) => {
+        const d = structuredClone(f.deployment);
+        mutate(d);
+        return failing(d, pattern);
+      };
+      await edit((d) => { d.fees.milestone.rateBps = 60; }, /FeeRouter: milestone fee terms are 60 bps/);
+      await edit((d) => { delete d.fees; }, /the deployment records the milestone fee terms/);
+      await edit((d) => { d.burn.periodCap = "1"; }, /BurnReserve\.periodCap/);
+      await edit((d) => { d.burn.periodLength = 3600; }, /BurnReserve\.periodLength/);
+      await edit((d) => { d.burn.minEdmPerEdsd = "1"; }, /BurnReserve\.minEdmPerEdsd \(price bound\)/);
+      await edit((d) => { d.trade.factPurposes[0].purpose = ethers.id("MADE_UP"); }, /fact purpose \(BILL_OF_LADING, ON_BOARD\) is registered by the network/);
+      await edit((d) => { d.trade.factPurposes.pop(); }, /every trade schema's \(fact type, purpose\) is among the listed fact purposes/);
+      await edit((d) => { d.energy.factPurposes = []; }, /the deployment lists the fact purposes of the energy application/);
+      await edit((d) => { d.trade.attestors[0].factTypes = []; }, /trade attestor .*: the deployment lists its network approvals/);
+      await edit((d) => { d.energy.attestors[0].factTypes = ["REGISTRY_SERIAL"]; }, /energy attestor .* is network-approved for REGISTRY_SERIAL/);
+      await edit((d) => { d.energy.registries.OTHER = ethers.id("registry.OTHER"); }, /EnergyApplication: registry OTHER is allowed/);
+      await edit((d) => { d.energy.programmes = {}; }, /the deployment lists the allowed energy programmes/);
+      await edit((d) => { d.accounts.pendingAdmin = f.signers[15].address; }, /EDSD\.pendingDefaultAdmin == /);
+      await edit((d) => { d.accounts.pendingAdmin = f.signers[15].address; }, /PoVRegistry\.pendingNetworkAdmin == /);
+      await edit((d) => { delete d.roles.FeeRouter; }, /FeeRouter has its role grants in the deployment/);
+    });
+
     it("when the chain drifts from the file: a revoked pauser, a paused contract, a new burn reserve, a removed consumer", async function () {
       const cases = [
         [async (f) => f.edsd.revokeRole(await f.edsd.PAUSER_ROLE(), f.signers[6].address), /EDSD: guardian holds PAUSER_ROLE/],
@@ -441,6 +538,17 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
         [async (f) => f.registry.deactivateSchema(common.APP_ID, common.SCHEMA_IDS.CUSTOMS), /schema TRADE_CUSTOMS_V1 active/],
         [async (f) => f.registry.setAttestorStatus(common.ENERGY_APP_ID, f.deployment.energy.attestors[0].address, 2, "test"), /energy attestor .* is active/],
         [async (f) => f.registry.setFactTypeApplication(common.ENERGY_FACT_TYPES.METER_WINDOW, common.ENERGY_APP_ID, false), /isFactTypeAllowed\(METER_WINDOW, energy app\)/],
+        // the settings added by the fix wave
+        [async (f) => f.registry.setFactTypeAttestor(common.FACT_TYPES.BILL_OF_LADING, f.deployment.trade.attestors[1].address, false), /trade attestor .* is network-approved for BILL_OF_LADING/],
+        [async (f) => f.energyApp.setRegistryAllowed(common.ENERGY_REGISTRIES.VERRA, false), /EnergyApplication: registry VERRA is allowed/],
+        [async (f) => f.energyApp.setEnergyProgramme(common.ENERGY_PROGRAMME_TYPES.GO, false), /EnergyApplication: energy programme GO is allowed/],
+        [async (f) => f.feeRouter.setGlobalFee(await f.feeRouter.FEE_MILESTONE(), 75, 150), /FeeRouter: milestone fee terms are 50 bps with a 150 bps cumulative cap/],
+        [async (f) => f.reserve.setMinEdmPerEdsd(1n), /BurnReserve\.minEdmPerEdsd \(price bound\)/],
+        [async (f) => f.reserve.setPeriodLimit(ethers.parseUnits("60000", 6), 30 * 24 * 3600), /BurnReserve\.periodCap/],
+        [async (f) => f.reserve.setPeriodLimit(ethers.parseUnits("50000", 6), 60 * 24 * 3600), /BurnReserve\.periodLength/],
+        [async (f) => f.feeRouter.beginDefaultAdminTransfer(f.signers[15].address), /FeeRouter\.pendingDefaultAdmin == none/],
+        [async (f) => f.registry.transferNetworkAdmin(f.signers[15].address), /PoVRegistry\.pendingNetworkAdmin == none/],
+        [async (f) => f.settlement.grantRole(await f.settlement.PAUSER_ROLE(), f.signers[0].address), /TradeSettlement: admin does not hold PAUSER_ROLE/],
       ];
       for (const [mutate, pattern] of cases) {
         const f = await loadFixture(plainFixture);
@@ -451,11 +559,11 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
   });
 
   describe("options", function () {
-    it("admin delay is applied to all four AccessControlDefaultAdminRules contracts", async function () {
+    it("admin delay is applied to all five AccessControlDefaultAdminRules contracts", async function () {
       const { deployment } = await lib.deployAll(hre, { log: quiet, adminDelay: 172800 });
       const f = await instances(deployment);
       expect(deployment.config.adminDelay).to.equal(172800);
-      for (const contract of [f.edsd, f.settlement, f.reserve, f.energyApp]) {
+      for (const contract of [f.edsd, f.feeRouter, f.settlement, f.reserve, f.energyApp]) {
         expect(await contract.defaultAdminDelay()).to.equal(172800n);
       }
       await expect(lib.deployAll(hre, { log: quiet, adminDelay: 1n << 48n })).to.be.rejectedWith(/admin delay out of range/);
@@ -476,6 +584,82 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
       expect(await f.edsd.hasRole(await f.edsd.REDEEMER_ROLE(), s[13].address)).to.equal(true);
       expect(await f.reserve.maxBuybackAmount()).to.equal(ethers.parseUnits("1000", 6));
       expect(await f.reserve.buybackWindow()).to.equal(3600n);
+    });
+
+    it("period cap, period length, price bound and the energy lists are used; inconsistent bounds are refused before anything is sent", async function () {
+      const { deployment } = await lib.deployAll(hre, {
+        log: quiet, maxBuybackAmount: ethers.parseUnits("1000", 6), periodCap: ethers.parseUnits("4000", 6), periodLength: 14 * 24 * 3600,
+        minEdmPerEdsd: ethers.parseUnits("3.5", 18), energyRegistries: ["I-REC", "NREL"], energyProgrammes: ["GO"],
+      });
+      const f = await instances(deployment);
+      expect(await f.reserve.periodCap()).to.equal(ethers.parseUnits("4000", 6));
+      expect(await f.reserve.periodLength()).to.equal(14n * 24n * 3600n);
+      expect(await f.reserve.minEdmPerEdsd()).to.equal(ethers.parseUnits("3.5", 18));
+      expect(deployment.burn).to.include({ periodCap: "4000000000", periodLength: 1209600, minEdmPerEdsd: "3500000000000000000" });
+      expect(deployment.energy.registries).to.deep.equal({ "I-REC": ethers.id("registry.I-REC"), NREL: ethers.id("registry.NREL") });
+      expect(deployment.energy.programmes).to.deep.equal({ GO: ethers.id("GO") });
+      expect(await f.energyApp.registryAllowed(ethers.id("registry.NREL"))).to.equal(true);
+      expect(await f.energyApp.registryAllowed(ethers.id("registry.VERRA"))).to.equal(false);
+      expect(await f.energyApp.energyProgrammeAllowed(ethers.id("GO"))).to.equal(true);
+      expect(await f.energyApp.energyProgrammeAllowed(ethers.id("REC"))).to.equal(false);
+      // a larger per-buyback bound without a period cap lifts the default cap to it
+      const big = await lib.deployAll(hre, { log: quiet, maxBuybackAmount: ethers.parseUnits("80000", 6) });
+      expect(big.deployment.burn.periodCap).to.equal("80000000000");
+
+      const block = await ethers.provider.getBlockNumber();
+      await expect(lib.deployAll(hre, { log: quiet, maxBuybackAmount: ethers.parseUnits("5000", 6), periodCap: ethers.parseUnits("4000", 6) }))
+        .to.be.rejectedWith(/above the period cap/);
+      await expect(lib.deployAll(hre, { log: quiet, buybackWindow: 7200, periodLength: 3600 })).to.be.rejectedWith(/longer than the period/);
+      await expect(lib.deployAll(hre, { log: quiet, minEdmPerEdsd: 0n })).to.be.rejectedWith(/price bound .* must be positive/);
+      expect(await ethers.provider.getBlockNumber()).to.equal(block);
+    });
+
+    it("a final admin: the deployer wires, then starts the handover of every admin power; the admin accepts", async function () {
+      const s = await ethers.getSigners();
+      const finalAdmin = s[14];
+      const { deployment, checks } = await lib.deployAll(hre, { log: quiet, admin: finalAdmin.address, adminDelay: 3600 });
+      const f = await instances(deployment);
+      expect(checks.filter((c) => !c.ok)).to.deep.equal([]);
+      expect(deployment.accounts).to.include({
+        admin: s[0].address, pendingAdmin: finalAdmin.address, applicationOwner: s[0].address, pendingApplicationOwner: finalAdmin.address,
+      });
+      const five = [f.edsd, f.feeRouter, f.settlement, f.reserve, f.energyApp];
+      for (const contract of five) {
+        expect(await contract.defaultAdmin()).to.equal(s[0].address); // until accepted
+        const [pending, schedule] = await contract.pendingDefaultAdmin();
+        expect(pending).to.equal(finalAdmin.address);
+        expect(schedule).to.be.greaterThan(0n);
+        // not before the delay
+        await expect(contract.connect(finalAdmin).acceptDefaultAdminTransfer()).to.be.revertedWithCustomError(contract, "AccessControlEnforcedDefaultAdminDelay");
+      }
+      expect(await f.registry.networkAdmin()).to.equal(s[0].address);
+      expect(await f.registry.pendingNetworkAdmin()).to.equal(finalAdmin.address);
+      for (const appId of [common.APP_ID, common.ENERGY_APP_ID]) {
+        expect(await f.registry.pendingApplicationOwner(appId)).to.equal(finalAdmin.address);
+      }
+      // after the delay the admin accepts everything; the deployer then holds no admin power
+      await hre.network.provider.send("evm_increaseTime", [3601]);
+      await hre.network.provider.send("evm_mine");
+      for (const contract of five) {
+        await contract.connect(finalAdmin).acceptDefaultAdminTransfer();
+        expect(await contract.defaultAdmin()).to.equal(finalAdmin.address);
+        expect(await contract.hasRole(await contract.DEFAULT_ADMIN_ROLE(), s[0].address)).to.equal(false);
+      }
+      await f.registry.connect(finalAdmin).acceptNetworkAdmin();
+      expect(await f.registry.networkAdmin()).to.equal(finalAdmin.address);
+      for (const appId of [common.APP_ID, common.ENERGY_APP_ID]) await f.registry.connect(finalAdmin).acceptApplication(appId);
+      await expect(f.feeRouter.connect(s[0]).setGlobalFee(await f.feeRouter.FEE_MILESTONE(), 60, 150))
+        .to.be.revertedWithCustomError(f.feeRouter, "AccessControlUnauthorizedAccount");
+      // the file describes the state at deployment: once accepted it must be rewritten
+      await expect(lib.verifyWiring(hre, deployment, { log: quiet })).to.be.rejectedWith(/EDSD\.defaultAdmin == admin/);
+      const accepted = structuredClone(deployment);
+      Object.assign(accepted.accounts, { admin: finalAdmin.address, pendingAdmin: null, applicationOwner: finalAdmin.address, pendingApplicationOwner: null });
+      for (const grants of Object.values(accepted.roles)) grants.DEFAULT_ADMIN_ROLE = [finalAdmin.address];
+      const after = await lib.verifyWiring(hre, accepted, { log: quiet });
+      expect(after.filter((c) => !c.ok)).to.deep.equal([]);
+      // a guardian that is the final admin is refused
+      await expect(lib.deployAll(hre, { log: quiet, admin: finalAdmin.address, guardian: finalAdmin.address }))
+        .to.be.rejectedWith(/guardian must be a different account/);
     });
 
     it("a given EDM token is used instead of the mock", async function () {
@@ -525,6 +709,138 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
     });
   });
 
+  describe("safety rails of a public network", function () {
+    const SAFE = {
+      chainId: 7410, adminDelay: 172800n, admin: "0x00000000000000000000000000000000000000A1", adminHasCode: true, allowEoaAdmin: false,
+      demoAttestors: false, edmGiven: true, minEdmPerEdsdGiven: true,
+    };
+    /// `hre` whose provider reports another chain id; everything else is the in-process network.
+    const hreOnChain = (chainId) => {
+      const provider = new Proxy(ethers.provider, {
+        get(target, prop) {
+          if (prop === "getNetwork") return async () => ({ chainId: BigInt(chainId), name: "fake" });
+          const value = target[prop];
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      const fakeEthers = new Proxy(ethers, { get: (target, prop) => (prop === "provider" ? provider : target[prop]) });
+      return new Proxy(hre, { get: (target, prop) => (prop === "ethers" ? fakeEthers : target[prop]) });
+    };
+
+    it("publicNetworkRefusals: nothing on local chains, one reason per broken rail elsewhere", function () {
+      const unsafe = { ...SAFE, adminDelay: 0n, adminHasCode: false, demoAttestors: true, edmGiven: false, minEdmPerEdsdGiven: false };
+      for (const chainId of [741, 31337]) expect(lib.publicNetworkRefusals({ ...unsafe, chainId })).to.deep.equal([]);
+      for (const chainId of [7410, 7411, 1, 11155111]) {
+        expect(lib.publicNetworkRefusals({ ...SAFE, chainId }), String(chainId)).to.deep.equal([]);
+        const all = lib.publicNetworkRefusals({ ...unsafe, chainId });
+        expect(all.length, String(chainId)).to.equal(5);
+      }
+      const one = (change) => lib.publicNetworkRefusals({ ...SAFE, ...change });
+      expect(one({ adminDelay: 0n })).to.have.lengthOf(1);
+      expect(one({ adminDelay: 0n })[0]).to.match(/ADMIN_DELAY is 0/);
+      expect(one({ adminDelay: 0 })[0]).to.match(/ADMIN_DELAY is 0/);
+      expect(one({ adminHasCode: false })[0]).to.match(/is an externally owned account .* ALLOW_EOA_ADMIN=1/);
+      expect(one({ adminHasCode: false, allowEoaAdmin: true })).to.deep.equal([]);
+      expect(one({ demoAttestors: true })[0]).to.match(/demo attestors are public development keys/);
+      expect(one({ edmGiven: false })[0]).to.match(/EDM_ADDRESS is required: a mock EDM token .* never deployed on a public network/);
+      expect(one({ minEdmPerEdsdGiven: false })[0]).to.match(/BURN_MIN_EDM_PER_EDSD is required/);
+      // ALLOW_EOA_ADMIN excuses only the EOA admin
+      expect(one({ adminHasCode: false, allowEoaAdmin: true, adminDelay: 0n })).to.have.lengthOf(1);
+    });
+
+    it("deployAll on chains 7410 and 7411 refuses what the devnet does, naming every rail, and sends nothing", async function () {
+      for (const chainId of [7410, 7411]) {
+        const block = await ethers.provider.getBlockNumber();
+        // no options at all: four refusals (the demo attestors are off by default there)
+        const bare = await lib.deployAll(hreOnChain(chainId), { log: quiet }).then(() => null, (e) => e);
+        expect(bare.message).to.match(new RegExp(`deployment on chain ${chainId} REFUSED \\(4\\)`));
+        expect(bare.message).to.not.match(/demo attestors/);
+        const error = await lib.deployAll(hreOnChain(chainId), { log: quiet, demoAttestors: true }).then(() => null, (e) => e);
+        expect(error, String(chainId)).to.be.instanceOf(Error);
+        expect(error.message).to.match(new RegExp(`deployment on chain ${chainId} REFUSED \\(5\\)`));
+        expect(error.message).to.match(/ADMIN_DELAY is 0/);
+        expect(error.message).to.match(/is an externally owned account/);
+        expect(error.message).to.match(/demo attestors/);
+        expect(error.message).to.match(/EDM_ADDRESS is required/);
+        expect(error.message).to.match(/BURN_MIN_EDM_PER_EDSD is required/);
+        expect(await ethers.provider.getBlockNumber()).to.equal(block);
+      }
+    });
+
+    it("each rail alone refuses: zero delay, EOA admin (deployer or ADMIN_ADDRESS), demo attestors, mock EDM, no price bound", async function () {
+      const s = await ethers.getSigners();
+      const edm = await (await ethers.getContractFactory("MockBurnableEDM")).deploy();
+      const multisig = await (await ethers.getContractFactory("MockCrossDomainMessenger")).deploy(); // any contract: an address with code
+      const safe = {
+        log: quiet, admin: await multisig.getAddress(), adminDelay: 172800, edm: await edm.getAddress(),
+        minEdmPerEdsd: ethers.parseUnits("2", 18), demoAttestors: false,
+      };
+      const fake = hreOnChain(7410);
+      const block = await ethers.provider.getBlockNumber();
+      const refused = async (change, pattern, count = 1) => {
+        const options = { ...safe, ...change };
+        for (const key of Object.keys(options)) if (options[key] === undefined) delete options[key];
+        const error = await lib.deployAll(fake, options).then(() => null, (e) => e);
+        expect(error, String(pattern)).to.be.instanceOf(Error);
+        expect(error.message).to.match(new RegExp(`REFUSED \\(${count}\\)`));
+        expect(error.message).to.match(pattern);
+      };
+      await refused({ adminDelay: 0 }, /ADMIN_DELAY is 0/);
+      await refused({ adminDelay: undefined }, /ADMIN_DELAY is 0/);
+      await refused({ admin: s[14].address }, new RegExp(`the admin ${s[14].address} is an externally owned account`));
+      await refused({ admin: undefined }, new RegExp(`the admin ${s[0].address} is an externally owned account`)); // the deployer itself
+      await refused({ demoAttestors: true }, /demo attestors are public development keys: refusing to admit them on chain 7410/);
+      await refused({ edm: undefined }, /EDM_ADDRESS is required/);
+      await refused({ minEdmPerEdsd: undefined }, /BURN_MIN_EDM_PER_EDSD is required/);
+      await refused({ adminDelay: 0, edm: undefined }, /ADMIN_DELAY is 0[\s\S]*EDM_ADDRESS is required/, 2);
+      expect(await ethers.provider.getBlockNumber()).to.equal(block);
+    });
+
+    it("with every rail satisfied the deployment goes through on chain 7410: multisig handover started, no demo keys, no mock", async function () {
+      const s = await ethers.getSigners();
+      const edm = await (await ethers.getContractFactory("MockBurnableEDM")).deploy();
+      const multisig = await (await ethers.getContractFactory("MockCrossDomainMessenger")).deploy();
+      const fake = hreOnChain(7410);
+      const { deployment, checks } = await lib.deployAll(fake, {
+        log: quiet, admin: await multisig.getAddress(), adminDelay: 172800, edm: await edm.getAddress(), minEdmPerEdsd: ethers.parseUnits("2.5", 18),
+      });
+      expect(checks.filter((c) => !c.ok)).to.deep.equal([]);
+      expect(deployment.chainId).to.equal(7410);
+      expect(deployment.config).to.include({ adminDelay: 172800, demoAttestors: false, allowEoaAdmin: false });
+      expect(deployment.accounts.pendingAdmin).to.equal(await multisig.getAddress());
+      expect(deployment.burn.edmIsMock).to.equal(false);
+      expect(deployment.trade.attestors).to.deep.equal([]);
+      const f = await instances(deployment);
+      for (const contract of [f.edsd, f.feeRouter, f.settlement, f.reserve, f.energyApp]) {
+        expect(await contract.defaultAdminDelay()).to.equal(172800n);
+        expect((await contract.pendingDefaultAdmin())[0]).to.equal(await multisig.getAddress());
+      }
+      expect(await f.registry.isAttestorActive(common.APP_ID, s[1].address)).to.equal(false);
+      expect(await f.reserve.minEdmPerEdsd()).to.equal(ethers.parseUnits("2.5", 18));
+
+      // ALLOW_EOA_ADMIN=1: a single-key admin is accepted only when said so explicitly
+      const eoa = await lib.deployAll(fake, {
+        log: quiet, allowEoaAdmin: true, adminDelay: 172800, edm: await edm.getAddress(), minEdmPerEdsd: ethers.parseUnits("2.5", 18),
+      });
+      expect(eoa.deployment.config.allowEoaAdmin).to.equal(true);
+      expect(eoa.deployment.accounts).to.include({ admin: s[0].address, pendingAdmin: null });
+    });
+
+    it("hardhat.config.js has the two public networks, configured from the environment only", function () {
+      const { edma_testnet: testnet, edma_mainnet: mainnet, edma_devnet: devnet } = hre.config.networks;
+      expect(testnet.chainId).to.equal(7410);
+      expect(mainnet.chainId).to.equal(7411);
+      expect(devnet.chainId).to.equal(741);
+      // no key in the test environment: no account, and no key baked into the config
+      if (!process.env.EDMA_TESTNET_DEPLOYER_KEY) expect(testnet.accounts).to.deep.equal([]);
+      if (!process.env.EDMA_MAINNET_DEPLOYER_KEY) expect(mainnet.accounts).to.deep.equal([]);
+      if (!process.env.EDMA_TESTNET_RPC_URL) expect(testnet.url).to.equal("");
+      if (!process.env.EDMA_MAINNET_RPC_URL) expect(mainnet.url).to.equal("");
+      expect(common.LOCAL_CHAIN_IDS).to.deep.equal([741, 31337]);
+      expect([common.TESTNET_CHAIN_ID, common.MAINNET_CHAIN_ID]).to.deep.equal([7410, 7411]);
+    });
+  });
+
   describe("optionsFromEnv", function () {
     const A = "0x00000000000000000000000000000000000000a1";
     it("no variables: no options (all defaults)", function () {
@@ -541,6 +857,28 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
         treasury: a, guardian: a, operator: a, appOwner: a, edm: a, l2Messenger: a,
         adminDelay: 86400n, maxBuybackAmount: 2_500_500_000n, buybackWindow: 7200n, demoAttestors: false,
       });
+    });
+
+    it("parses the admin, ALLOW_EOA_ADMIN, the period limit, the price bound and the energy lists", function () {
+      const o = lib.optionsFromEnv(hre, {
+        ADMIN_ADDRESS: A, ALLOW_EOA_ADMIN: "1", BURN_PERIOD_CAP_EDSD: "200000", BURN_PERIOD_SECONDS: "1209600",
+        BURN_MIN_EDM_PER_EDSD: "2.5", ENERGY_REGISTRIES: "I-REC, VERRA", ENERGY_PROGRAMMES: "REC",
+      });
+      expect(o).to.deep.equal({
+        admin: ethers.getAddress(A), allowEoaAdmin: true, periodCap: 200_000_000_000n, periodLength: 1209600n,
+        minEdmPerEdsd: 2_500_000_000_000_000_000n, energyRegistries: ["I-REC", "VERRA"], energyProgrammes: ["REC"],
+      });
+      // unset or empty: not an option at all (so the rail sees "not given")
+      expect(lib.optionsFromEnv(hre, { ALLOW_EOA_ADMIN: "", ADMIN_DELAY: "" })).to.deep.equal({});
+      expect(() => lib.optionsFromEnv(hre, { ALLOW_EOA_ADMIN: "true" })).to.throw(/ALLOW_EOA_ADMIN must be 1/);
+      expect(() => lib.optionsFromEnv(hre, { ALLOW_EOA_ADMIN: "0" })).to.throw(/ALLOW_EOA_ADMIN must be 1/);
+      expect(() => lib.optionsFromEnv(hre, { ADMIN_ADDRESS: "0x12" })).to.throw(/ADMIN_ADDRESS is not a valid address/);
+      expect(() => lib.optionsFromEnv(hre, { BURN_PERIOD_CAP_EDSD: "lots" })).to.throw(/BURN_PERIOD_CAP_EDSD/);
+      expect(() => lib.optionsFromEnv(hre, { BURN_PERIOD_SECONDS: "30d" })).to.throw(/BURN_PERIOD_SECONDS/);
+      expect(() => lib.optionsFromEnv(hre, { BURN_MIN_EDM_PER_EDSD: "0" })).to.throw(/BURN_MIN_EDM_PER_EDSD must be a positive amount/);
+      expect(() => lib.optionsFromEnv(hre, { BURN_MIN_EDM_PER_EDSD: "-1" })).to.throw(/BURN_MIN_EDM_PER_EDSD/);
+      expect(() => lib.optionsFromEnv(hre, { ENERGY_REGISTRIES: "I-REC,i-rec" })).to.throw(/ENERGY_REGISTRIES must be a comma-separated list/);
+      expect(() => lib.optionsFromEnv(hre, { ENERGY_PROGRAMMES: "REC,REC" })).to.throw(/ENERGY_PROGRAMMES must be a comma-separated list/);
     });
 
     it("rejects BURN_RESERVE_ADDRESS, malformed values and half an L1 configuration", function () {
@@ -569,5 +907,6 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
     expect(wrapper.deployAll).to.equal(lib.deployAll);
     expect(wrapper.verifyWiring).to.equal(lib.verifyWiring);
     expect(wrapper.optionsFromEnv).to.equal(lib.optionsFromEnv);
+    expect(lib.publicNetworkRefusals).to.be.a("function");
   });
 });

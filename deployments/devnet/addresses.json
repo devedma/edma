@@ -2,24 +2,25 @@
   "chainId": 741,
   "network": "edma_devnet",
   "deployer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
-  "deployedAt": "2026-12-01T10:32:25.000Z",
-  "blockNumber": 122,
+  "deployedAt": "2026-12-01T12:22:40.000Z",
+  "blockNumber": 152,
   "contracts": {
     "PoVRegistry": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
     "OneClaimLedger": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
     "PoVGate": "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0",
     "EDSD": "0x0165878A594ca255338adfa4d48449f69242Eb8F",
     "FeeRouter": "0xa513E6E4b8f2a923D98304ec87F64353C4D5C853",
-    "TradeSettlement": "0x0DCd1Bf9A1b36cE34237eEaFef220932846BCD82",
+    "TradeSettlement": "0x68B1D87F95878fE05B998F19b66F4baba5De1aed",
     "BurnReserve": "0x8A791620dd6260079BF849Dc5567aDC3F2FdC318",
     "EDM": "0x2279B7A0a67DB372996a5FaB50D91eAA73d2eBe6",
-    "EnergyLedger": "0xc3e53F4d16Ae77Db1c982e75a937B9f60FE63690",
-    "EnergyCertificate": "0x84eA74d481Ee0A5332c457a4d796187F6Ba67fEB",
-    "EnergyApplication": "0x9E545E3C0baAB3E08CdfD552C960A1050f373042",
-    "PoVExporter": "0xb7278A61aa25c888815aFC32Ad3cC52fF24fE575"
+    "EnergyLedger": "0x998abeb3E57409262aE5b751f60747921B33613E",
+    "EnergyCertificate": "0x70e0bA845a1A0F2DA3359C97E0285013525FFC49",
+    "EnergyApplication": "0x4826533B4897376654Bb4d4AD88B7faFD0C98528",
+    "PoVExporter": "0xDC11f7E700A4c898AE5CAddB1082cFfa76512aDD"
   },
   "accounts": {
     "admin": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+    "pendingAdmin": null,
     "operator": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
     "redeemer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
     "guardian": "0x976EA74026E726554dB657fA54763abd0C3a0aa9",
@@ -31,7 +32,8 @@
     "adminDelay": 0,
     "maxBuybackAmount": "50000000000",
     "buybackWindow": 604800,
-    "demoAttestors": true
+    "demoAttestors": true,
+    "allowEoaAdmin": false
   },
   "roles": {
     "EDSD": {
@@ -39,13 +41,18 @@
         "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
       ],
       "CONTROLLER_ROLE": [
-        "0x0DCd1Bf9A1b36cE34237eEaFef220932846BCD82"
+        "0x68B1D87F95878fE05B998F19b66F4baba5De1aed"
       ],
       "REDEEMER_ROLE": [
         "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
       ],
       "PAUSER_ROLE": [
         "0x976EA74026E726554dB657fA54763abd0C3a0aa9"
+      ]
+    },
+    "FeeRouter": {
+      "DEFAULT_ADMIN_ROLE": [
+        "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
       ]
     },
     "TradeSettlement": {
@@ -82,6 +89,12 @@
       ]
     }
   },
+  "fees": {
+    "milestone": {
+      "rateBps": 50,
+      "cumulativeCapBps": 150
+    }
+  },
   "trade": {
     "appId": "0x3382fd8f01a01a5b280a5d39ffad3d4db8ebe5e72515978dc452f3ae774b221d",
     "schemas": {
@@ -99,6 +112,38 @@
     "factTypes": {
       "BILL_OF_LADING": "0xfe7adbd21a4ff2feebecc33d06ab066c94cff68cfa7dd1dd8c753f0b9f838f86"
     },
+    "purposes": {
+      "ON_BOARD": "0xec9deadba8c073de80a12a3d7f1ba8f036eec4fe5a9f4ecc79bed7d4477c96e4",
+      "CUSTOMS": "0xba27c3ceb2f1ad5e421c925a5b5df49497e5dfa0d4bf996cabbf017d9c42ef74",
+      "ARRIVAL_QA": "0xbb5c5b9e1c13aeb2a05891ebda6feecc792cb83ec6a0cc8f2711582f2fc16598",
+      "DELIVERY": "0x346dfe421cbd75737c766f44a758d61c9d9b96880e93d87c437ab77259552b1f"
+    },
+    "factPurposes": [
+      {
+        "factTypeName": "BILL_OF_LADING",
+        "factType": "0xfe7adbd21a4ff2feebecc33d06ab066c94cff68cfa7dd1dd8c753f0b9f838f86",
+        "purposeName": "ON_BOARD",
+        "purpose": "0xec9deadba8c073de80a12a3d7f1ba8f036eec4fe5a9f4ecc79bed7d4477c96e4"
+      },
+      {
+        "factTypeName": "BILL_OF_LADING",
+        "factType": "0xfe7adbd21a4ff2feebecc33d06ab066c94cff68cfa7dd1dd8c753f0b9f838f86",
+        "purposeName": "CUSTOMS",
+        "purpose": "0xba27c3ceb2f1ad5e421c925a5b5df49497e5dfa0d4bf996cabbf017d9c42ef74"
+      },
+      {
+        "factTypeName": "BILL_OF_LADING",
+        "factType": "0xfe7adbd21a4ff2feebecc33d06ab066c94cff68cfa7dd1dd8c753f0b9f838f86",
+        "purposeName": "ARRIVAL_QA",
+        "purpose": "0xbb5c5b9e1c13aeb2a05891ebda6feecc792cb83ec6a0cc8f2711582f2fc16598"
+      },
+      {
+        "factTypeName": "BILL_OF_LADING",
+        "factType": "0xfe7adbd21a4ff2feebecc33d06ab066c94cff68cfa7dd1dd8c753f0b9f838f86",
+        "purposeName": "DELIVERY",
+        "purpose": "0x346dfe421cbd75737c766f44a758d61c9d9b96880e93d87c437ab77259552b1f"
+      }
+    ],
     "treasury": "0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc",
     "burnReserve": "0x8A791620dd6260079BF849Dc5567aDC3F2FdC318",
     "attestors": [
@@ -107,28 +152,40 @@
         "roleId": "0x66edc472c711ebc6e5562fa44a0a557569ef10e4cf2370ab83d40dfd33860478",
         "address": "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
         "organisation": "org:demo-title-agent",
-        "orgId": "0x8f8da252dc295d879becbe62876147cb6dd7c6671ec186c47548ab45ff35a472"
+        "orgId": "0x8f8da252dc295d879becbe62876147cb6dd7c6671ec186c47548ab45ff35a472",
+        "factTypes": [
+          "BILL_OF_LADING"
+        ]
       },
       {
         "role": "CUSTOMS",
         "roleId": "0xba27c3ceb2f1ad5e421c925a5b5df49497e5dfa0d4bf996cabbf017d9c42ef74",
         "address": "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC",
         "organisation": "org:demo-customs-broker",
-        "orgId": "0xddc44038bdd94ec37b1baba1e39cbd0847efa102af1e62472d29798a1b807c93"
+        "orgId": "0xddc44038bdd94ec37b1baba1e39cbd0847efa102af1e62472d29798a1b807c93",
+        "factTypes": [
+          "BILL_OF_LADING"
+        ]
       },
       {
         "role": "FORWARDER",
         "roleId": "0xc26faedaeeda2fb94a66d786aa89c4a18bb790fa009d9da94a541d92185ca916",
         "address": "0x90F79bf6EB2c4f870365E785982E1f101E93b906",
         "organisation": "org:demo-forwarder",
-        "orgId": "0xfcfa91644497c1c95ed6e33ed8c850ea771d7959474bb6af1e9057a592d3705d"
+        "orgId": "0xfcfa91644497c1c95ed6e33ed8c850ea771d7959474bb6af1e9057a592d3705d",
+        "factTypes": [
+          "BILL_OF_LADING"
+        ]
       },
       {
         "role": "QA_LAB",
         "roleId": "0x0f31ba7d21bcee56e67bdd377a3b14f89aa34790258d006a045307e1d1b31273",
         "address": "0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65",
         "organisation": "org:demo-qa-lab",
-        "orgId": "0x8ff30d51993fac5345a3aef3ab9e855ea69fb8353eab1b4fab6aeac4b647736c"
+        "orgId": "0x8ff30d51993fac5345a3aef3ab9e855ea69fb8353eab1b4fab6aeac4b647736c",
+        "factTypes": [
+          "BILL_OF_LADING"
+        ]
       }
     ]
   },
@@ -153,27 +210,66 @@
       "GRO_ISSUE": "0xbefa1446b1e43d19960598b76bda1ebb8fe562aceb1e9cb34b2c8156910336a3",
       "CLE_BIND": "0x78745ac5ccaeb98d63e0c2d53f5c06d6b36bb4085f2b45339dbbf040e21ae85a"
     },
+    "factPurposes": [
+      {
+        "factTypeName": "METER_WINDOW",
+        "factType": "0xf27da8af39b09a1f9785fffb842134c0cebfe61e6a8576300d33e29afd3f1e17",
+        "purposeName": "ETT_MINT",
+        "purpose": "0x069f0953583fbaa1f6213bb79904b648ffb695fe09bced3bbd31b7bee9382c2e"
+      },
+      {
+        "factTypeName": "REGISTRY_SERIAL",
+        "factType": "0x17150cb204d37a779e5b79e1f77258129b83b4dc479f3c494d112cec4f975042",
+        "purposeName": "GRO_ISSUE",
+        "purpose": "0xbefa1446b1e43d19960598b76bda1ebb8fe562aceb1e9cb34b2c8156910336a3"
+      },
+      {
+        "factTypeName": "REGISTRY_SERIAL",
+        "factType": "0x17150cb204d37a779e5b79e1f77258129b83b4dc479f3c494d112cec4f975042",
+        "purposeName": "CLE_BIND",
+        "purpose": "0x78745ac5ccaeb98d63e0c2d53f5c06d6b36bb4085f2b45339dbbf040e21ae85a"
+      }
+    ],
+    "registries": {
+      "I-REC": "0x0cc371f14c2eb4f7a6766829596e134975a4377276a68edad18ca826b82ebe25",
+      "VERRA": "0x2cf0121ca3b737358c958f6e6fd8fad16a9cd150d79d96eefb4a367548fd8620",
+      "GOLD-STANDARD": "0xe06fc970f23818479a7630f88efad83c174e6a3c0f0747b71143bb03448d471a"
+    },
+    "programmes": {
+      "REC": "0x8ccac99876086e2e7af0156f4d6589c12c191087fd81c23a9d069db6b3709a81",
+      "I-REC": "0xba3137e2aad3011ff7c3becade2963fb6a3a7c4b065b6460e96967d4f8dc5fac",
+      "GO": "0x56039f55b02105ac929eb7f4f828b81fea961e086b32ad4bd336f93764e53c31"
+    },
     "attestors": [
       {
         "role": "METER_OPERATOR",
         "roleId": "0xac65b003213c7b249d8122665c1e25e678c03b4f029c6b2d351b6ec7eb82e3f1",
         "address": "0x14dC79964da2C08b23698B3D3cc7Ca32193d9955",
         "organisation": "org:demo-meter-operator",
-        "orgId": "0x217030303da483a7b70217e7051435247bb05555f3b01e41951b6e915a967762"
+        "orgId": "0x217030303da483a7b70217e7051435247bb05555f3b01e41951b6e915a967762",
+        "factTypes": [
+          "METER_WINDOW"
+        ]
       },
       {
         "role": "VERIFIER",
         "roleId": "0xa48c898f5241be426b79d4b5a3c206f9c9a06576e1b72c338c3ec849771d5686",
         "address": "0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f",
         "organisation": "org:demo-carbon-verifier",
-        "orgId": "0xc3e9c0f989690a0057b98011ca39f8a7553c944f7fd3603da1703de6e4978c09"
+        "orgId": "0xc3e9c0f989690a0057b98011ca39f8a7553c944f7fd3603da1703de6e4978c09",
+        "factTypes": [
+          "REGISTRY_SERIAL"
+        ]
       },
       {
         "role": "REGISTRY",
         "roleId": "0x647f7c286926fbfa90ab890a66b66522dad9feca7ced0af9cf45c613acf13616",
         "address": "0xa0Ee7A142d267C1f36714E4a8F75612F20a79720",
         "organisation": "org:demo-certificate-registry",
-        "orgId": "0x2a8a2bab6e23dfde92b51e7fa131a5b6cefbf76e40fe97cd5523e3fc36af093e"
+        "orgId": "0x2a8a2bab6e23dfde92b51e7fa131a5b6cefbf76e40fe97cd5523e3fc36af093e",
+        "factTypes": [
+          "REGISTRY_SERIAL"
+        ]
       }
     ]
   },
@@ -182,10 +278,13 @@
     "edmIsMock": true,
     "sink": "0x8aCd85898458400f7Db866d53FCFF6f0D49741FF",
     "maxBuybackAmount": "50000000000",
-    "buybackWindow": 604800
+    "buybackWindow": 604800,
+    "periodCap": "50000000000",
+    "periodLength": 2592000,
+    "minEdmPerEdsd": "2000000000000000000"
   },
   "export": {
-    "exporter": "0xb7278A61aa25c888815aFC32Ad3cC52fF24fE575",
+    "exporter": "0xDC11f7E700A4c898AE5CAddB1082cFfa76512aDD",
     "l2Messenger": "0x4200000000000000000000000000000000000007",
     "mirror": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
     "l1": {
@@ -193,7 +292,7 @@
       "messenger": "0x93ACc49FB6ea5E81726c99Af6C05C58ACA48f309",
       "PoVMirror": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
       "deployer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
-      "deployTx": "0xa9f2460ac2a20285ffbf01f1aa4046724aef1e190801c85d251f75cecabe744e"
+      "deployTx": "0x881dd78270a1596383a0a51879b86797e55ff2018d824ac3a929a6bb026d8f32"
     }
   }
 }

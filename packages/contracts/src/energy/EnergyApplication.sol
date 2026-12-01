@@ -12,6 +12,7 @@ import {IPoVRegistry} from "../interfaces/IPoVRegistry.sol";
 import {IEnergyLedger} from "../interfaces/IEnergyLedger.sol";
 import {IEnergyCertificate} from "../interfaces/IEnergyCertificate.sol";
 import {IEnergyApplication} from "../interfaces/IEnergyApplication.sol";
+import {EnergySerial} from "./EnergySerial.sol";
 
 /// @dev The part of the gate, outside IPoVGate, this contract relies on to find the registry.
 interface IEnergyGateRegistryView {
@@ -23,24 +24,28 @@ interface IEnergyGateRegistryView {
 ///         that can make the ledger mint or consume ETT, or the certificate contract mint.
 ///
 ///         Trust: the gate, the ledger and the certificate contract are fixed at deployment.
-///         The operator registers and (de)activates devices and sets their maximum power; the
-///         admin chooses which of the application's PoV schemas is in force and can unpause; a
-///         pauser can only stop the stream. None of them can mint: ETT needs a PASS for a
-///         device window, a GRO needs a PASS for a registry serial, a CLE needs 100 ETT, and a
-///         CLE's registry serial needs a PASS for that token and serial.
+///         The operator registers and retires devices and sets their commissioning time and
+///         maximum power; the admin chooses which of the application's PoV schemas is in force,
+///         which registries and which energy programmes are accepted, and can unpause; a pauser
+///         can only stop the stream. None of them can mint: ETT needs a PASS for a device
+///         window, a GRO needs a PASS for a registry serial, a CLE needs 100 ETT, and a CLE's
+///         registry serial needs a PASS for that token, serial and programme type.
 ///         What the admin and the PoV application owner CAN do together is decide who the
-///         attestors are; that is where the trust of this stream sits. A device's maximum power
-///         bounds what a compromised meter operator can attest for it.
+///         attestors are; that is where the trust of this stream sits. A device's validity
+///         interval and maximum power bound what a compromised meter operator can attest for it.
+///         The operator is trusted not to register one physical device under two unrelated
+///         device files; everything else about a hand-over is enforced here.
 /// @dev Not upgradeable. The admin role is OpenZeppelin's AccessControlDefaultAdminRules: one
-///      admin, handed over in two steps after a delay. State-changing entry points that reach
+///      admin, handed over in two steps after a delay, never renounced and never handed to the
+///      zero address (both revert with DefaultAdminRequired). State-changing entry points that reach
 ///      other contracts are guarded against reentrancy, and this contract's own state is written
 ///      before the ledger or the certificate contract is called. Both calls are atomic with the
 ///      gate's record: if a mint or a binding reverts, the PASS is undone with it.
 contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules, Pausable, ReentrancyGuard {
     // ─── Roles ──────────────────────────────────────────────────────────────────
-    /// @notice May register devices, switch them on and off and set their maximum power.
+    /// @inheritdoc IEnergyApplication
     bytes32 public constant OPERATOR_ROLE = keccak256("OPERATOR_ROLE");
-    /// @notice May pause (not unpause) the asset-creating entry points.
+    /// @inheritdoc IEnergyApplication
     bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
 
     // ─── Constants ──────────────────────────────────────────────────────────────
@@ -52,6 +57,8 @@ contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules
     uint256 public constant MAX_CLE_PER_CALL = 50;
     /// @inheritdoc IEnergyApplication
     uint256 public constant MAX_WINDOW_SECONDS = 31 days;
+    /// @inheritdoc IEnergyApplication
+    uint256 public constant MAX_VALID_FROM_LEAD = 1 days;
     /// @inheritdoc IEnergyApplication
     uint256 public constant WATT_SECONDS_PER_KWH = 3_600_000;
     /// @inheritdoc IEnergyApplication
@@ -67,55 +74,27 @@ contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules
     /// @inheritdoc IEnergyApplication
     bytes32 public constant CLE_MINT_REASON = keccak256("CLE_MINT");
 
-    // ─── Errors ─────────────────────────────────────────────────────────────────
-    error ZeroAddress();
-    error ZeroAppId();
-    error ZeroDeviceId();
-    error ZeroSchemaId();
-    error ZeroKWh();
-    error ZeroAmount();
-    error ZeroRegistryId();
-    error EmptySerial();
-    error LedgerUnitMismatch(uint256 ledgerKWhPerUnit);
-    error DeviceExists(bytes32 deviceId);
-    error DeviceNotFound(bytes32 deviceId);
-    error DeviceInactive(bytes32 deviceId);
-    error SchemaNotConfigured();
-    error SchemaNotActive(bytes32 schemaId);
-    error SchemaMismatch(bytes32 schemaId);
-    error InvalidWindow(uint64 windowStart, uint64 windowEnd);
-    error WindowNotEnded(uint64 windowEnd, uint256 nowTimestamp);
-    error WindowTooLong(uint256 windowSeconds, uint256 max);
-    /// @dev The window shares at least one second with the minted window `conflictingEntryId`.
-    error WindowOverlap(bytes32 deviceId, uint64 windowStart, uint64 windowEnd, uint256 conflictingEntryId);
-    /// @dev `prevEntryId` is not the device's window with the greatest start <= the new start.
-    error InvalidWindowHint(bytes32 deviceId, uint256 prevEntryId);
-    /// @dev More energy than the device's maximum power sustained over the whole window.
-    error ReadingAboveCapacity(bytes32 deviceId, uint256 kWh, uint256 maxKWh);
-    error KWhNotMultipleOfTen(uint256 kWh);
-    error InvalidCount(uint256 count, uint256 max);
-    error SerialTooLong(uint256 length, uint256 max);
-    error SerialAlreadyUsed(bytes32 registryId, string serial);
-    error NotCLE(uint256 tokenId);
-    error SerialAlreadyBound(uint256 tokenId);
-    error CertificateRetired(uint256 tokenId);
-    error GatePassWithoutRecord();
-    /// @dev The ledger did not give the entry the id this contract linked into the window list.
-    error LedgerOutOfSync(uint256 entryId, uint256 expected);
+    /// @dev Reason given with FAIL_DUPLICATE when this contract itself recognises the exact
+    ///      window of an existing entry.
+    string private constant E_WINDOW_ALREADY_MINTED = "E_WINDOW_ALREADY_MINTED";
 
     // ─── Storage layout ─────────────────────────────────────────────────────────
-    /// @dev A Device as stored: four slots. `lastWindowEnd` is not stored; it is the end of the
-    ///      window `lastEntryId`.
+    /// @dev A Device as stored: seven slots, the last two written only for a hand-over.
+    ///      `lastWindowEnd` is not stored (it is the end of the window `lastEntryId`), nor is
+    ///      `retired` (validUntil != 0; validFrom is never 0, and validUntil >= validFrom).
     struct StoredDevice {
         address producer;
         uint64 firstEntryId;
         bytes32 metadataHash;
-        bool active;
-        uint32 maxPowerWatts;
+        uint64 maxPowerWatts;
         uint64 registeredAt;
+        uint64 validFrom;
+        uint64 validUntil;
         uint64 windowCount;
         uint64 lastEntryId;
         uint256 totalKWh;
+        bytes32 replaces;
+        bytes32 replacedBy;
     }
 
     // ─── Immutables ─────────────────────────────────────────────────────────────
@@ -141,6 +120,12 @@ contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules
     bytes32 public serialBindSchemaId;
     /// @inheritdoc IEnergyApplication
     uint256 public ettConsumedForCLE;
+    /// @inheritdoc IEnergyApplication
+    mapping(bytes32 registryId => bool) public registryAllowed;
+    /// @inheritdoc IEnergyApplication
+    mapping(bytes32 programmeType => bool) public energyProgrammeAllowed;
+    /// @inheritdoc IEnergyApplication
+    mapping(bytes32 metadataHash => bytes32 deviceId) public deviceOfMetadata;
 
     mapping(bytes32 deviceId => StoredDevice) private _devices;
     /// @dev The minted windows of each device: a doubly linked list ordered by window start,
@@ -207,6 +192,35 @@ contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules
     }
 
     /// @inheritdoc IEnergyApplication
+    function setRegistryAllowed(bytes32 registryId, bool allowed) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        if (registryId == bytes32(0)) revert ZeroRegistryId();
+        registryAllowed[registryId] = allowed;
+        emit RegistryAllowedSet(registryId, allowed);
+    }
+
+    /// @inheritdoc IEnergyApplication
+    function setEnergyProgramme(bytes32 programmeType, bool allowed) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        if (programmeType == bytes32(0)) revert ZeroProgrammeType();
+        energyProgrammeAllowed[programmeType] = allowed;
+        emit EnergyProgrammeSet(programmeType, allowed);
+    }
+
+    /// @notice The default admin role cannot be renounced; every other role can.
+    /// @dev Without this, AccessControlDefaultAdminRules lets the admin renounce in two steps
+    ///      (begin a transfer to the zero address, wait, renounce), which would leave the
+    ///      contract unable to change a schema or unpause, for ever.
+    function renounceRole(bytes32 role, address account) public override {
+        if (role == DEFAULT_ADMIN_ROLE) revert DefaultAdminRequired();
+        super.renounceRole(role, account);
+    }
+
+    /// @dev A hand-over of the default admin role must name a successor.
+    function _beginDefaultAdminTransfer(address newAdmin) internal override {
+        if (newAdmin == address(0)) revert DefaultAdminRequired();
+        super._beginDefaultAdminTransfer(newAdmin);
+    }
+
+    /// @inheritdoc IEnergyApplication
     function pause() external onlyRole(PAUSER_ROLE) {
         _pause();
     }
@@ -223,34 +237,77 @@ contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules
         bytes32 deviceId,
         address producer,
         bytes32 metadataHash,
-        uint32 maxPowerWatts
+        uint64 maxPowerWatts,
+        uint64 validFrom,
+        bytes32 replaces
     ) external onlyRole(OPERATOR_ROLE) {
         if (deviceId == bytes32(0)) revert ZeroDeviceId();
         if (producer == address(0)) revert ZeroAddress();
+        if (metadataHash == bytes32(0)) revert ZeroMetadataHash();
+        if (maxPowerWatts == 0) revert ZeroMaxPower();
+        if (validFrom == 0) revert ZeroValidFrom();
+        if (validFrom > block.timestamp + MAX_VALID_FROM_LEAD) {
+            revert ValidFromTooLate(validFrom, block.timestamp + MAX_VALID_FROM_LEAD);
+        }
         StoredDevice storage d = _devices[deviceId];
         if (d.producer != address(0)) revert DeviceExists(deviceId);
 
+        // The device file identifies the physical device. It cannot be carried by two devices
+        // in service; registering the file of a retired device again IS a hand-over from that
+        // device, declared or not, and follows the same rules.
+        bytes32 lastCarrier = deviceOfMetadata[metadataHash];
+        if (lastCarrier != bytes32(0)) {
+            if (_devices[lastCarrier].validUntil == 0) revert MetadataInUse(metadataHash, lastCarrier);
+            if (replaces == bytes32(0)) replaces = lastCarrier;
+            else if (replaces != lastCarrier) revert ReplacesMismatch(replaces, lastCarrier);
+        }
+        // A hand-over: the predecessor is retired, has no other successor, and its validity
+        // ended before this device's begins. One successor per device: the devices that stand
+        // for one physical device form a chain whose intervals never share a second.
+        if (replaces != bytes32(0)) {
+            StoredDevice storage old = _device(replaces);
+            uint64 oldValidUntil = old.validUntil;
+            if (oldValidUntil == 0) revert ReplacedDeviceNotRetired(replaces);
+            if (old.replacedBy != bytes32(0)) revert DeviceAlreadyReplaced(replaces, old.replacedBy);
+            if (validFrom < oldValidUntil) revert ValidFromBeforePredecessorEnd(replaces, validFrom, oldValidUntil);
+            old.replacedBy = deviceId;
+            d.replaces = replaces;
+        }
+
         d.producer = producer;
         d.metadataHash = metadataHash;
-        d.active = true;
         d.maxPowerWatts = maxPowerWatts;
         d.registeredAt = uint64(block.timestamp);
+        d.validFrom = validFrom;
+        deviceOfMetadata[metadataHash] = deviceId;
         _deviceIds.push(deviceId);
         _devicesOf[producer].push(deviceId);
 
-        emit DeviceRegistered(deviceId, producer, metadataHash, maxPowerWatts);
+        emit DeviceRegistered(deviceId, producer, replaces, metadataHash, maxPowerWatts, validFrom);
     }
 
     /// @inheritdoc IEnergyApplication
-    function setDeviceActive(bytes32 deviceId, bool active) external onlyRole(OPERATOR_ROLE) {
+    function retireDevice(bytes32 deviceId, uint64 validUntil) external onlyRole(OPERATOR_ROLE) {
         StoredDevice storage d = _device(deviceId);
-        d.active = active;
-        emit DeviceActiveSet(deviceId, active);
+        if (d.validUntil != 0) revert DeviceIsRetired(deviceId);
+        uint256 validFrom = d.validFrom;
+        // Every minted window stays inside the interval; the interval does not reach into the
+        // future (but a device with a future validFrom can be retired with an empty one).
+        uint256 earliest = _windows[deviceId][d.lastEntryId].windowEnd;
+        if (earliest < validFrom) earliest = validFrom;
+        uint256 latest = block.timestamp < validFrom ? validFrom : block.timestamp;
+        if (validUntil < earliest || validUntil > latest) {
+            revert InvalidValidUntil(deviceId, validUntil, earliest, latest);
+        }
+        d.validUntil = validUntil;
+        emit DeviceRetired(deviceId, validUntil);
     }
 
     /// @inheritdoc IEnergyApplication
-    function setDeviceMaxPower(bytes32 deviceId, uint32 maxPowerWatts) external onlyRole(OPERATOR_ROLE) {
+    function setDeviceMaxPower(bytes32 deviceId, uint64 maxPowerWatts) external onlyRole(OPERATOR_ROLE) {
         StoredDevice storage d = _device(deviceId);
+        if (d.validUntil != 0) revert DeviceIsRetired(deviceId);
+        if (maxPowerWatts == 0) revert ZeroMaxPower();
         d.maxPowerWatts = maxPowerWatts;
         emit DeviceMaxPowerSet(deviceId, maxPowerWatts);
     }
@@ -268,39 +325,54 @@ contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules
         PoVTypes.Attestation[] calldata attestations
     ) external nonReentrant whenNotPaused returns (bool minted, PoVTypes.Outcome outcome, uint256 entryId) {
         StoredDevice storage d = _device(deviceId);
-        if (!d.active) revert DeviceInactive(deviceId);
         if (windowEnd <= windowStart) revert InvalidWindow(windowStart, windowEnd);
         uint256 windowSeconds = uint256(windowEnd) - windowStart;
         if (windowSeconds > MAX_WINDOW_SECONDS) revert WindowTooLong(windowSeconds, MAX_WINDOW_SECONDS);
         if (windowEnd > block.timestamp) revert WindowNotEnded(windowEnd, block.timestamp);
+        {
+            // The window lies inside the device's validity interval: not before it was
+            // commissioned and, once it is retired, not after it went out of service.
+            uint64 validFrom = d.validFrom;
+            if (windowStart < validFrom) revert WindowBeforeValidFrom(deviceId, windowStart, validFrom);
+            uint64 validUntil = d.validUntil;
+            if (validUntil != 0 && windowEnd > validUntil) {
+                revert WindowAfterValidUntil(deviceId, windowEnd, validUntil);
+            }
+        }
         if (kWh == 0) revert ZeroKWh();
         if (kWh % KWH_PER_ETT != 0) revert KWhNotMultipleOfTen(kWh);
         {
             // Energy cannot exceed power x time: kWh * 3,600,000 <= watts * seconds. Written as
             // a division so that no reading, however large, overflows: for whole numbers
-            // kWh * c > x is the same as kWh > floor(x / c). (watts * seconds < 2^32 * 2^22.)
-            uint256 maxPowerWatts = d.maxPowerWatts;
-            if (maxPowerWatts != 0) {
-                uint256 maxKWh = (maxPowerWatts * windowSeconds) / WATT_SECONDS_PER_KWH;
-                if (kWh > maxKWh) revert ReadingAboveCapacity(deviceId, kWh, maxKWh);
-            }
+            // kWh * c > x is the same as kWh > floor(x / c). (watts * seconds < 2^64 * 2^22.)
+            uint256 maxKWh = (uint256(d.maxPowerWatts) * windowSeconds) / WATT_SECONDS_PER_KWH;
+            if (kWh > maxKWh) revert ReadingAboveCapacity(deviceId, kWh, maxKWh);
         }
         bytes32 schemaId = meterSchemaId;
         if (schemaId == bytes32(0)) revert SchemaNotConfigured();
 
         // True interval non-overlap, in any order of submission, checked against the two
-        // neighbours the hint names. The one exception is the exact window of an existing
-        // entry: it goes on to the gate, whose One-Claim ledger answers FAIL_DUPLICATE (the key
-        // of a minted window is claimed for ever), so a duplicate is a recorded verdict, not a
-        // revert.
+        // neighbours the hint names.
         (uint256 nextEntryId, bool duplicate) = _locate(deviceId, d, windowStart, windowEnd, prevEntryId);
+        if (duplicate) {
+            // The exact window of an existing entry. It is a recorded verdict, not a revert, and
+            // it is given here: the window list already knows the answer, and asking the gate
+            // would let anyone replay the calldata of a successful mint (whose attestations
+            // have since gone stale) to make the gate count failures against honest attestors.
+            emit MeterWindowRejected(
+                deviceId, windowStart, windowEnd, kWh, PoVTypes.Outcome.FAIL_DUPLICATE, E_WINDOW_ALREADY_MINTED
+            );
+            return (false, PoVTypes.Outcome.FAIL_DUPLICATE, 0);
+        }
 
         // The claim is built here. The submitter chooses only the evidence hash, and the
-        // attestors signed that too.
+        // attestors signed that too. The producer in the subject is the one this contract has
+        // on record for the device: the attestors signed who receives the units.
+        address producer = d.producer;
         PoVTypes.Result memory result = IPoVGate(gate).verify(
             PoVTypes.Claim({
                 appId: appId,
-                subject: meterSubjectOf(deviceId, windowStart, windowEnd, kWh),
+                subject: meterSubjectOf(deviceId, producer, windowStart, windowEnd, kWh),
                 schemaId: schemaId,
                 povHash: povHash,
                 factHash: meterFactOf(deviceId, windowStart, windowEnd)
@@ -312,13 +384,9 @@ contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules
             return (false, result.outcome, 0);
         }
         if (result.recordId == bytes32(0)) revert GatePassWithoutRecord();
-        // Cannot happen while the gate keeps its promise (see above); if it ever did, the revert
-        // undoes the record and the ledger would refuse the window anyway.
-        if (duplicate) revert WindowOverlap(deviceId, windowStart, windowEnd, prevEntryId);
 
         // Effects, then the mint. This contract is the ledger's only minter, so the id of the
         // entry about to be created is known; it is checked after the mint.
-        address producer = d.producer;
         uint256 expectedEntryId = IEnergyLedger(ledger).entryCount() + 1;
         _link(deviceId, d, expectedEntryId, windowStart, windowEnd, prevEntryId, nextEntryId);
         d.windowCount += 1;
@@ -406,6 +474,11 @@ contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules
         bytes32 programmeType
     ) external nonReentrant whenNotPaused returns (uint256 firstTokenId, uint256 consumptionId) {
         if (count == 0 || count > MAX_CLE_PER_CALL) revert InvalidCount(count, MAX_CLE_PER_CALL);
+        // Zero is "unlabelled". Any other label must be an energy programme the admin listed:
+        // not a carbon programme, not an invented one.
+        if (programmeType != bytes32(0) && !energyProgrammeAllowed[programmeType]) {
+            revert ProgrammeNotAllowed(programmeType);
+        }
 
         // Consume first: the ledger reverts if the caller holds fewer than 100 * count units.
         uint256 units = ETT_PER_CLE * count;
@@ -443,12 +516,16 @@ contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules
         PoVTypes.Attestation[] calldata attestations
     ) external nonReentrant whenNotPaused returns (bool bound, PoVTypes.Outcome outcome) {
         if (registryId == bytes32(0)) revert ZeroRegistryId();
+        bytes32 programmeType;
         {
             // Reverts with the certificate contract's ERC721NonexistentToken for an unknown token.
             IEnergyCertificate.Certificate memory c = IEnergyCertificate(certificate).getCertificate(tokenId);
             if (c.family != IEnergyCertificate.Family.CLE) revert NotCLE(tokenId);
             if (c.registryId != bytes32(0)) revert SerialAlreadyBound(tokenId);
-            if (c.retired) revert CertificateRetired(tokenId);
+            if (c.retired) revert CertificateIsRetired(tokenId);
+            // The label the certificate carries goes into the claim: the registry attestor
+            // signs it, so a serial of another programme cannot be bound to this certificate.
+            programmeType = c.programmeType;
         }
         // Uniqueness across BOTH families: the certificate contract's serial mapping decides.
         _checkSerial(registryId, serial);
@@ -458,7 +535,7 @@ contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules
         PoVTypes.Result memory result = IPoVGate(gate).verify(
             PoVTypes.Claim({
                 appId: appId,
-                subject: bindSubjectOf(tokenId, registryId, serial),
+                subject: bindSubjectOf(tokenId, registryId, serial, programmeType),
                 schemaId: schemaId,
                 povHash: povHash,
                 factHash: bindFactOf(registryId, serial)
@@ -474,7 +551,7 @@ contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules
         // The certificate contract checks everything again and writes the serial.
         IEnergyCertificate(certificate).bindSerial(tokenId, registryId, serial, result.recordId);
 
-        emit SerialBound(tokenId, registryId, result.recordId, serial);
+        emit CLESerialBound(tokenId, registryId, result.recordId, programmeType, serial);
         return (true, PoVTypes.Outcome.PASS);
     }
 
@@ -485,9 +562,13 @@ contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules
         StoredDevice storage s = _devices[deviceId];
         d.producer = s.producer;
         d.metadataHash = s.metadataHash;
-        d.active = s.active;
+        d.retired = s.validUntil != 0;
         d.maxPowerWatts = s.maxPowerWatts;
         d.registeredAt = s.registeredAt;
+        d.validFrom = s.validFrom;
+        d.validUntil = s.validUntil;
+        d.replaces = s.replaces;
+        d.replacedBy = s.replacedBy;
         d.firstEntryId = s.firstEntryId;
         d.lastEntryId = s.lastEntryId;
         d.lastWindowEnd = _windows[deviceId][s.lastEntryId].windowEnd;
@@ -540,11 +621,12 @@ contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules
     /// @inheritdoc IEnergyApplication
     function meterSubjectOf(
         bytes32 deviceId,
+        address producer,
         uint64 windowStart,
         uint64 windowEnd,
         uint256 kWh
     ) public pure returns (bytes32) {
-        return keccak256(abi.encode("METER_WINDOW", deviceId, windowStart, windowEnd, kWh));
+        return keccak256(abi.encode("METER_WINDOW", deviceId, producer, windowStart, windowEnd, kWh));
     }
 
     /// @inheritdoc IEnergyApplication
@@ -585,9 +667,10 @@ contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules
     function bindSubjectOf(
         uint256 tokenId,
         bytes32 registryId,
-        string calldata serial
+        string calldata serial,
+        bytes32 programmeType
     ) public pure returns (bytes32) {
-        return keccak256(abi.encode("CLE_BIND", tokenId, registryId, keccak256(bytes(serial))));
+        return keccak256(abi.encode("CLE_BIND", tokenId, registryId, keccak256(bytes(serial)), programmeType));
     }
 
     /// @inheritdoc IEnergyApplication
@@ -608,6 +691,7 @@ contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules
     ///      the node after it (the device's first node when the hint is 0) starts after it;
     ///      starts are strictly increasing along the list, so there is one such position.
     ///      With the right hint the new window can only collide with those two neighbours.
+    ///      The exact window of `prevEntryId` is reported as a duplicate, not as an overlap.
     /// @return nextEntryId the node the new window goes in front of (0: it becomes the last)
     /// @return duplicate   the new window is exactly the window of `prevEntryId`
     function _locate(
@@ -676,13 +760,18 @@ contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules
         if (!s.globalFact || s.factType != factType || s.purpose != purpose) revert SchemaMismatch(schemaId);
     }
 
-    /// @dev Caller errors about a registry serial, checked before anything is consumed or verified.
+    /// @dev Caller errors about a registry serial, checked before anything is consumed or
+    ///      verified: the registry is one the admin accepts, the serial is in canonical form
+    ///      (so case, whitespace or punctuation cannot make a second key for one serial) and no
+    ///      certificate of either family holds it. Overlapping serial RANGES are not detected
+    ///      here: that is the registry attestor's duty (see EnergySerial).
     function _checkSerial(bytes32 registryId, string calldata serial) private view {
+        if (!registryAllowed[registryId]) revert RegistryNotAllowed(registryId);
         uint256 length = bytes(serial).length;
         if (length == 0) revert EmptySerial();
         if (length > _maxSerialLength) revert SerialTooLong(length, _maxSerialLength);
-        if (IEnergyCertificate(certificate).serialUsed(registryId, serial)) {
-            revert SerialAlreadyUsed(registryId, serial);
-        }
+        if (!EnergySerial.isCanonical(bytes(serial))) revert SerialNotCanonical();
+        uint256 holder = IEnergyCertificate(certificate).tokenOfSerial(registryId, serial);
+        if (holder != 0) revert SerialAlreadyUsed(registryId, serial, holder);
     }
 }

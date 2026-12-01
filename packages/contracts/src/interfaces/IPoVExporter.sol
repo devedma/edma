@@ -22,6 +22,15 @@ import {PoVTypes} from "../libraries/PoVTypes.sol";
 /// `L1CrossDomainMessenger.relayMessage` again with the same arguments
 /// (CrossDomainMessenger.relayMessage, the `failedMessages` branch).
 ///
+/// Revocations do not travel by themselves. The gate does not call the exporter: when a record
+/// is revoked on L2 nothing is sent until somebody calls `exportStatus` (or `exportRecord`) for
+/// it. Anyone may, for any record that was exported — the application owner who revoked, a
+/// counterparty who would lose from a stale VALID on L1, or a keeper. `isStatusStale(recordId)`
+/// tells whether the last status SENT for a record differs from the gate's current one; a keeper
+/// watches the gate's `RecordRevoked` events (or the `RecordExported` events of this contract)
+/// and calls `exportStatus` for every record for which it returns true. Sending is only the
+/// first step: the message still has to be proven, finalized and relayed on L1.
+///
 /// Ordering. Messages may be executed on L1 in any order. Every message carries a per-record
 /// nonce that grows by one with each export of that record (first message: 1), so the mirror
 /// can ignore a status that is older than the one it holds.
@@ -80,9 +89,13 @@ interface IPoVExporter {
     function exportRecord(bytes32 recordId, uint32 minGasLimit) external returns (uint64 nonce);
 
     /// @notice Send only the current status of an already exported record to L1 — the cheap way
-    ///         to propagate a revocation. Anyone may call.
+    ///         to propagate a revocation. Anyone may call, for any record that was exported, at
+    ///         any time and any number of times; there is no other condition (in particular the
+    ///         status need not have changed: see `isStatusStale` to find the records for which
+    ///         it has).
     /// @dev Sends `abi.encodeCall(IPoVMirror.receiveStatus, (recordId, status, nonce))`.
-    ///      Reverts with RecordNotExported if `exportRecord` was never called for the record.
+    ///      Reverts with RecordNotExported if `exportRecord` was never called for the record
+    ///      (a record L1 has never seen has no status to correct; export the record instead).
     /// @param minGasLimit Must be within [MIN_STATUS_GAS_LIMIT, MAX_GAS_LIMIT].
     function exportStatus(bytes32 recordId, uint32 minGasLimit) external returns (uint64 nonce);
 
@@ -106,6 +119,15 @@ interface IPoVExporter {
     function exportCount(bytes32 recordId) external view returns (uint64);
     /// @notice Status carried by the latest message for the record; NONE if never exported.
     function lastExportedStatus(bytes32 recordId) external view returns (PoVTypes.RecordStatus);
+    /// @notice True if the record was exported and the status carried by the latest message for
+    ///         it differs from the gate's current status — that is, the record was revoked on L2
+    ///         after its last export and nobody has sent the revocation yet. A keeper calls
+    ///         `exportStatus` for every record for which this returns true.
+    /// @dev False for a record that was never exported (L1 holds nothing that could be behind)
+    ///      and for an unknown record id. This compares with what was SENT from L2, which this
+    ///      contract knows; it cannot know whether the message was relayed on L1 yet — for that
+    ///      compare `IPoVMirror.lastNonce(recordId)` on L1 with `exportCount(recordId)` here.
+    function isStatusStale(bytes32 recordId) external view returns (bool);
 
     /// @notice The PoV gate records are read from.
     function GATE() external view returns (address);

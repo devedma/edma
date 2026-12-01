@@ -18,12 +18,15 @@ import {IPoVMirror} from "../../interfaces/IPoVMirror.sol";
 /// WARNING — the mirror is delayed. Its view lags the L2 by the L2→L1 message time: a record
 /// revoked on L2 still reads VALID on L1 until somebody exports the new status
 /// (`PoVExporter.exportStatus`) and that message is proven, finalized and relayed — days on a
-/// mainnet configuration. During that window this escrow WILL release against a record that is
-/// already revoked on L2. A real integration must decide how to live with that (for example a
-/// waiting period after `receivedAt`, during which a revocation can still arrive).
+/// mainnet configuration, and longer while the rollup's L1 contracts are paused (see IPoVMirror).
+/// The two protections in `release` narrow that window; they do not close it (see `release`).
 ///
 /// Not audited; no fee handling, no partial release, no support for rebasing or
 /// fee-on-transfer tokens. Copy the pattern in `release`, not the contract.
+///
+/// The events and errors carry an `Escrow` prefix on purpose: `Released` and `RecordNotValid`
+/// exist elsewhere in the EDMA contracts (IEDSD, IPoVGate) with other parameters, and an example
+/// that is copied around should not be mistaken for them in logs or in a decoder.
 contract PoVGatedEscrowExample {
     using SafeERC20 for IERC20;
 
@@ -36,14 +39,22 @@ contract PoVGatedEscrowExample {
     address public immutable depositor;
     /// @notice From this L1 time on the depositor may take back whatever was not released.
     uint64 public immutable refundAfter;
+    /// @notice Seconds a record must have been on L1 (`mirror.receivedAt`) before it can release.
+    uint64 public immutable releaseDelay;
 
-    event Funded(address indexed from, uint256 amount);
-    event Released(bytes32 indexed recordId, bytes32 recordHash, address indexed beneficiary, uint256 amount);
-    event Refunded(address indexed depositor, uint256 amount);
+    /// @notice True once a record has released funds here; it cannot release again.
+    mapping(bytes32 recordId => bool) public recordUsed;
+
+    event EscrowFunded(address indexed from, uint256 amount);
+    event EscrowReleased(bytes32 indexed recordId, bytes32 recordHash, address indexed beneficiary, uint256 amount);
+    event EscrowRefunded(address indexed depositor, uint256 amount);
 
     error ZeroAddress();
-    error RecordUnknown(bytes32 recordId);
-    error RecordNotValid(bytes32 recordId, PoVTypes.RecordStatus status);
+    error EscrowRecordUnknown(bytes32 recordId);
+    error EscrowRecordNotValid(bytes32 recordId, PoVTypes.RecordStatus status);
+    error EscrowRecordAlreadyUsed(bytes32 recordId);
+    /// @notice The record has not been on L1 for `releaseDelay` yet; it can release from `releasableAt`.
+    error EscrowReleaseDelayNotOver(bytes32 recordId, uint64 releasableAt);
     error WrongApplication(bytes32 expected, bytes32 actual);
     error WrongSubject(bytes32 expected, bytes32 actual);
     error WrongSchema(bytes32 expected, bytes32 actual);
@@ -51,6 +62,10 @@ contract PoVGatedEscrowExample {
     error NotDepositor(address caller);
     error RefundNotOpen(uint64 refundAfter);
 
+    /// @param releaseDelay_ Seconds between a record's arrival on L1 and the earliest release
+    ///                      against it. Choose it longer than the time a revocation needs to get
+    ///                      from L2 to L1 (export + proof + finality window + relay), or the
+    ///                      delay protects nothing. Zero disables the wait.
     constructor(
         IPoVMirror mirror_,
         IERC20 token_,
@@ -59,7 +74,8 @@ contract PoVGatedEscrowExample {
         bytes32 expectedSchemaId_,
         address beneficiary_,
         address depositor_,
-        uint64 refundAfter_
+        uint64 refundAfter_,
+        uint64 releaseDelay_
     ) {
         if (
             address(mirror_) == address(0) || address(token_) == address(0) || beneficiary_ == address(0)
@@ -73,12 +89,13 @@ contract PoVGatedEscrowExample {
         beneficiary = beneficiary_;
         depositor = depositor_;
         refundAfter = refundAfter_;
+        releaseDelay = releaseDelay_;
     }
 
     /// @notice Put tokens into the escrow (approve first). Anyone may fund.
     function fund(uint256 amount) external {
         token.safeTransferFrom(msg.sender, address(this), amount);
-        emit Funded(msg.sender, amount);
+        emit EscrowFunded(msg.sender, amount);
     }
 
     /// @notice Pay the whole balance to the beneficiary, given the id of a PoV record that
@@ -86,23 +103,46 @@ contract PoVGatedEscrowExample {
     /// @dev The pattern to copy:
     ///        1. read the record from the mirror by id — never trust fields from the caller;
     ///        2. require that it is known and that its status is VALID;
-    ///        3. compare every field that matters to you (here: application, subject, schema).
+    ///        3. compare every field that matters to you (here: application, subject, schema);
+    ///        4. PROTECTION ONE — use a record once. Mark the record as used before paying and
+    ///           refuse a used one. A record proves one event; without this the same record
+    ///           releases every later funding, including one made after the record was revoked
+    ///           on L2;
+    ///        5. PROTECTION TWO — wait. Require that `releaseDelay` has passed since
+    ///           `mirror.receivedAt(recordId)`, the L1 time the record arrived. A revocation made
+    ///           on L2 in the meantime then has time to arrive and stop the release.
     ///      The id comes from the caller, so one subject having several records over time
-    ///      (revoked and verified again on L2) needs no special handling: only a VALID one of
-    ///      the right application, subject and schema passes.
+    ///      (revoked and verified again on L2) needs no special handling: only a VALID, unused
+    ///      one of the right application, subject and schema passes.
+    ///
+    ///      RESIDUAL RISK — revocation lag across the bridge. Neither protection makes the
+    ///      mirror current. A revocation reaches L1 only if somebody sends it from L2
+    ///      (`PoVExporter.exportStatus`; nothing does so automatically — `isStatusStale` there
+    ///      shows what is unsent) and only after the message was proven, finalized and relayed;
+    ///      no message arrives at all while the rollup's L1 contracts are paused. A record
+    ///      revoked on L2 later than `releaseDelay` minus that travel time before the release,
+    ///      or whose revocation nobody sent, still pays. The delay bounds the exposure to
+    ///      records revoked "too late to arrive"; it does not remove it. An integration that
+    ///      cannot accept this needs something stronger than a delay (a dispute period with a
+    ///      challenger who can cancel, or a pay-out that can be reversed).
     function release(bytes32 recordId) external {
         PoVTypes.Record memory rec = mirror.getRecord(recordId);
 
-        if (rec.status == PoVTypes.RecordStatus.NONE) revert RecordUnknown(recordId);
-        if (rec.status != PoVTypes.RecordStatus.VALID) revert RecordNotValid(recordId, rec.status);
+        if (rec.status == PoVTypes.RecordStatus.NONE) revert EscrowRecordUnknown(recordId);
+        if (rec.status != PoVTypes.RecordStatus.VALID) revert EscrowRecordNotValid(recordId, rec.status);
         if (rec.appId != appId) revert WrongApplication(appId, rec.appId);
         if (rec.subject != subject) revert WrongSubject(subject, rec.subject);
         if (rec.schemaId != expectedSchemaId) revert WrongSchema(expectedSchemaId, rec.schemaId);
 
+        if (recordUsed[recordId]) revert EscrowRecordAlreadyUsed(recordId);
+        uint64 releasableAt = mirror.receivedAt(recordId) + releaseDelay;
+        if (block.timestamp < releasableAt) revert EscrowReleaseDelayNotOver(recordId, releasableAt);
+
         uint256 amount = token.balanceOf(address(this));
         if (amount == 0) revert NothingToRelease();
 
-        emit Released(recordId, mirror.recordHashOf(recordId), beneficiary, amount);
+        recordUsed[recordId] = true;
+        emit EscrowReleased(recordId, mirror.recordHashOf(recordId), beneficiary, amount);
         token.safeTransfer(beneficiary, amount);
     }
 
@@ -111,7 +151,7 @@ contract PoVGatedEscrowExample {
         if (msg.sender != depositor) revert NotDepositor(msg.sender);
         if (block.timestamp < refundAfter) revert RefundNotOpen(refundAfter);
         uint256 amount = token.balanceOf(address(this));
-        emit Refunded(depositor, amount);
+        emit EscrowRefunded(depositor, amount);
         token.safeTransfer(depositor, amount);
     }
 }

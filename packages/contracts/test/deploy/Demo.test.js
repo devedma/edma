@@ -9,7 +9,10 @@ const { available, load, describeWithScripts, quiet } = require("./_lib");
 const { ethers } = hre;
 const deployLib = available ? load("lib/deploy.js") : {};
 const demoLib = available ? load("lib/demo.js") : {};
+const maxLib = available ? load("lib/export-max.js") : {};
+const common = available ? load("lib/common.js") : {};
 const wrapper = available ? load("demo.js") : {};
+const maxWrapper = available ? load("demo-export-max.js") : {};
 
 const usd = (n) => ethers.parseUnits(String(n), 6);
 const edmUnits = (n) => ethers.parseUnits(String(n), 18);
@@ -22,6 +25,7 @@ async function contractsOf(d) {
     oneClaim: await at("OneClaimLedger", c.OneClaimLedger),
     gate: await at("PoVGate", c.PoVGate),
     edsd: await at("EDSD", c.EDSD),
+    feeRouter: await at("FeeRouter", c.FeeRouter),
     settlement: await at("TradeSettlement", c.TradeSettlement),
     reserve: await at("BurnReserve", c.BurnReserve),
     edm: await at("MockBridgedEDM", c.EDM),
@@ -78,7 +82,7 @@ describeWithScripts("demo: script/lib/demo.js on a fresh deployment", function (
       const { summary, lines } = await loadFixture(ranOnce);
       expect(summary.failures).to.deep.equal([]);
       expect(summary.ok).to.equal(true);
-      expect(summary.assertions.length).to.be.greaterThan(18);
+      expect(summary.assertions.length).to.be.greaterThan(26);
       expect(summary.assertions.every((a) => a.ok)).to.equal(true);
       expect(lines.at(-1)).to.match(/^Demo complete: \d+ transactions, all \d+ checks passed\.$/);
       expect(lines.some((l) => l.includes("EXPECTATION FAILED"))).to.equal(false);
@@ -112,8 +116,13 @@ describeWithScripts("demo: script/lib/demo.js on a fresh deployment", function (
         expect(rc.burnReserveAmount, m.milestone).to.equal(gross / 400n);
         expect(rc.netToSupplier, m.milestone).to.equal(gross - gross / 200n);
         expect(rc.recordId, m.milestone).to.equal(m.recordId);
-        expect(await f.gate.isValid(m.recordId), m.milestone).to.equal(true);
+        // ARRIVAL_QA is revoked on purpose at the end of the demo (see the export test); its key stays claimed
+        expect(await f.gate.isValid(m.recordId), m.milestone).to.equal(m.milestone !== "ARRIVAL_QA");
         expect(await f.oneClaim.claimedBy(m.uniquenessKey), m.milestone).to.equal(m.recordId);
+        // each tranche was a lock of TradeSettlement for the supplier, now released
+        const lock = await f.edsd.getLock(f.deployment.contracts.TradeSettlement, await f.settlement.subjectOf(s.order.orderId, m.milestoneId));
+        expect([lock.controller, lock.holder, lock.amount], m.milestone).to.deep.equal([f.deployment.contracts.TradeSettlement, s.order.supplier, gross]);
+        expect(lock.state, m.milestone).to.equal(2n); // RELEASED
       }
       // the supplier received 99,500 net, transferred 25,000 and redeemed 74,500
       expect(await f.edsd.balanceOf(s.order.supplier)).to.equal(0n);
@@ -134,13 +143,18 @@ describeWithScripts("demo: script/lib/demo.js on a fresh deployment", function (
       expect(await f.settlement.orderCount()).to.equal(1n);
     });
 
-    it("failures: three rejected claims are on-chain and moved nothing", async function () {
+    it("failures: five rejected claims are on-chain and moved nothing", async function () {
       const f = await loadFixture(ranOnce);
       const s = f.summary;
-      expect(s.rejected.map((r) => r.outcome)).to.deep.equal(["FAIL_PENDING_FUNDS", "FAIL_SIG", "FAIL_SIG"]);
-      const [unfunded, wrongRole, wrongMeter] = s.rejected;
+      expect(s.rejected.map((r) => `${r.outcome} ${r.reason}`)).to.deep.equal([
+        "FAIL_PENDING_FUNDS E_ORDER_NOT_FUNDED", "FAIL_SIG E_ROLE_NOT_ASSIGNED", "FAIL_SIG E_SIG_INVALID",
+        "FAIL_SIG E_ATTESTOR_NOT_NETWORK_APPROVED",
+        // the carbon verifier signing a meter window: refused at the network approval, before the role is even looked at
+        "FAIL_SIG E_ATTESTOR_NOT_NETWORK_APPROVED",
+      ]);
+      const [unfunded, wrongRole, otherConsumer, notApproved, wrongMeter] = s.rejected;
       const rejectedTopic = f.settlement.interface.getEvent("SettlementRejected").topicHash;
-      for (const r of [unfunded, wrongRole]) {
+      for (const r of [unfunded, wrongRole, otherConsumer, notApproved]) {
         const receipt = await ethers.provider.getTransactionReceipt(r.txHash);
         expect(receipt.status).to.equal(1);
         const log = receipt.logs.find((l) => l.topics[0] === rejectedTopic);
@@ -153,8 +167,86 @@ describeWithScripts("demo: script/lib/demo.js on a fresh deployment", function (
       const meterTopic = f.energyApp.interface.getEvent("MeterWindowRejected").topicHash;
       expect(meterReceipt.logs.some((l) => l.topics[0] === meterTopic)).to.equal(true);
       expect(meterReceipt.logs.filter((l) => l.address === f.deployment.contracts.EnergyLedger)).to.deep.equal([]);
-      // only the five passes became records: four milestones and one meter window
-      expect(await f.gate.recordCount()).to.equal(5n);
+      // only the six passes became records: four milestones, one meter window, one serial binding
+      expect(await f.gate.recordCount()).to.equal(6n);
+    });
+
+    it("protections: all seven are observed, each as a recorded verdict, a revert or an unchanged fee", async function () {
+      const f = await loadFixture(ranOnce);
+      const s = f.summary;
+      const c = f.deployment.contracts;
+      expect(s.protections.map((p) => p.name)).to.have.members(demoLib.PROTECTIONS);
+      expect(s.protections.length).to.equal(7);
+      expect(s.protections.filter((p) => !p.ok)).to.deep.equal([]);
+      const by = (name) => s.protections.find((p) => p.name === name);
+      const failedTopic = f.gate.interface.getEvent("ClaimFailed").topicHash;
+      const gateFailure = async (txHash) => {
+        const receipt = await ethers.provider.getTransactionReceipt(txHash);
+        expect(receipt.status).to.equal(1);
+        const log = receipt.logs.find((l) => l.address === c.PoVGate && l.topics[0] === failedTopic);
+        const ev = f.gate.interface.parseLog(log);
+        return [Number(ev.args.outcome), ev.args.reason];
+      };
+
+      // 1. a signature made for another consumer: the gate recorded FAIL_SIG (2) E_SIG_INVALID
+      const other = by("signature made for another consumer");
+      expect(other.kind).to.equal("recorded");
+      expect([other.signedFor, other.presentedBy]).to.deep.equal([c.EnergyApplication, c.TradeSettlement]);
+      expect(await gateFailure(other.txHash)).to.deep.equal([2, "E_SIG_INVALID"]);
+
+      // 2. an attestor the network has not approved: admitted with the role, still refused
+      const na = by("attestor not network-approved for a shared fact type");
+      expect(na.kind).to.equal("recorded");
+      expect(await gateFailure(na.txHash)).to.deep.equal([2, "E_ATTESTOR_NOT_NETWORK_APPROVED"]);
+      expect(na.attestor).to.equal(common.devWallet(common.UNAPPROVED_DEMO_ATTESTOR.signerIndex).address);
+      expect(await f.registry.isAttestorActive(common.APP_ID, na.attestor)).to.equal(true);
+      expect(await f.registry.hasRole(common.APP_ID, na.attestor, common.ROLES.CUSTOMS)).to.equal(true);
+      expect(await f.registry.isFactTypeAttestor(common.FACT_TYPES.BILL_OF_LADING, na.attestor)).to.equal(false);
+
+      // 3. the fee rate was 1.00% while CUSTOMS settled; the order paid its fixed 0.50%; the rate is back
+      const fee = by("fee rate changed after funding");
+      expect(fee.kind).to.equal("unchanged");
+      expect([fee.fixedRateBps, fee.changedRateBps, fee.fee]).to.deep.equal([50, 100, usd(100).toString()]);
+      const FEE = await f.feeRouter.FEE_MILESTONE();
+      const sets = await f.feeRouter.queryFilter(f.feeRouter.filters.GlobalFeeSet(FEE));
+      expect(sets.map((e) => Number(e.args.rateBps))).to.deep.equal([50, 100, 50]); // constructor, changed, restored
+      const customs = s.milestones.find((m) => m.milestone === "CUSTOMS");
+      const customsReceipt = await ethers.provider.getTransactionReceipt(customs.txHash);
+      expect(customsReceipt.blockNumber).to.be.greaterThan(sets[1].blockNumber);
+      expect(customsReceipt.blockNumber).to.be.lessThan(sets[2].blockNumber);
+      expect((await f.settlement.getReceipt(customs.receiptId)).fee).to.equal(usd(100)); // 0.50% of 20,000, not 200
+      expect([...(await f.settlement.feeTermsOf(s.order.orderId))]).to.deep.equal([true, 50n, 150n]);
+      expect([...(await f.feeRouter.feeTerms(s.order.corridorId, FEE))]).to.deep.equal([50n, 150n]);
+      expect(s.feeTerms.fixedAtFunding).to.deep.equal({ rateBps: 50, cumulativeCapBps: 150 });
+
+      // 4. a window before validFrom reverts — and still does
+      const early = by("meter window before the device's validFrom");
+      expect(early.kind).to.equal("revert");
+      expect(early.revert).to.equal(`WindowBeforeValidFrom(${s.energy.device.deviceId}, ${early.windowStart}, ${early.validFrom})`);
+      expect(early.validFrom).to.equal(s.energy.window.windowStart);
+      await expect(f.energyApp.submitMeterWindow(s.energy.device.deviceId, early.windowStart, early.validFrom, 1250, 0, ethers.id("x"), []))
+        .to.be.revertedWithCustomError(f.energyApp, "WindowBeforeValidFrom");
+
+      // 5. a non-canonical serial reverts — and still does
+      const bad = by("non-canonical registry serial");
+      expect(bad.kind).to.equal("revert");
+      expect(bad.revert).to.equal("SerialNotCanonical()");
+      expect(bad.serial).to.equal(s.energy.serial.serial.toLowerCase().replace(/-/g, "/"));
+      expect(await f.certificate.isCanonicalSerial(bad.serial)).to.equal(false);
+      expect(await f.certificate.serialUsed(s.energy.serial.registryId, bad.serial)).to.equal(false);
+
+      // 6. the period cap: 250 used of 50,000; one more unit than what is left is refused
+      const cap = by("buyback beyond the period cap");
+      expect(cap.kind).to.equal("revert");
+      expect(cap.revert).to.equal(`PeriodCapExceeded(${usd(250)}, ${usd(49750) + 1n}, ${usd(50000)})`);
+      expect(await f.reserve.withdrawnInPeriod()).to.equal(usd(250));
+      expect(await f.reserve.periodAllowance()).to.equal(usd(49750));
+
+      // 7. the price bound: 250 EDSD need 500 EDM; 1 base unit less is refused
+      const price = by("buyback closed below the price bound");
+      expect(price.kind).to.equal("revert");
+      expect(price.revert).to.equal(`PriceAboveBound(${edmUnits(500) - 1n}, ${edmUnits(500)})`);
+      expect(await f.reserve.minEdmFor(usd(250))).to.equal(edmUnits(500));
     });
 
     it("energy: device registered, 1,250 kWh verified → 125 ETT, one CLE minted, 25 ETT left", async function () {
@@ -163,7 +255,12 @@ describeWithScripts("demo: script/lib/demo.js on a fresh deployment", function (
       const producer = e.device.producer;
       const device = await f.energyApp.getDevice(e.device.deviceId);
       expect(device.producer).to.equal(producer);
-      expect(device.active).to.equal(true);
+      expect(device.retired).to.equal(false);
+      expect(device.validFrom).to.equal(BigInt(e.window.windowStart));
+      expect(device.validUntil).to.equal(0n);
+      expect(device.replaces).to.equal(ethers.ZeroHash);
+      expect(device.metadataHash).to.equal(e.device.metadataHash);
+      expect(await f.energyApp.deviceOfMetadata(e.device.metadataHash)).to.equal(e.device.deviceId);
       expect(device.maxPowerWatts).to.equal(500000n);
       expect(device.windowCount).to.equal(1n);
       expect(device.totalKWh).to.equal(1250n);
@@ -181,6 +278,9 @@ describeWithScripts("demo: script/lib/demo.js on a fresh deployment", function (
       expect(record.schemaId).to.equal(f.deployment.energy.schemas.METER_WINDOW);
       expect(record.consumer).to.equal(f.deployment.contracts.EnergyApplication);
       expect(record.povHash).to.equal(e.window.povHash);
+      // the producer is part of the subject the meter operator signed
+      expect(record.subject).to.equal(await f.energyApp.meterSubjectOf(e.device.deviceId, producer, e.window.windowStart, e.window.windowEnd, 1250));
+      expect(record.subject).to.equal(e.window.subject);
       expect(record.status).to.equal(1n); // VALID
       const [attestors, roles] = await f.gate.getRecordAttestors(e.window.recordId);
       expect([...attestors]).to.deep.equal([f.signers[7].address]);
@@ -200,7 +300,24 @@ describeWithScripts("demo: script/lib/demo.js on a fresh deployment", function (
       expect(cert.quantity).to.equal(100n);
       expect(cert.programmeType).to.equal(ethers.id("REC"));
       expect(cert.retired).to.equal(false);
-      expect(cert.serial).to.equal("");
+      // bound to its registry serial through a PoV record of the energy application
+      const sr = e.serial;
+      expect(sr.serial).to.match(/^IREC-AE-\d+-\d+$/);
+      expect(cert.serial).to.equal(sr.serial);
+      expect(cert.registryId).to.equal(ethers.id("registry.I-REC"));
+      expect(cert.bindRecordId).to.equal(sr.recordId);
+      expect(await f.certificate.isCanonicalSerial(sr.serial)).to.equal(true);
+      expect(await f.certificate.tokenOfSerial(sr.registryId, sr.serial)).to.equal(BigInt(e.cle.tokenId));
+      const bindRecord = await f.gate.getRecord(sr.recordId);
+      expect(bindRecord.schemaId).to.equal(f.deployment.energy.schemas.CLE_BIND);
+      expect(bindRecord.consumer).to.equal(f.deployment.contracts.EnergyApplication);
+      // the programme type is part of the subject the registry attestor signed
+      expect(bindRecord.subject).to.equal(await f.energyApp.bindSubjectOf(e.cle.tokenId, sr.registryId, sr.serial, ethers.id("REC")));
+      expect(bindRecord.subject).to.not.equal(await f.energyApp.bindSubjectOf(e.cle.tokenId, sr.registryId, sr.serial, ethers.id("GO")));
+      expect(bindRecord.status).to.equal(1n);
+      const [bindAttestors, bindRoles] = await f.gate.getRecordAttestors(sr.recordId);
+      expect([...bindAttestors]).to.deep.equal([f.signers[9].address]);
+      expect([...bindRoles]).to.deep.equal([ethers.id("REGISTRY")]);
       expect(await f.certificate.certificateCount()).to.equal(1n);
       expect(await f.certificate.countOf(1)).to.equal(1n);
       expect(f.summary.balances.producerEtt).to.equal("25");
@@ -242,31 +359,137 @@ describeWithScripts("demo: script/lib/demo.js on a fresh deployment", function (
       expect(f.summary.balances.edmBurned.edm).to.equal("1000.0");
     });
 
-    it("export: the DELIVERY record and its attestors are sent, and arrive in the mirror once relayed", async function () {
+    it("export: two records with their attestors and one revocation are sent, and arrive in the mirror once relayed", async function () {
       const f = await loadFixture(ranOnce);
       const x = f.summary.export;
       const delivery = f.summary.milestones.find((m) => m.milestone === "DELIVERY");
+      const arrival = f.summary.milestones.find((m) => m.milestone === "ARRIVAL_QA");
       expect(x.wired).to.equal(true);
       expect(x.mirror).to.equal(f.deployment.export.mirror);
       expect(x.recordId).to.equal(delivery.recordId);
       expect(x.nonce).to.equal("1");
       expect(x.sentThroughMessenger).to.equal(true);
+      expect(x.records.map((r) => [r.milestone, r.recordId, r.nonce, r.attestors])).to.deep.equal([
+        ["DELIVERY", delivery.recordId, "1", 1], ["ARRIVAL_QA", arrival.recordId, "1", 2],
+      ]);
       // the demo reports, without asserting, that nothing has arrived before a relay
       expect(x.mirroredOnL1).to.equal(false);
       expect(await f.exporter.exportCount(delivery.recordId)).to.equal(1n);
-      expect(await f.l2Messenger.sentCount()).to.equal(2n);
+      // five messages: record + attestors, record + attestors, status
+      expect(await f.l2Messenger.sentCount()).to.equal(5n);
       expect(await f.mirror.isKnown(delivery.recordId)).to.equal(false);
-      // relay both messages the way the L1 messenger would
-      await f.l1Messenger.relayMessage(0, { gasLimit: 3_000_000 });
-      await f.l1Messenger.relayMessage(1, { gasLimit: 3_000_000 });
-      expect(await f.l1Messenger.successfulMessages(0)).to.equal(true);
-      expect(await f.l1Messenger.successfulMessages(1)).to.equal(true);
+
+      // the revocation on L2: the record is REVOKED on the gate, the exporter has sent the new status
+      const rv = x.revoked;
+      expect(rv).to.include({
+        milestone: "ARRIVAL_QA", recordId: arrival.recordId, nonce: "2", lastExportedStatus: "REVOKED", gateStatus: "REVOKED",
+        staleBeforeStatusExport: true, staleAfterStatusExport: false, keyStillClaimed: true, milestoneStatus: "SETTLED", moneyUnchanged: true,
+      });
+      expect(await f.gate.isValid(arrival.recordId)).to.equal(false);
+      expect((await f.gate.getRecord(arrival.recordId)).status).to.equal(2n); // REVOKED
+      expect(await f.exporter.exportCount(arrival.recordId)).to.equal(2n);
+      expect(await f.exporter.lastExportedStatus(arrival.recordId)).to.equal(2n);
+      expect(await f.exporter.isStatusStale(arrival.recordId)).to.equal(false);
+      const revokedEvents = await f.gate.queryFilter(f.gate.filters.RecordRevoked(arrival.recordId));
+      expect(revokedEvents.length).to.equal(1);
+      expect(revokedEvents[0].args.by).to.equal(f.signers[0].address);
+      // revoked, not undone: the milestone stays settled, the fact stays spent, the gate would not verify the subject's fact again
+      expect((await f.settlement.getMilestone(f.summary.order.orderId, arrival.milestoneId)).status).to.equal(2n); // SETTLED
+      expect(await f.oneClaim.claimedBy(arrival.uniquenessKey)).to.equal(arrival.recordId);
+      // both signers of the revoked record carry the reversal
+      for (const signer of [f.signers[3], f.signers[4]]) {
+        expect((await f.registry.getAttestor(f.deployment.trade.appId, signer.address)).reversalCount).to.equal(1n);
+      }
+
+      // relay the five messages the way the L1 messenger would, in order
+      for (let i = 0; i < 5; i++) {
+        await f.l1Messenger.relayMessage(i, { gasLimit: 3_000_000 });
+        expect(await f.l1Messenger.successfulMessages(i), `message ${i}`).to.equal(true);
+      }
+      // record equals the gate's, field by field, for both
+      for (const m of [delivery, arrival]) {
+        const onL2 = await f.gate.getRecord(m.recordId);
+        const onL1 = await f.mirror.getRecord(m.recordId);
+        expect([...onL1], m.milestone).to.deep.equal([...onL2]);
+        expect(onL1.length).to.equal(11);
+        expect(await f.mirror.recordHashOf(m.recordId)).to.equal(await f.gate.recordHash(m.recordId));
+        expect(await f.mirror.attestorsKnown(m.recordId)).to.equal(true);
+        expect(await f.mirror.attestorsHashOf(m.recordId)).to.equal(onL2.attestorsHash);
+        expect(await f.mirror.recordOf(onL2.appId, onL2.subject), m.milestone).to.equal(await f.gate.recordOf(onL2.appId, onL2.subject));
+      }
       expect(await f.mirror.isValid(delivery.recordId)).to.equal(true);
-      expect(await f.mirror.recordHashOf(delivery.recordId)).to.equal(await f.gate.recordHash(delivery.recordId));
       expect(await f.mirror.recordHashOf(delivery.recordId)).to.equal(x.recordHash);
-      expect(await f.mirror.attestorsKnown(delivery.recordId)).to.equal(true);
       const [attestors] = await f.mirror.getRecordAttestors(delivery.recordId);
       expect([...attestors]).to.deep.equal([f.signers[3].address]); // the forwarder signed DELIVERY
+      const [arrivalAttestors] = await f.mirror.getRecordAttestors(arrival.recordId);
+      expect([...arrivalAttestors]).to.deep.equal([f.signers[3].address, f.signers[4].address]); // forwarder + QA lab
+      // the revoked one is known and NOT valid on L1
+      expect(await f.mirror.isKnown(arrival.recordId)).to.equal(true);
+      expect(await f.mirror.isValid(arrival.recordId)).to.equal(false);
+      expect(await f.mirror.statusOf(arrival.recordId)).to.equal(2n);
+      expect(await f.mirror.lastNonce(arrival.recordId)).to.equal(2n);
+    });
+
+    it("export-max: a record with 16 attestors of 16 organisations is verified, exported and mirrored with all 16", async function () {
+      const f = await loadFixture(ranOnce);
+      const lines = [];
+      const sentBefore = await f.l2Messenger.sentCount();
+      const m = await maxLib.runExportMax(hre, f.deployment, { log: (l) => lines.push(l), l1Provider: ethers.provider });
+      expect(m.failures).to.deep.equal([]);
+      expect(m.ok).to.equal(true);
+      expect(lines.at(-1)).to.match(/^Done: record 0x[0-9a-f]{64} with 16 attestors exported/);
+      expect(m.attestorCount).to.equal(16);
+      expect(new Set(m.attestors.map((a) => a.address)).size).to.equal(16);
+      expect(new Set(m.attestors.map((a) => a.orgId)).size).to.equal(16);
+      expect(new Set(m.attestors.map((a) => a.roleId)).size).to.equal(16);
+      expect(m.attestors[0].address).to.equal(common.devWallet(20).address);
+      // its own application and a local fact: no network approval is involved
+      const schema = await f.registry.getSchema(maxLib.MAX_APP_ID, maxLib.MAX_SCHEMA_ID);
+      expect(schema.requiredRoles.length).to.equal(16);
+      expect([schema.minAttestations, schema.globalFact, schema.active]).to.deep.equal([16n, false, true]);
+      expect(await f.registry.MAX_ATTESTATIONS()).to.equal(16n);
+      expect(await f.registry.isConsumer(maxLib.MAX_APP_ID, f.signers[0].address)).to.equal(true);
+      expect(await f.registry.isFactTypeAttestor(maxLib.MAX_FACT_TYPE, m.attestors[0].address)).to.equal(false);
+      const record = await f.gate.getRecord(m.recordId);
+      expect([record.appId, record.consumer, record.status]).to.deep.equal([maxLib.MAX_APP_ID, f.signers[0].address, 1n]);
+      const [signedBy, roles] = await f.gate.getRecordAttestors(m.recordId);
+      expect([...signedBy]).to.deep.equal(m.attestors.map((a) => a.address));
+      expect([...roles]).to.deep.equal(m.attestors.map((a) => a.roleId));
+      expect(m.export.mirroredOnL1).to.equal(false);
+      expect(m.export.attestorsMinGasLimit).to.equal(1_200_000);
+
+      // two more messages; relayed with exactly the gas the exporter asked for, both succeed
+      expect((await f.l2Messenger.sentCount()) - sentBefore).to.equal(2n);
+      const first = Number(sentBefore);
+      await f.l1Messenger.relayWithExactGas(first);
+      await f.l1Messenger.relayWithExactGas(first + 1);
+      expect(await f.l1Messenger.successfulMessages(first)).to.equal(true);
+      expect(await f.l1Messenger.successfulMessages(first + 1)).to.equal(true);
+      expect(await f.l1Messenger.lastRelayGasUsed()).to.be.lessThan(1_200_000n); // receiveAttestors with 16 entries fits the floor
+      expect(await f.mirror.isValid(m.recordId)).to.equal(true);
+      expect([...(await f.mirror.getRecord(m.recordId))]).to.deep.equal([...record]);
+      const [onL1, rolesOnL1] = await f.mirror.getRecordAttestors(m.recordId);
+      expect([...onL1]).to.deep.equal(m.attestors.map((a) => a.address));
+      expect([...rolesOnL1]).to.deep.equal(m.attestors.map((a) => a.roleId));
+      expect(await f.mirror.attestorsHashOf(m.recordId)).to.equal(record.attestorsHash);
+
+      // a second run reuses the application, the schema and the signers
+      const again = await maxLib.runExportMax(hre, f.deployment, { log: quiet });
+      expect(again.ok).to.equal(true);
+      expect(again.recordId).to.not.equal(m.recordId);
+      expect(again.transactions.map((t) => t.label.split(" ")[0].split("(")[0])).to.deep.equal(["PoVGate.verify", "exportRecord", "exportAttestors"]);
+      expect(m.transactions.filter((t) => t.label.startsWith("admit ")).length).to.equal(16);
+    });
+
+    it("export-max refuses a deployment without a mirror, and its wrapper exports the same function", async function () {
+      const f = await loadFixture(plainFixture);
+      const block = await ethers.provider.getBlockNumber();
+      await expect(maxLib.runExportMax(hre, f.deployment, { log: quiet })).to.be.rejectedWith(/the exporter has no mirror/);
+      const d = structuredClone(f.deployment);
+      d.chainId = 7410;
+      await expect(maxLib.runExportMax(hre, d, { log: quiet })).to.be.rejectedWith(/is for chain 7410, but this network is chain 741/);
+      expect(await ethers.provider.getBlockNumber()).to.equal(block);
+      expect(maxWrapper.runExportMax).to.equal(maxLib.runExportMax);
     });
 
     it("runs a second time on the same chain: fresh order and device, totals add up", async function () {
@@ -281,11 +504,24 @@ describeWithScripts("demo: script/lib/demo.js on a fresh deployment", function (
       expect(await f.edsd.balanceOf(f.deployment.contracts.BurnReserve)).to.equal(0n);
       expect(await f.reserve.totalEdsdCovered()).to.equal(usd(500));
       expect(await f.reserve.totalEdmBurned()).to.equal(edmUnits(2000));
-      expect(await f.gate.recordCount()).to.equal(10n);
+      expect(await f.gate.recordCount()).to.equal(12n);
+      expect(second.protections.filter((p) => !p.ok)).to.deep.equal([]);
+      expect(second.protections.length).to.equal(7);
+      // the period cap counts both runs' buybacks: 500 of 50,000 used
+      expect(await f.reserve.withdrawnInPeriod()).to.equal(usd(500));
+      expect(second.protections.find((p) => p.name === "buyback beyond the period cap").revert)
+        .to.equal(`PeriodCapExceeded(${usd(500)}, ${usd(49500) + 1n}, ${usd(50000)})`);
+      // the fee rate is back at 0.50% after both runs
+      expect([...(await f.feeRouter.feeTerms(ethers.ZeroHash, await f.feeRouter.FEE_MILESTONE()))]).to.deep.equal([50n, 150n]);
+      expect(second.energy.serial.serial).to.not.equal(f.summary.energy.serial.serial);
       expect(await f.certificate.certificateCount()).to.equal(2n);
       expect(await f.energyLedger.totalAvailable()).to.equal(50n);
-      // the attestors were admitted by the deployment: the demo admitted nobody
+      // the attestors were admitted by the deployment and the unapproved broker by the first run:
+      // the second run admitted and approved nobody
+      expect(f.summary.transactions.filter((t) => t.label.startsWith("admit ")).map((t) => t.label)).to.have.lengthOf(1);
+      expect(f.summary.transactions.filter((t) => t.label.startsWith("admit "))[0].label).to.match(/^admit unapproved customs broker/);
       expect(second.transactions.some((t) => t.label.startsWith("admit "))).to.equal(false);
+      expect(second.transactions.some((t) => t.label.startsWith("network approval"))).to.equal(false);
     });
   });
 
@@ -298,6 +534,12 @@ describeWithScripts("demo: script/lib/demo.js on a fresh deployment", function (
       expect(summary.export.wired).to.equal(false);
       expect(summary.export.note).to.match(/skipped: the exporter has no mirror \(exportRecord reverts MirrorNotSet\(\)\)/);
       expect(summary.assertions.some((a) => a.label.includes("exported"))).to.equal(false);
+      // nothing is revoked without the export: all four milestone records stay VALID
+      expect(summary.export.revoked).to.equal(null);
+      expect(summary.export.records).to.deep.equal([]);
+      for (const m of summary.milestones) expect(await f.gate.isValid(m.recordId), m.milestone).to.equal(true);
+      // the seven protections do not depend on the mirror
+      expect(summary.protections.map((p) => p.ok)).to.deep.equal([true, true, true, true, true, true, true]);
       expect(await f.edsd.balanceOf(f.signers[5].address)).to.equal(usd(250));
       expect(await f.reserve.totalEdmBurned()).to.equal(edmUnits(1000));
       expect(await f.energyLedger.balanceOf(summary.energy.device.producer)).to.equal(25n);
@@ -307,7 +549,15 @@ describeWithScripts("demo: script/lib/demo.js on a fresh deployment", function (
       const { deployment } = await deployLib.deployAll(hre, { log: quiet, demoAttestors: false });
       const summary = await demoLib.runDemo(hre, deployment, { log: quiet });
       expect(summary.ok).to.equal(true);
-      expect(summary.transactions.filter((t) => t.label.startsWith("admit ")).length).to.equal(7);
+      // seven demo attestors and the unapproved broker; the seven are also approved by the network
+      expect(summary.transactions.filter((t) => t.label.startsWith("admit ")).length).to.equal(8);
+      expect(summary.transactions.filter((t) => t.label.startsWith("network approval")).length).to.equal(7);
+      const f = await contractsOf(deployment);
+      const s = await ethers.getSigners();
+      expect(await f.registry.isFactTypeAttestor(common.FACT_TYPES.BILL_OF_LADING, s[2].address)).to.equal(true);
+      expect(await f.registry.isFactTypeAttestor(common.ENERGY_FACT_TYPES.METER_WINDOW, s[7].address)).to.equal(true);
+      expect(await f.registry.isFactTypeAttestor(common.ENERGY_FACT_TYPES.REGISTRY_SERIAL, s[9].address)).to.equal(true);
+      expect(await f.registry.isFactTypeAttestor(common.FACT_TYPES.BILL_OF_LADING, common.devWallet(16).address)).to.equal(false);
     });
   });
 
@@ -355,6 +605,37 @@ describeWithScripts("demo: script/lib/demo.js on a fresh deployment", function (
       await f.settlement.setBurnReserve(f.deployment.contracts.BurnReserve);
       await f.energyApp.revokeRole(await f.energyApp.OPERATOR_ROLE(), f.signers[0].address);
       await expect(run(f.deployment)).to.be.rejectedWith(/is not an operator of EnergyApplication/);
+    });
+
+    it("an admin it is not: FeeRouter handed over, another network admin, a disallowed registry or programme", async function () {
+      const run = (d) => demoLib.runDemo(hre, d, { log: quiet });
+      let f = await loadFixture(plainFixture);
+      await f.energyApp.setEnergyProgramme(ethers.id("REC"), false);
+      await expect(run(f.deployment)).to.be.rejectedWith(/does not allow the energy programme REC/);
+      await f.energyApp.setEnergyProgramme(ethers.id("REC"), true);
+      await f.energyApp.setRegistryAllowed(ethers.id("registry.I-REC"), false);
+      await expect(run(f.deployment)).to.be.rejectedWith(/does not allow the registry I-REC/);
+      await f.energyApp.setRegistryAllowed(ethers.id("registry.I-REC"), true);
+      await f.registry.transferApplication(f.deployment.energy.appId, f.signers[14].address);
+      await f.registry.connect(f.signers[14]).acceptApplication(f.deployment.energy.appId);
+      await expect(run(f.deployment)).to.be.rejectedWith(/is not the owner of the energy application/);
+      await f.registry.transferNetworkAdmin(f.signers[14].address);
+      await f.registry.connect(f.signers[14]).acceptNetworkAdmin();
+      await expect(run(f.deployment)).to.be.rejectedWith(/is not the network admin of PoVRegistry/);
+      await f.feeRouter.beginDefaultAdminTransfer(f.signers[14].address);
+      await f.feeRouter.connect(f.signers[14]).acceptDefaultAdminTransfer();
+      await expect(run(f.deployment)).to.be.rejectedWith(/is not the admin of FeeRouter/);
+    });
+
+    it("a reserve whose period allowance is not below one buyback cannot show the period cap: the demo fails that check and says why", async function () {
+      const { deployment } = await deployLib.deployAll(hre, { log: quiet, periodCap: ethers.parseUnits("200000", 6) });
+      const summary = await demoLib.runDemo(hre, deployment, { log: quiet });
+      expect(summary.ok).to.equal(false);
+      const cap = summary.protections.find((p) => p.name === "buyback beyond the period cap");
+      expect(cap.ok).to.equal(false);
+      expect(cap.detail).to.match(/not demonstrable on this configuration/);
+      expect(summary.protections.filter((p) => !p.ok).length).to.equal(1);
+      expect(summary.failures.some((x) => x.includes("protection shown: buyback beyond the period cap"))).to.equal(true);
     });
   });
 

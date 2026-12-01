@@ -9,47 +9,18 @@ import {IPoVRegistry} from "../interfaces/IPoVRegistry.sol";
 ///         roles are all stored under that space: admitting a key in one application gives it
 ///         nothing in another (spec P-15, P-16). The network keeps a floor (P-18): each attestor
 ///         has an organisation, public figures written by the gate, and can be suspended
-///         network-wide by the network admin.
-/// @dev Not upgradeable. The gate is set once and is the only writer of attestor figures.
+///         network-wide by the network admin. For shared ("global") facts the network admin also
+///         decides which applications, which purposes and which attestor keys count.
+/// @dev Every error and event is declared in IPoVRegistry. Not upgradeable. The gate is set once
+///      and is the only writer of attestor figures.
 ///      Both the network admin and every application owner change hands in two steps (the new
 ///      holder must accept), so neither can be handed to an address nobody controls.
 contract PoVRegistry is IPoVRegistry {
-    // ─── Errors ─────────────────────────────────────────────────────────────────
-    error NotNetworkAdmin();
-    error NotPendingNetworkAdmin();
-    error NotApplicationOwner();
-    error NotPendingApplicationOwner();
-    error NotGate();
-    error NotAuthorizedToRegister();
-    error ZeroAddress();
-    error ZeroValue();
-    error GateAlreadySet();
-    error ApplicationExists();
-    error ApplicationNotFound();
-    error SchemaNotFound();
-    error SchemaNotActive();
-    error SchemaNoRequiredRoles();
-    error SchemaDuplicateRole();
-    error SchemaMinAttestationsTooLow();
-    error SchemaMaxAgeTooLow();
-    error SchemaZeroFactType();
-    error SchemaZeroPurpose();
-    error SchemaFactTypeNotRegistered();
-    error SchemaFactTypeNotAllowed();
-    error SchemaExists();
-    error AttestorAlreadyAdmitted();
-    error AttestorNotFound();
-    error AttestorNoRoles();
-    error AttestorIsRevoked();
-    error InvalidAttestorStatus();
-
-    // ─── Events not in the interface ────────────────────────────────────────────
-    event NetworkAdminTransferStarted(address indexed currentAdmin, address indexed pendingAdmin);
-    event NetworkAdminChanged(address indexed previousAdmin, address indexed newAdmin);
-
     // ─── Constants ──────────────────────────────────────────────────────────────
-    /// @notice Smallest `maxAgeSeconds` a schema may set.
+    /// @inheritdoc IPoVRegistry
     uint32 public constant MIN_MAX_AGE_SECONDS = 60;
+    /// @inheritdoc IPoVRegistry
+    uint256 public constant MAX_ATTESTATIONS = PoVTypes.MAX_ATTESTATIONS;
 
     // ─── Storage ────────────────────────────────────────────────────────────────
     struct Application {
@@ -57,18 +28,27 @@ contract PoVRegistry is IPoVRegistry {
         bool active;
     }
 
+    /// @dev Three slots. Status, `activeSince` and `passCount` share the second one: it is the
+    ///      slot the gate's `attestorContext` reads and `recordPasses` writes on a PASS.
     struct AttestorRecord {
         bytes32 orgId;
         PoVTypes.AttestorStatus status; // NONE ⇔ not admitted in this application
         uint64 admittedAt;
+        uint64 activeSince;             // admission, or the last change back to ACTIVE
         uint64 passCount;
         uint64 failCount;
         uint64 reversalCount;
     }
 
+    /// @dev One slot: the flag and the moment the last suspension was lifted.
+    struct NetworkSuspension {
+        bool suspended;
+        uint64 liftedAt; // zero if the key was never suspended network-wide
+    }
+
     /// @inheritdoc IPoVRegistry
     address public networkAdmin;
-    /// @notice Address that may accept the network admin role; zero when no transfer is pending.
+    /// @inheritdoc IPoVRegistry
     address public pendingNetworkAdmin;
     /// @inheritdoc IPoVRegistry
     address public gate;
@@ -83,13 +63,15 @@ contract PoVRegistry is IPoVRegistry {
     mapping(bytes32 appId => mapping(bytes32 schemaId => PoVTypes.Schema)) private _schemas;
     mapping(bytes32 appId => mapping(address attestor => AttestorRecord)) private _attestors;
     mapping(bytes32 appId => mapping(address attestor => mapping(bytes32 role => bool))) private _roles;
-    mapping(address attestor => bool) private _networkSuspended;
+    mapping(address attestor => NetworkSuspension) private _networkSuspended;
     mapping(bytes32 factType => bool) private _factTypes;
     mapping(bytes32 factType => mapping(bytes32 appId => bool)) private _factTypeApps;
+    mapping(bytes32 factType => mapping(bytes32 purpose => bool)) private _factPurposes;
+    mapping(bytes32 factType => mapping(address attestor => bool)) private _factTypeAttestors;
 
     // ─── Modifiers ──────────────────────────────────────────────────────────────
     modifier onlyNetworkAdmin() {
-        if (msg.sender != networkAdmin) revert NotNetworkAdmin();
+        if (msg.sender != networkAdmin) revert NotNetworkAdmin(msg.sender);
         _;
     }
 
@@ -115,14 +97,13 @@ contract PoVRegistry is IPoVRegistry {
 
     // ─── Network administration ─────────────────────────────────────────────────
 
-    /// @notice Start handing the network admin role to `newAdmin`. It takes effect when
-    ///         `newAdmin` calls `acceptNetworkAdmin`. Passing zero cancels a pending transfer.
+    /// @inheritdoc IPoVRegistry
     function transferNetworkAdmin(address newAdmin) external onlyNetworkAdmin {
         pendingNetworkAdmin = newAdmin;
         emit NetworkAdminTransferStarted(msg.sender, newAdmin);
     }
 
-    /// @notice Complete a network admin transfer. Only the pending admin.
+    /// @inheritdoc IPoVRegistry
     function acceptNetworkAdmin() external {
         if (msg.sender != pendingNetworkAdmin || msg.sender == address(0)) revert NotPendingNetworkAdmin();
         address previous = networkAdmin;
@@ -172,9 +153,40 @@ contract PoVRegistry is IPoVRegistry {
     }
 
     /// @inheritdoc IPoVRegistry
+    function registerFactPurpose(bytes32 factType, bytes32 purpose) external onlyNetworkAdmin {
+        if (!_factTypes[factType]) revert SchemaFactTypeNotRegistered();
+        if (purpose == bytes32(0)) revert ZeroValue();
+        _factPurposes[factType][purpose] = true;
+        emit FactPurposeRegistered(factType, purpose);
+    }
+
+    /// @inheritdoc IPoVRegistry
+    function isFactPurposeRegistered(bytes32 factType, bytes32 purpose) external view returns (bool) {
+        return _factPurposes[factType][purpose];
+    }
+
+    /// @inheritdoc IPoVRegistry
+    function setFactTypeAttestor(bytes32 factType, address attestor, bool approved) external onlyNetworkAdmin {
+        if (!_factTypes[factType]) revert SchemaFactTypeNotRegistered();
+        if (attestor == address(0)) revert ZeroAddress();
+        _factTypeAttestors[factType][attestor] = approved;
+        emit FactTypeAttestorSet(factType, attestor, approved);
+    }
+
+    /// @inheritdoc IPoVRegistry
+    function isFactTypeAttestor(bytes32 factType, address attestor) external view returns (bool) {
+        return _factTypes[factType] && _factTypeAttestors[factType][attestor];
+    }
+
+    /// @inheritdoc IPoVRegistry
+    /// @dev Lifting a suspension records the moment: whatever the key signed before it stops
+    ///      counting in every application (see `activeSince`). Repeating the current state changes
+    ///      nothing but emits again.
     function setNetworkSuspended(address attestor, bool suspended, string calldata reason) external onlyNetworkAdmin {
         if (attestor == address(0)) revert ZeroAddress();
-        _networkSuspended[attestor] = suspended;
+        NetworkSuspension storage ns = _networkSuspended[attestor];
+        if (ns.suspended && !suspended) ns.liftedAt = uint64(block.timestamp);
+        ns.suspended = suspended;
         emit AttestorNetworkSuspended(attestor, suspended, reason);
     }
 
@@ -231,12 +243,18 @@ contract PoVRegistry is IPoVRegistry {
         if (_schemas[appId][schemaId].requiredRoles.length != 0) revert SchemaExists();
         uint256 n = schema.requiredRoles.length;
         if (n == 0) revert SchemaNoRequiredRoles();
-        for (uint256 i = 1; i < n; ++i) {
+        // A claim carries at most MAX_ATTESTATIONS attestations, each covering one role: a schema
+        // asking for more could never be satisfied (and could not be corrected either).
+        if (n > MAX_ATTESTATIONS) revert SchemaTooManyRoles();
+        for (uint256 i = 0; i < n; ++i) {
+            // No attestor can hold the zero role (admitAttestor refuses it).
+            if (schema.requiredRoles[i] == bytes32(0)) revert SchemaZeroRole();
             for (uint256 j = 0; j < i; ++j) {
                 if (schema.requiredRoles[i] == schema.requiredRoles[j]) revert SchemaDuplicateRole();
             }
         }
         if (schema.minAttestations < n) revert SchemaMinAttestationsTooLow();
+        if (schema.minAttestations > MAX_ATTESTATIONS) revert SchemaMinAttestationsTooHigh();
         if (schema.maxAgeSeconds < MIN_MAX_AGE_SECONDS) revert SchemaMaxAgeTooLow();
         if (schema.factType == bytes32(0)) revert SchemaZeroFactType();
         if (schema.purpose == bytes32(0)) revert SchemaZeroPurpose();
@@ -245,6 +263,9 @@ contract PoVRegistry is IPoVRegistry {
             // A shared fact can be claimed only by applications the network allowed for that fact
             // type; otherwise any application could occupy other applications' facts.
             if (!_factTypeApps[schema.factType][appId]) revert SchemaFactTypeNotAllowed();
+            // The shared key is (factType, purpose, factHash): purposes of a shared fact type are
+            // the network's, or an application could reuse a fact under a purpose it made up.
+            if (!_factPurposes[schema.factType][schema.purpose]) revert SchemaPurposeNotRegistered();
         }
 
         PoVTypes.Schema storage s = _schemas[appId][schemaId];
@@ -263,7 +284,7 @@ contract PoVRegistry is IPoVRegistry {
     ///      a schema cannot be replaced or reactivated; publish a new schema id instead.
     function deactivateSchema(bytes32 appId, bytes32 schemaId) external onlyAppOwner(appId) {
         PoVTypes.Schema storage s = _schemas[appId][schemaId];
-        if (s.requiredRoles.length == 0) revert SchemaNotFound();
+        if (s.requiredRoles.length == 0) revert SchemaNotFound(appId, schemaId);
         if (!s.active) revert SchemaNotActive();
         s.active = false;
         emit SchemaDeactivated(appId, schemaId);
@@ -285,6 +306,7 @@ contract PoVRegistry is IPoVRegistry {
         a.orgId = orgId;
         a.status = PoVTypes.AttestorStatus.ACTIVE;
         a.admittedAt = uint64(block.timestamp);
+        a.activeSince = uint64(block.timestamp);
         for (uint256 i = 0; i < roles.length; ++i) {
             if (roles[i] == bytes32(0)) revert ZeroValue();
             _roles[appId][attestor][roles[i]] = true;
@@ -303,6 +325,11 @@ contract PoVRegistry is IPoVRegistry {
         AttestorRecord storage a = _attestors[appId][attestor];
         if (a.status == PoVTypes.AttestorStatus.NONE) revert AttestorNotFound();
         if (a.status == PoVTypes.AttestorStatus.REVOKED) revert AttestorIsRevoked();
+        // Back to ACTIVE: a new active period starts. What the key signed before this moment
+        // (while it was suspended, or earlier) is not honoured by the gate any more.
+        if (status == PoVTypes.AttestorStatus.ACTIVE && a.status != PoVTypes.AttestorStatus.ACTIVE) {
+            a.activeSince = uint64(block.timestamp);
+        }
         a.status = status;
         emit AttestorStatusChanged(appId, attestor, status, reason);
     }
@@ -372,7 +399,7 @@ contract PoVRegistry is IPoVRegistry {
         return PoVTypes.AttestorInfo({
             orgId: a.orgId,
             status: a.status,
-            networkSuspended: _networkSuspended[attestor],
+            networkSuspended: _networkSuspended[attestor].suspended,
             admittedAt: a.admittedAt,
             passCount: a.passCount,
             failCount: a.failCount,
@@ -401,24 +428,55 @@ contract PoVRegistry is IPoVRegistry {
     }
 
     /// @inheritdoc IPoVRegistry
+    function activeSince(bytes32 appId, address attestor) external view returns (uint64) {
+        AttestorRecord storage a = _attestors[appId][attestor];
+        if (a.status == PoVTypes.AttestorStatus.NONE) return 0;
+        return _later(a.activeSince, _networkSuspended[attestor].liftedAt);
+    }
+
+    /// @inheritdoc IPoVRegistry
+    /// @dev Storage read per call: the attestor's two first slots, the network suspension slot,
+    ///      the role flag, and (only for a global schema) the fact-type approval.
     function attestorContext(
         bytes32 appId,
         address attestor,
-        bytes32 role
-    ) external view returns (bytes32 orgId, PoVTypes.AttestorStatus status, bool networkSuspended, bool holdsRole) {
+        bytes32 role,
+        bytes32 sharedFactType
+    )
+        external
+        view
+        returns (
+            bytes32 orgId,
+            PoVTypes.AttestorStatus status,
+            bool networkSuspended,
+            bool holdsRole,
+            bool networkApproved,
+            uint64 activeSince_
+        )
+    {
         AttestorRecord storage a = _attestors[appId][attestor];
         status = a.status;
         // Not admitted: nothing else is read, the gate stops at this answer.
-        if (status == PoVTypes.AttestorStatus.NONE) return (bytes32(0), status, false, false);
-        return (a.orgId, status, _networkSuspended[attestor], _roles[appId][attestor][role]);
+        if (status == PoVTypes.AttestorStatus.NONE) return (bytes32(0), status, false, false, false, 0);
+        NetworkSuspension storage ns = _networkSuspended[attestor];
+        orgId = a.orgId;
+        networkSuspended = ns.suspended;
+        holdsRole = _roles[appId][attestor][role];
+        networkApproved = sharedFactType == bytes32(0) || _factTypeAttestors[sharedFactType][attestor];
+        activeSince_ = _later(a.activeSince, ns.liftedAt);
     }
 
     /// @inheritdoc IPoVRegistry
     function isAttestorActive(bytes32 appId, address attestor) external view returns (bool) {
-        return _attestors[appId][attestor].status == PoVTypes.AttestorStatus.ACTIVE && !_networkSuspended[attestor];
+        return _attestors[appId][attestor].status == PoVTypes.AttestorStatus.ACTIVE
+            && !_networkSuspended[attestor].suspended;
     }
 
     // ─── Internal ───────────────────────────────────────────────────────────────
+
+    function _later(uint64 a, uint64 b) private pure returns (uint64) {
+        return a > b ? a : b;
+    }
 
     function _admitted(bytes32 appId, address attestor) private view returns (AttestorRecord storage a) {
         a = _attestors[appId][attestor];

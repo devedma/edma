@@ -96,15 +96,91 @@ describe("SDK ABIs and decoders against the compiled contracts", function () {
     it("errors with the same name and different arguments are told apart by their selector", function () {
       const registry = sdk.interfaceOf("PoVRegistry");
       const gate = sdk.interfaceOf("PoVGate");
-      const a = sdk.decodeErrorData(registry.encodeErrorResult("SchemaNotFound", []));
-      const b = sdk.decodeErrorData(gate.encodeErrorResult("SchemaNotFound", [ethers.id("app"), ethers.id("schema")]));
-      expect(a.signature).to.equal("SchemaNotFound()");
-      expect(a.contracts).to.deep.equal(["PoVRegistry"]);
-      expect(b.signature).to.equal("SchemaNotFound(bytes32,bytes32)");
-      expect(b.args).to.deep.equal({ appId: ethers.id("app"), schemaId: ethers.id("schema") });
+      // Two errors of one contract that differ only in their name are told apart by the selector.
+      const certificate = sdk.interfaceOf("EnergyCertificate");
+      const application = sdk.interfaceOf("EnergyApplication");
+      const a = sdk.decodeErrorData(certificate.encodeErrorResult("CertificateRetiredAlready", [7n]));
+      const b = sdk.decodeErrorData(certificate.encodeErrorResult("CertificateIsRetired", [7n]));
+      expect(a.signature).to.equal("CertificateRetiredAlready(uint256)");
+      expect(b.signature).to.equal("CertificateIsRetired(uint256)");
+      expect(a.selector).to.not.equal(b.selector);
+      expect(b.contracts).to.deep.equal(["EnergyCertificate", "EnergyApplication"]);
+      // The same error declared by two contracts (the gate and the registry) lists both.
+      const notFound = sdk.decodeErrorData(gate.encodeErrorResult("SchemaNotFound", [ethers.id("app"), ethers.id("schema")]));
+      expect(notFound.signature).to.equal("SchemaNotFound(bytes32,bytes32)");
+      expect(notFound.args).to.deep.equal({ appId: ethers.id("app"), schemaId: ethers.id("schema") });
+      expect(notFound.contracts).to.deep.equal(["PoVRegistry", "PoVGate"]);
+      expect(registry.encodeErrorResult("SchemaNotFound", [ethers.id("app"), ethers.id("schema")])).to.equal(notFound.data);
+      const notAdmin = sdk.decodeErrorData(registry.encodeErrorResult("NotNetworkAdmin", [ethers.ZeroAddress]));
+      expect(notAdmin.signature).to.equal("NotNetworkAdmin(address)");
+      expect(notAdmin.contracts).to.deep.equal(["PoVRegistry", "PoVGate"]);
+      // SerialAlreadyUsed has the same three-argument layout in the application and the certificate.
+      const used = sdk.decodeErrorData(application.encodeErrorResult("SerialAlreadyUsed", [ethers.id("reg"), "S-1", 5n]));
+      expect(used.args).to.deep.equal({ registryId: ethers.id("reg"), serial: "S-1", tokenId: 5n });
+      expect(used.contracts).to.deep.equal(["EnergyCertificate", "EnergyApplication"]);
       // One declared by several contracts lists them all.
       const paused = sdk.decodeErrorData(gate.encodeErrorResult("EnforcedPause", []));
       expect(paused.contracts).to.include.members(["PoVGate", "EDSD", "TradeSettlement", "BurnReserve", "EnergyApplication"]);
+      const required = sdk.decodeErrorData(sdk.interfaceOf("FeeRouter").encodeErrorResult("DefaultAdminRequired", []));
+      expect(required.contracts).to.deep.equal(["EDSD", "TradeSettlement", "FeeRouter", "BurnReserve", "EnergyApplication"]);
+    });
+
+    it("every error added by the review fixes is known by name", function () {
+      const added = [
+        "DefaultAdminRequired()", "FeeRecipientIsHolder(address)", "SupplierIsFeeRecipient(address)",
+        "InvalidCumulativeCap(uint256)", "InvalidPeriod(uint256,uint256,uint256)", "MaxBuybackAbovePeriodCap(uint256,uint256)",
+        "WindowLongerThanPeriod(uint256,uint256)", "PriceBoundNotSet()", "PeriodCapExceeded(uint256,uint256,uint256)",
+        "TooManyBuybacksInPeriod(uint256)", "PriceAboveBound(uint256,uint256)", "NotNetworkAdmin(address)",
+        "SchemaNotFound(bytes32,bytes32)", "SchemaTooManyRoles()", "SchemaZeroRole()", "SchemaMinAttestationsTooHigh()",
+        "SchemaPurposeNotRegistered()", "SerialNotCanonical()", "SerialAlreadyUsed(bytes32,string,uint256)",
+        "CertificateIsRetired(uint256)", "RegistryNotAllowed(bytes32)", "ProgrammeNotAllowed(bytes32)", "ZeroProgrammeType()",
+        "ZeroMetadataHash()", "ZeroMaxPower()", "ZeroValidFrom()", "DeviceIsRetired(bytes32)", "ValidFromTooLate(uint64,uint256)",
+        "InvalidValidUntil(bytes32,uint64,uint256,uint256)", "ReplacedDeviceNotRetired(bytes32)",
+        "ReplacesMismatch(bytes32,bytes32)", "DeviceAlreadyReplaced(bytes32,bytes32)",
+        "ValidFromBeforePredecessorEnd(bytes32,uint64,uint64)", "MetadataInUse(bytes32,bytes32)",
+        "WindowBeforeValidFrom(bytes32,uint64,uint64)", "WindowAfterValidUntil(bytes32,uint64,uint64)",
+      ];
+      const known = sdk.knownErrorSignatures();
+      for (const signature of added) expect(known, signature).to.include(signature);
+      // And the ones that are gone are gone.
+      for (const removed of ["NotNetworkAdmin()", "SchemaNotFound()", "DeviceInactive(bytes32)", "CertificateRetired(uint256)",
+        "SerialAlreadyUsed(bytes32,string)", "NotPendingAdmin()"]) {
+        expect(known, removed).to.not.include(removed);
+      }
+    });
+
+    it("every event added or changed by the review fixes decodes with its new layout", function () {
+      const has = (contract, signature) => expect(sdk.eventSignatures(contract), `${contract}.${signature}`).to.include(signature);
+      has("PoVRegistry", "FactPurposeRegistered(bytes32,bytes32)");
+      has("PoVRegistry", "FactTypeAttestorSet(bytes32,address,bool)");
+      has("TradeSettlement", "OrderFeeTermsFixed(bytes32,uint16,uint16)");
+      has("EDSD", "LockedMint(bytes32,address,uint256,bytes32,address)");
+      has("EDSD", "Released(bytes32,address,uint256,uint256,uint256,address)");
+      has("EDSD", "Reclaimed(bytes32,address,uint256,bytes32,address)");
+      has("BurnReserve", "BuybackRemainderReturned(uint256,address,uint256)");
+      has("BurnReserve", "PeriodLimitSet(uint256,uint64,uint256,uint64)");
+      has("BurnReserve", "MinEdmPerEdsdSet(uint256,uint256)");
+      has("EnergyApplication", "DeviceRegistered(bytes32,address,bytes32,bytes32,uint64,uint64)");
+      has("EnergyApplication", "DeviceRetired(bytes32,uint64)");
+      has("EnergyApplication", "DeviceMaxPowerSet(bytes32,uint64)");
+      has("EnergyApplication", "RegistryAllowedSet(bytes32,bool)");
+      has("EnergyApplication", "EnergyProgrammeSet(bytes32,bool)");
+      has("EnergyApplication", "CLESerialBound(uint256,bytes32,bytes32,bytes32,string)");
+      for (const contract of ["EDSD", "TradeSettlement", "FeeRouter", "BurnReserve", "EnergyApplication"]) {
+        has(contract, "DefaultAdminTransferScheduled(address,uint48)");
+        has(contract, "RoleGranted(bytes32,address,address)");
+      }
+      expect(sdk.eventSignatures("EnergyApplication")).to.not.include("DeviceActiveSet(bytes32,bool)");
+      expect(sdk.eventSignatures("EnergyApplication").filter((x) => x.startsWith("SerialBound("))).to.deep.equal([]);
+      expect(sdk.eventSignatures("FeeRouter").filter((x) => x.startsWith("AdminTransfer"))).to.deep.equal([]);
+      // A Released log as EDSD emits it now: the controller is the third indexed topic.
+      const edsd = sdk.interfaceOf("EDSD");
+      const lock = ethers.id("lock");
+      const holder = ethers.getAddress("0x00000000000000000000000000000000000000a1");
+      const controller = ethers.getAddress("0x00000000000000000000000000000000000000c7");
+      const log = { address: holder, ...edsd.encodeEventLog("Released", [lock, holder, 100n, 1n, 99n, controller]) };
+      expect(log.topics.length).to.equal(4);
+      expect(sdk.decodeLog(log, "EDSD").args).to.deep.equal({ lockId: lock, holder, gross: 100n, feeTotal: 1n, net: 99n, controller });
     });
 
     it("Error(string) and Panic(uint256) decode; unknown or empty data gives null", function () {
@@ -294,8 +370,18 @@ describe("SDK ABIs and decoders against the compiled contracts", function () {
       const v = sdk.describeOutcome(2n, "E_SIG_INVALID");
       expect(v).to.include({ outcome: 2, outcomeName: "FAIL_SIG", reason: "E_SIG_INVALID" });
       expect(v.explanation).to.equal(
-        "FAIL_SIG (an attestation is not acceptable): a signature does not recover to the attestor named in the attestation [E_SIG_INVALID]"
+        "FAIL_SIG (an attestation is not acceptable): a signature does not recover to the attestor named in the " +
+          "attestation (wrong key, another claim, or signed for another consumer contract) [E_SIG_INVALID]"
       );
+      // The three reason codes added by the review fixes.
+      expect(sdk.describeOutcome(2, "E_ATTESTOR_NOT_NETWORK_APPROVED").explanation).to.contain("not approved by the network");
+      expect(sdk.describeOutcome(5, "E_SIGNED_WHILE_INACTIVE").explanation).to.contain("current active period");
+      expect(sdk.describeOutcome(4, "E_WINDOW_ALREADY_MINTED").explanation).to.equal(
+        "FAIL_DUPLICATE (the fact or the subject was already verified): this exact meter window of the device was already minted [E_WINDOW_ALREADY_MINTED]"
+      );
+      for (const code of ["E_ATTESTOR_NOT_NETWORK_APPROVED", "E_SIGNED_WHILE_INACTIVE", "E_WINDOW_ALREADY_MINTED"]) {
+        expect(Object.keys(sdk.REASONS)).to.include(code);
+      }
       expect(sdk.describeOutcome(6, "E_ORDER_NOT_FUNDED").explanation).to.contain("the order is not funded");
       expect(sdk.describeOutcome(42, "E_X").explanation).to.equal("UNKNOWN(42) (unknown outcome): E_X [E_X]");
     });

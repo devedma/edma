@@ -1,9 +1,12 @@
 // @edma/sdk against real deployed contracts in the Hardhat network: PoV records on L1.
-// ExporterClient (export record, status, attestors) and MirrorClient (read the mirrored record,
-// recompute and check the record hash and the attestor list off-chain), with the failure paths.
+// ExporterClient (export record, status, attestors; the stale-status helpers a keeper uses to
+// carry revocations to L1) and MirrorClient (read the mirrored record, recompute and check the
+// record hash and the attestor list off-chain), with the failure paths.
 // Hardhat is one chain: the exporter plays L2, the mirror plays L1, and two mock messengers
 // stand in for the rollup's (see test/export/_fixture.js).
 const { expect } = require("chai");
+const fs = require("fs");
+const path = require("path");
 const { ethers } = require("hardhat");
 const { loadFixture, time } = require("@nomicfoundation/hardhat-network-helpers");
 const X = require("../export/_fixture");
@@ -48,6 +51,18 @@ describe("SDK ExporterClient and MirrorClient: PoV records on L1", function () {
     });
     expect(limits.minAttestors).to.equal(1_200_000);
     expect(await exporter.gasLimits()).to.equal(limits); // cached
+    // The record floor is the deployed exporter's own constant (450,000 today), read from the chain…
+    expect(limits.minRecord).to.equal(Number(await f.exporter.MIN_RECORD_GAS_LIMIT()));
+    expect(limits.minStatus).to.equal(Number(await f.exporter.MIN_STATUS_GAS_LIMIT()));
+    expect(limits.minAttestors).to.equal(Number(await f.exporter.MIN_ATTESTORS_GAS_LIMIT()));
+    expect(limits.max).to.equal(Number(await f.exporter.MAX_GAS_LIMIT()));
+    expect(limits.minRecord).to.equal(450_000);
+    // …and nowhere in the SDK's code: no gas floor is written into the build that is under test.
+    const built = fs.readFileSync(path.join(sdk.__origin.dist, "export.js"), "utf8");
+    expect(built).to.contain("MIN_RECORD_GAS_LIMIT");
+    for (const literal of ["450000", "450_000", "400000", "400_000", "1200000", "1_200_000"]) {
+      expect(built.includes(literal), literal).to.equal(false);
+    }
 
     const config = await mirror.config();
     expect(config).to.deep.equal({
@@ -197,6 +212,80 @@ describe("SDK ExporterClient and MirrorClient: PoV records on L1", function () {
     const again = await exporterAs(f.stranger).exportRecord(recordId, Number(f.MIN_RECORD_GAS) + 1);
     expect(again).to.include({ nonce: 3, status: RecordStatus.REVOKED });
     expect((await f.l2Messenger.sentMessage(2)).minGasLimit).to.equal(f.MIN_RECORD_GAS + 1n);
+  });
+
+  it("an explicit gas limit one below the chain's floor is refused by the chain; the default is exactly the floor", async function () {
+    const recordId = await X.passClaim(f);
+    const floor = Number(await f.exporter.MIN_RECORD_GAS_LIMIT());
+    const e = await revertOf(() => exporterAs(f.stranger).exportRecord(recordId, floor - 1));
+    expect(e.errorName).to.equal("GasLimitTooLow");
+    expect(e.errorArgs).to.deep.equal({ given: BigInt(floor - 1), minimum: BigInt(floor) });
+    // The old floor (400,000) is below it.
+    expect((await revertOf(() => exporterAs(f.stranger).exportRecord(recordId, 400_000))).errorName).to.equal("GasLimitTooLow");
+    await exporterAs(f.stranger).exportRecord(recordId);
+    expect((await f.l2Messenger.sentMessage(0)).minGasLimit).to.equal(BigInt(floor));
+  });
+
+  describe("stale statuses: what a keeper must still send to L1", function () {
+    it("isStatusStale equals the exporter's view through the life of a record", async function () {
+      const recordId = await X.passClaim(f);
+      const same = async (expected) => {
+        expect(await exporter.isStatusStale(recordId)).to.equal(expected);
+        expect(await f.exporter.isStatusStale(recordId)).to.equal(expected);
+      };
+      await same(false); // never exported: L1 holds nothing that could be behind
+      expect(await exporter.isStatusStale(id("record.none"))).to.equal(false);
+      await exporterAs(f.stranger).exportRecord(recordId);
+      await same(false); // VALID sent, VALID on the gate
+      await new GateClient(gateAddr, f.ownerA).revoke(recordId, "document withdrawn");
+      await same(true); // revoked on L2, the revocation not sent yet
+      await exporterAs(f.outsider).exportStatus(recordId);
+      await same(false);
+    });
+
+    it("exportedRecords and staleRecords list, from the exporter's events, exactly the records the chain calls stale", async function () {
+      const start = await ethers.provider.getBlockNumber();
+      const ids = [];
+      for (let i = 0; i < 5; i++) ids.push(await X.passClaim(f, { subject: id("stale.subject." + i), factHash: id("stale.fact." + i) }));
+      // Records 0..3 are exported (record 1 twice); record 4 never is.
+      for (const i of [0, 1, 2, 3, 1]) await exporterAs(f.stranger).exportRecord(ids[i]);
+      expect(await exporter.exportedRecords()).to.deep.equal(ids.slice(0, 4)); // each once, in order of first export
+      expect(await exporter.staleRecords()).to.deep.equal([]);
+
+      // Revoke 1 and 3 (exported), and 4 (never exported: not stale, L1 has never seen it).
+      const owner = new GateClient(gateAddr, f.ownerA);
+      for (const i of [1, 3, 4]) await owner.revoke(ids[i], "revoked " + i);
+      const stale = await exporter.staleRecords();
+      expect(stale).to.deep.equal([
+        { recordId: ids[1], lastExportedStatus: RecordStatus.VALID, exportCount: 2 },
+        { recordId: ids[3], lastExportedStatus: RecordStatus.VALID, exportCount: 1 },
+      ]);
+      // The oracle: the exporter's own view, for every record.
+      for (let i = 0; i < ids.length; i++) {
+        expect(stale.some((r) => r.recordId === ids[i]), `record ${i}`).to.equal(await f.exporter.isStatusStale(ids[i]));
+      }
+      // A block range: only records exported within it are looked at.
+      const latest = await ethers.provider.getBlockNumber();
+      expect(await exporter.staleRecords(latest + 1)).to.deep.equal([]);
+      expect(await exporter.exportedRecords(start, start)).to.deep.equal([]);
+      expect((await exporter.staleRecords(start, latest)).map((r) => r.recordId)).to.deep.equal([ids[1], ids[3]]);
+
+      // The keeper sends them: one exportStatus each, then nothing is stale.
+      const sent = await exporterAs(f.outsider).exportStaleStatuses();
+      expect(sent.map((r) => r.recordId)).to.deep.equal([ids[1], ids[3]]);
+      expect(sent.map((r) => r.status)).to.deep.equal([RecordStatus.REVOKED, RecordStatus.REVOKED]);
+      expect(sent.map((r) => r.nonce)).to.deep.equal([3, 2]);
+      expect(await exporter.staleRecords()).to.deep.equal([]);
+      expect(await exporterAs(f.outsider).exportStaleStatuses()).to.deep.equal([]);
+      for (const i of [1, 3]) expect(await f.exporter.isStatusStale(ids[i])).to.equal(false);
+
+      // A read-only client cannot send.
+      await owner.revoke(ids[0], "revoked 0");
+      let message = "";
+      await exporter.exportStaleStatuses().catch((err) => (message = err.message));
+      expect(message).to.contain("PoVExporter.exportStatus needs a signer");
+      expect((await exporter.staleRecords()).map((r) => r.recordId)).to.deep.equal([ids[0]]);
+    });
   });
 
   it("failure paths are decoded: unknown record, not exported yet, gas limits, the mirror set twice", async function () {

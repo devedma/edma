@@ -20,6 +20,8 @@ const convert_1 = require("./convert");
 const decode_1 = require("./decode");
 const evidence_1 = require("./evidence");
 const gate_1 = require("./gate");
+const roles_1 = require("./roles");
+const signer_1 = require("./signer");
 const types_1 = require("./types");
 class EdmaClient {
     /**
@@ -38,6 +40,8 @@ class EdmaClient {
         this.gate = (0, base_1.contractOf)("PoVGate", this.addresses.gate, runner);
         this.edsd = (0, base_1.contractOf)("EDSD", this.addresses.edsd, runner);
         this.pov = new gate_1.GateClient(this.addresses.gate, runner);
+        this.settlementRoles = new roles_1.RoleAdmin("TradeSettlement", this.addresses.settlement, runner);
+        this.edsdRoles = new roles_1.RoleAdmin("EDSD", this.addresses.edsd, runner);
         this.book[this.addresses.settlement] = "TradeSettlement";
         this.book[this.addresses.gate] = "PoVGate";
         this.book[this.addresses.edsd] = "EDSD";
@@ -124,6 +128,39 @@ class EdmaClient {
     async latestBlockTimestamp() {
         return (0, base_1.latestBlockTimestamp)(this.runner);
     }
+    /**
+     * The consumer every attestation for a milestone must be signed for: this TradeSettlement
+     * contract (it is the one that calls `PoVGate.verify`).
+     */
+    get consumer() {
+        return this.addresses.settlement;
+    }
+    /**
+     * An attestation signer for milestones of THIS TradeSettlement: bound to the gate, the
+     * runner's chain and this contract as consumer.
+     */
+    async attestorSigner(signer) {
+        return new signer_1.AttestorSigner(signer, await this.chainId(), this.addresses.gate, this.addresses.settlement);
+    }
+    /**
+     * For each attestation, whether its signature recovers to its `attestor` for this claim AND
+     * this TradeSettlement as consumer (the gate's check 3a, done locally). False means the gate
+     * would answer FAIL_SIG / E_SIG_INVALID: wrong key, another claim, or signed for another consumer.
+     */
+    async checkSignatures(claim, attestations) {
+        const chainId = await this.chainId();
+        return attestations.map((a) => (0, signer_1.isSignedFor)(chainId, this.addresses.gate, claim, this.addresses.settlement, a));
+    }
+    /** Chain id of the network the runner is connected to (cached). */
+    async chainId() {
+        if (this.cachedChainId === undefined) {
+            const provider = this.runner.provider;
+            if (!provider)
+                throw new Error("the runner has no provider");
+            this.cachedChainId = (await provider.getNetwork()).chainId;
+        }
+        return this.cachedChainId;
+    }
     // ─── Reads: EDSD ────────────────────────────────────────────────────────────
     /** EDSD balances of a holder: total, locked and free (`total = locked + free`). */
     async balancesOf(holder) {
@@ -139,11 +176,15 @@ class EdmaClient {
     async lockedBalanceOf(holder) {
         return this.readEdsd("lockedOf", holder);
     }
-    /** A lock by its id; state NONE for an unknown id. */
-    async getLock(lockId) {
-        return (0, convert_1.toLock)(await this.readEdsd("getLock", lockId));
+    /**
+     * A lock by its id. EDSD locks are per controller: `controller` is the contract that minted
+     * the lock and defaults to this TradeSettlement. All zero (state NONE, controller zero) when
+     * that controller never minted the id — in particular for an id only another controller used.
+     */
+    async getLock(lockId, controller = this.addresses.settlement) {
+        return (0, convert_1.toLock)(await this.readEdsd("getLock", controller, lockId));
     }
-    /** The lock of a milestone (lock id = `subjectOf(orderId, milestoneId)`). */
+    /** The lock of a milestone: (this TradeSettlement, `subjectOf(orderId, milestoneId)`). */
     async lockOf(orderId, milestoneId) {
         return this.getLock((0, evidence_1.subjectOf)(orderId, milestoneId));
     }
@@ -182,9 +223,20 @@ class EdmaClient {
         }
         return this.cachedFeeCode;
     }
+    /** Roles of the FeeRouter (only DEFAULT_ADMIN_ROLE: the default admin alone changes fees). */
+    async feeRouterRoles() {
+        if (!this.cachedFeeRouterRoles) {
+            const router = await this.feeRouter();
+            this.cachedFeeRouterRoles = new roles_1.RoleAdmin("FeeRouter", await router.getAddress(), this.runner);
+        }
+        return this.cachedFeeRouterRoles;
+    }
     /**
      * `FeeRouter.quote`: the fee on `baseAmount` for an order of `orderTotal` that has already paid
-     * `feesChargedSoFar`, with the corridor's rate and caps. `feeCode` defaults to the milestone fee.
+     * `feesChargedSoFar`, under the fee router's CURRENT configuration for the corridor. This is
+     * the quote for a PROSPECTIVE order (one that is not funded yet). For an existing order use
+     * `quoteMilestoneFee`: a funded order pays on the terms fixed at funding, whatever the router
+     * says now. `feeCode` defaults to the milestone fee.
      */
     async quoteFee(corridorId, baseAmount, orderTotal, feesChargedSoFar = 0n, feeCode) {
         const router = await this.feeRouter();
@@ -193,29 +245,130 @@ class EdmaClient {
         return { fee: r.fee, treasuryShare: r.treasuryShare, burnShare: r.burnShare };
     }
     /**
-     * The fee `settle` would charge on a milestone right now (the order's corridor, total and fees
-     * already charged are read from the chain), and what the supplier would receive.
+     * `FeeRouter.feeTerms`: the rate and cumulative cap in force NOW for (corridor, fee code) —
+     * the corridor override if there is one, else the global fee. These are the terms `fundOrder`
+     * would copy into an order funded now. Reverts `FeeCodeNotActive` for an unknown fee code.
+     */
+    async feeTerms(corridorId, feeCode) {
+        const router = await this.feeRouter();
+        const code = feeCode ?? (await this.milestoneFeeCode());
+        const r = await (0, base_1.callView)(router, "FeeRouter", "feeTerms", [corridorId, code]);
+        return { rateBps: Number(r.rateBps), cumulativeCapBps: Number(r.cumulativeCapBps) };
+    }
+    /** `FeeRouter.trancheCap`: the most a single tranche of `baseAmount` can pay (by tranche size). */
+    async trancheCap(baseAmount) {
+        return (0, base_1.callView)(await this.feeRouter(), "FeeRouter", "trancheCap", [baseAmount]);
+    }
+    /**
+     * `FeeRouter.computeFee`: the fee arithmetic on explicit terms (pure; nothing is validated).
+     * fee = min(baseAmount × rateBps / 10000, trancheCap, room left under orderTotal ×
+     * cumulativeCapBps / 10000, baseAmount); burnShare = fee / 2; treasuryShare = fee − burnShare.
+     */
+    async computeFee(baseAmount, terms, trancheCap, orderTotal, feesChargedSoFar = 0n) {
+        const r = await (0, base_1.callView)(await this.feeRouter(), "FeeRouter", "computeFee", [
+            baseAmount,
+            terms.rateBps,
+            trancheCap,
+            terms.cumulativeCapBps,
+            orderTotal,
+            feesChargedSoFar,
+        ]);
+        return { fee: r.fee, treasuryShare: r.treasuryShare, burnShare: r.burnShare };
+    }
+    /**
+     * The fee terms of an order. `fixed` is false (and both figures zero) until the order is
+     * funded; `fundOrder` copies the router's terms of that moment and they never change after.
+     */
+    async feeTermsOf(orderId) {
+        const r = await this.read("feeTermsOf", orderId);
+        return { fixed: r.fixed_, rateBps: Number(r.rateBps), cumulativeCapBps: Number(r.cumulativeCapBps) };
+    }
+    /**
+     * The most the fee of one milestone can be (EDSD base units), fixed at funding; zero until the
+     * order is funded and for an unknown milestone.
+     */
+    async trancheFeeCapOf(orderId, milestoneId) {
+        return this.read("trancheFeeCapOf", orderId, milestoneId);
+    }
+    /**
+     * The fee `settle` would charge on a milestone, and what the supplier would receive.
+     *   - An order that is FUNDED (or was): the terms FIXED at funding are used — `feeTermsOf`,
+     *     `trancheFeeCapOf` and `FeeRouter.computeFee`, exactly as `settle` does. A later change of
+     *     the fee router does not move this quote. (`termsFrom: "order"`)
+     *   - An order that is not funded yet: the fee router's CURRENT terms for the order's corridor
+     *     are used; they are what funding would fix if it happened now, and they can still change
+     *     before it does. (`termsFrom: "router"`)
+     * The order's total and the fees it has already paid are read from the chain.
      */
     async quoteMilestoneFee(orderId, milestoneId) {
-        const [order, milestone] = await Promise.all([this.getOrder(orderId), this.getMilestone(orderId, milestoneId)]);
+        const [order, milestone, orderTerms] = await Promise.all([
+            this.getOrder(orderId),
+            this.getMilestone(orderId, milestoneId),
+            this.feeTermsOf(orderId),
+        ]);
         if (milestone.schemaId === ethers_1.ethers.ZeroHash) {
             throw new Error(`milestone ${milestoneId} of order ${orderId} does not exist`);
         }
-        const quote = await this.quoteFee(order.corridorId, milestone.amount, order.totalValue, order.feesCharged);
-        return { ...quote, trancheGross: milestone.amount, netToSupplier: milestone.amount - quote.fee };
+        let terms;
+        let cap;
+        if (orderTerms.fixed) {
+            terms = { rateBps: orderTerms.rateBps, cumulativeCapBps: orderTerms.cumulativeCapBps };
+            cap = await this.trancheFeeCapOf(orderId, milestoneId);
+        }
+        else {
+            [terms, cap] = await Promise.all([this.feeTerms(order.corridorId), this.trancheCap(milestone.amount)]);
+        }
+        const quote = await this.computeFee(milestone.amount, terms, cap, order.totalValue, order.feesCharged);
+        return {
+            ...quote,
+            ...terms,
+            termsFrom: orderTerms.fixed ? "order" : "router",
+            trancheCap: cap,
+            trancheGross: milestone.amount,
+            netToSupplier: milestone.amount - quote.fee,
+        };
     }
-    /** The rate and cumulative cap in force for a corridor (the override if one is set, else the global fee). */
+    /**
+     * The rate and cumulative cap in force for a corridor (the override if one is set, else the
+     * global fee). Like `feeTerms` but never reverts: `active` is false for an unknown fee code.
+     */
     async effectiveFee(corridorId, feeCode) {
         const router = await this.feeRouter();
         const code = feeCode ?? (await this.milestoneFeeCode());
         return (0, convert_1.toFeeConfig)(await (0, base_1.callView)(router, "FeeRouter", "effectiveFee", [corridorId, code]));
+    }
+    /** Bounds of the fee configuration: highest rate and highest cumulative cap (basis points), burn share. */
+    async feeLimits() {
+        const router = await this.feeRouter();
+        const [maxRate, maxCap, burnRatio] = await Promise.all(["MAX_RATE_BPS", "MAX_CUMULATIVE_CAP_BPS", "BURN_RATIO_BPS"].map((m) => (0, base_1.callView)(router, "FeeRouter", m, [])));
+        return { maxRateBps: Number(maxRate), maxCumulativeCapBps: Number(maxCap), burnRatioBps: Number(burnRatio) };
+    }
+    // ─── Writes: fee router (default admin) ─────────────────────────────────────
+    /**
+     * FeeRouter default admin: set (or create) the global fee of a fee code. `rateBps` at most
+     * MAX_RATE_BPS; `cumulativeCapBps` from 1 to MAX_CUMULATIVE_CAP_BPS (a cap of 0 is refused:
+     * `InvalidCumulativeCap`). Affects quotes and orders funded afterwards, never a funded order.
+     */
+    async setGlobalFee(feeCode, rateBps, cumulativeCapBps) {
+        return (0, base_1.sendTx)(await this.feeRouter(), "FeeRouter", "setGlobalFee", [feeCode, rateBps, cumulativeCapBps], this.book);
+    }
+    /** FeeRouter default admin: override an active fee code in one corridor (same bounds as `setGlobalFee`). */
+    async setCorridorOverride(corridorId, feeCode, rateBps, cumulativeCapBps) {
+        return (0, base_1.sendTx)(await this.feeRouter(), "FeeRouter", "setCorridorOverride", [corridorId, feeCode, rateBps, cumulativeCapBps], this.book);
+    }
+    /** FeeRouter default admin: remove a corridor override; the corridor falls back to the global fee. */
+    async clearCorridorOverride(corridorId, feeCode) {
+        return (0, base_1.sendTx)(await this.feeRouter(), "FeeRouter", "clearCorridorOverride", [corridorId, feeCode], this.book);
     }
     // ─── Writes: orders ─────────────────────────────────────────────────────────
     /** Operator: create an order with its full milestone schedule. */
     async createOrder(orderId, supplier, corridorId, totalValue, milestones) {
         return this.write("createOrder", orderId, supplier, corridorId, totalValue, milestones);
     }
-    /** Operator: record that the buyer's funds arrived; mints the order as locked EDSD. */
+    /**
+     * Operator: record that the buyer's funds arrived; mints the order as locked EDSD and fixes
+     * the order's fee terms (event `OrderFeeTermsFixed`; read them back with `feeTermsOf`).
+     */
     async fundOrder(orderId, paymentRef) {
         return this.write("fundOrder", orderId, paymentRef);
     }
@@ -254,14 +407,63 @@ class EdmaClient {
         };
     }
     /**
-     * What `settle` would return right now, without sending a transaction. The E_* reason of a
-     * rejection exists only in the events of a mined transaction, so a simulation gives the
-     * outcome but not the reason.
+     * What `settle` would return right now, without sending a transaction — the outcome AND its
+     * E_* reason.
+     *
+     * `settle` itself returns only the outcome (the reason goes into events, which a simulation
+     * does not have). The reason is derived, at the same block, the way the contract derives it:
+     *   - order not FUNDED → E_ORDER_NOT_FUNDED; milestone frozen → E_MILESTONE_FROZEN
+     *     (TradeSettlement answers these itself, before asking the gate);
+     *   - otherwise the claim TradeSettlement would build is sent to `PoVGate.verify` in an
+     *     `eth_call` made AS the TradeSettlement contract (`from` = its address), which returns
+     *     the gate's full result including the reason.
+     * Caller errors revert (an `EdmaRevertError`) exactly as `settle` would.
      */
-    async simulateSettle(orderId, milestoneId, povHash, factHash, attestations) {
-        const r = await this.read("settle", orderId, milestoneId, povHash, factHash, attestations);
+    async simulateSettle(orderId, milestoneId, povHash, factHash, attestations, options = {}) {
+        const provider = this.runner.provider;
+        if (!provider)
+            throw new Error("the runner has no provider");
+        const blockNumber = options.blockTag ?? (await provider.getBlockNumber());
+        const at = { blockTag: blockNumber };
+        const r = await this.read("settle", orderId, milestoneId, povHash, factHash, attestations, at);
         const outcome = Number(r.outcome);
-        return { settled: r.settled, outcome, outcomeName: types_1.Outcome[outcome], receiptId: r.receiptId };
+        if (r.settled) {
+            return {
+                settled: true,
+                ...(0, decode_1.describeOutcome)(types_1.Outcome.PASS, "PASS"),
+                reasonFrom: "gate",
+                receiptId: r.receiptId,
+                blockNumber,
+            };
+        }
+        const [order, milestone, appId] = await Promise.all([
+            this.read("getOrder", orderId, at).then(convert_1.toOrder),
+            this.read("getMilestone", orderId, milestoneId, at).then(convert_1.toMilestone),
+            this.appId(),
+        ]);
+        let reason;
+        let reasonFrom = "application";
+        if (order.status !== types_1.OrderStatus.FUNDED)
+            reason = "E_ORDER_NOT_FUNDED";
+        else if (milestone.frozen)
+            reason = "E_MILESTONE_FROZEN";
+        else {
+            const claim = { appId, subject: (0, evidence_1.subjectOf)(orderId, milestoneId), schemaId: milestone.schemaId, povHash, factHash };
+            const verdict = await (0, gate_1.simulateVerifyAs)(this.gate, this.addresses.settlement, claim, attestations, blockNumber);
+            if (verdict.outcome !== outcome) {
+                throw new Error(`simulateSettle: settle answered ${types_1.Outcome[outcome]} but the gate answered ${verdict.outcomeName} ` +
+                    `[${verdict.reason}] at block ${blockNumber}`);
+            }
+            reason = verdict.reason;
+            reasonFrom = "gate";
+        }
+        return {
+            settled: false,
+            ...(0, decode_1.describeOutcome)(outcome, reason),
+            reasonFrom,
+            receiptId: ethers_1.ethers.ZeroHash,
+            blockNumber,
+        };
     }
     /** Operator: cancel one PENDING milestone of a FUNDED order (its locked EDSD is burned). Works while paused. */
     async cancelMilestone(orderId, milestoneId, refundRef) {
@@ -274,6 +476,18 @@ class EdmaClient {
     /** Operator: freeze or unfreeze a PENDING milestone. Works while paused. */
     async setFrozen(orderId, milestoneId, frozen, reason) {
         return this.write("setFrozen", orderId, milestoneId, frozen, reason);
+    }
+    /**
+     * Default admin: set the recipient of the treasury half of every fee (not the zero address,
+     * not the EDSD contract). It must not be the supplier of an open order: EDSD refuses a fee
+     * paid to the lock's holder (`FeeRecipientIsHolder`), so that supplier's milestones could not settle.
+     */
+    async setTreasury(treasury) {
+        return this.write("setTreasury", treasury);
+    }
+    /** Default admin: set the recipient of the burn half of every fee. Same rules as `setTreasury`. */
+    async setBurnReserve(burnReserve) {
+        return this.write("setBurnReserve", burnReserve);
     }
     /** PAUSER_ROLE: stop createOrder, fundOrder and settle. */
     async pauseSettlement() {

@@ -6,6 +6,7 @@ import {AccessControlDefaultAdminRules} from
     "@openzeppelin/contracts/access/extensions/AccessControlDefaultAdminRules.sol";
 import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 import {IEDSD, IHolderVerifier} from "../interfaces/IEDSD.sol";
+import {PermanentAdmin} from "./PermanentAdmin.sol";
 
 /// @title EDSD — EDMA Settlement Dollar
 /// @notice ERC-20 with 6 decimals implementing spec §7.2 (E-1 … E-7, D-21).
@@ -28,6 +29,26 @@ import {IEDSD, IHolderVerifier} from "../interfaces/IEDSD.sol";
 ///         one default admin; it changes hands in two steps with a delay (OpenZeppelin
 ///         AccessControlDefaultAdminRules: `beginDefaultAdminTransfer`, wait `defaultAdminDelay`,
 ///         `acceptDefaultAdminTransfer`), and DEFAULT_ADMIN_ROLE cannot be granted with `grantRole`.
+///         It cannot be renounced or handed to the zero address either (PermanentAdmin): the
+///         token always has an admin who can unpause and revoke roles.
+///
+///         Trust in the admin (read this before deploying). The default admin grants and revokes
+///         CONTROLLER_ROLE, REDEEMER_ROLE and PAUSER_ROLE with `grantRole` / `revokeRole`, and a
+///         grant takes effect in the same transaction: the delay protects only the hand-over of
+///         the admin role itself. A controller mints EDSD (`mintLocked`) and frees it (`release`)
+///         with no further check in this contract, so whoever holds the admin key can create
+///         free EDSD at will by making itself a controller. Nothing on-chain prevents that; the
+///         deployment MUST hold the default admin in a multisig, grant CONTROLLER_ROLE only to
+///         audited settlement contracts (never to an externally owned account), and monitor
+///         `RoleGranted` events of this contract.
+///
+///         Locks belong to the controller that minted them. A lock is identified by the pair
+///         (controller, lockId): `mintLocked` files it under the caller, and `release` and
+///         `reclaim` look only among the caller's own locks. A second controller therefore can
+///         neither release nor reclaim another controller's lock (for it, that id is simply not
+///         LOCKED), and it cannot take an id first to block the other one: the same `lockId`
+///         under two controllers names two unrelated locks. Each controller keeps choosing its
+///         own ids freely (TradeSettlement uses `subjectOf(orderId, milestoneId)` unchanged).
 ///
 ///         Emergency pause. PAUSER_ROLE pauses; only the default admin unpauses. While paused every
 ///         token movement reverts — transfers, `mintLocked`, `release`, `requestRedemption`,
@@ -36,34 +57,28 @@ import {IEDSD, IHolderVerifier} from "../interfaces/IEDSD.sol";
 ///         (returns escrowed tokens to the holder who sent them). The pause is enforced in
 ///         `_update`; the two exceptions call `_move`, the unpaused core of `_update`, directly,
 ///         and nothing else does.
-contract EDSD is ERC20, AccessControlDefaultAdminRules, Pausable, IEDSD {
+contract EDSD is ERC20, PermanentAdmin, Pausable, IEDSD {
     // ─── Roles ──────────────────────────────────────────────────────────────────
-    /// @notice May call `mintLocked`, `release` and `reclaim` (the settlement contract).
+    /// @notice May call `mintLocked`, and `release` and `reclaim` on the locks it minted itself
+    ///         (the settlement contract). Granted and revoked by the default admin, at once.
     bytes32 public constant CONTROLLER_ROLE = keccak256("CONTROLLER_ROLE");
     /// @notice May call `settleRedemption` and `rejectRedemption`.
     bytes32 public constant REDEEMER_ROLE = keccak256("REDEEMER_ROLE");
-    /// @notice May call `pause` (a fast "guardian" key). Cannot unpause.
+    /// @notice May call `pause` (a fast "guardian" key). Cannot unpause. Granted and revoked by
+    ///         the default admin.
     bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
-
-    // ─── Errors ─────────────────────────────────────────────────────────────────
-    error ZeroAddress();
-    error ZeroAmount();
-    error ZeroLockId();
-    error ZeroReference();
-    /// @dev The token contract itself cannot hold a lock or receive a fee.
-    error InvalidRecipient(address account);
-    error LockIdAlreadyUsed(bytes32 lockId);
-    error LockNotLocked(bytes32 lockId, LockState state);
-    error LengthMismatch(uint256 recipients, uint256 amounts);
-    error FeesExceedAmount(uint256 feeTotal, uint256 amount);
-    /// @dev A debit would dip into the locked part of `holder`'s balance.
-    error InsufficientFreeBalance(address holder, uint256 free, uint256 needed);
-    error RedemptionNotPending(uint256 redemptionId, RedemptionState state);
-    error HolderNotVerified(address holder);
 
     // ─── State ──────────────────────────────────────────────────────────────────
     mapping(address => uint256) private _locked;
-    mapping(bytes32 => Lock) private _locks;
+    /// @dev A lock as stored. Its controller is the first key of `_locks`, so binding a lock to
+    ///      its controller costs no storage.
+    struct LockData {
+        address holder;
+        LockState state;
+        uint256 amount;
+    }
+
+    mapping(address controller => mapping(bytes32 lockId => LockData)) private _locks;
     mapping(uint256 => Redemption) private _redemptions;
 
     /// @inheritdoc IEDSD
@@ -80,7 +95,7 @@ contract EDSD is ERC20, AccessControlDefaultAdminRules, Pausable, IEDSD {
     address public holderVerifier;
     /// @dev True only while `requestRedemption` moves EDSD into escrow.
     bool private _escrowing;
-    /// @notice Number of redemption requests ever made; also the id of the latest one.
+    /// @inheritdoc IEDSD
     uint256 public redemptionCount;
 
     /// @param admin      The default admin (grants the other roles, sets the verifier, unpauses).
@@ -93,7 +108,7 @@ contract EDSD is ERC20, AccessControlDefaultAdminRules, Pausable, IEDSD {
     {}
 
     /// @notice EDSD uses 6 decimals.
-    function decimals() public pure override returns (uint8) {
+    function decimals() public pure override(ERC20, IEDSD) returns (uint8) {
         return 6;
     }
 
@@ -111,7 +126,8 @@ contract EDSD is ERC20, AccessControlDefaultAdminRules, Pausable, IEDSD {
         if (lockId == bytes32(0)) revert ZeroLockId();
         if (paymentRef == bytes32(0)) revert ZeroReference();
 
-        Lock storage l = _locks[lockId];
+        // The caller's own namespace: an id used by another controller is not "used" here.
+        LockData storage l = _locks[msg.sender][lockId];
         if (l.state != LockState.NONE) revert LockIdAlreadyUsed(lockId);
 
         l.holder = holder;
@@ -124,13 +140,14 @@ contract EDSD is ERC20, AccessControlDefaultAdminRules, Pausable, IEDSD {
         _locked[holder] += amount;
         totalLocked += amount;
 
-        emit LockedMint(lockId, holder, amount, paymentRef);
+        emit LockedMint(lockId, holder, amount, paymentRef, msg.sender);
     }
 
     /// @inheritdoc IEDSD
-    /// @dev Fees move with the internal `_transfer`, so the holder needs no allowance. A zero
-    ///      fee amount is skipped. A fee whose recipient is the holder is a self-transfer: it is
-    ///      counted in `feeTotal` but stays with the holder.
+    /// @dev Only the controller that minted the lock: the lock is looked up among the caller's
+    ///      own. Fees move with the internal `_transfer`, so the holder needs no allowance. A zero
+    ///      fee amount is skipped (its recipient is still checked). A recipient equal to the
+    ///      holder reverts with FeeRecipientIsHolder, whatever the amount.
     function release(bytes32 lockId, address[] calldata feeRecipients, uint256[] calldata feeAmounts)
         external
         onlyRole(CONTROLLER_ROLE)
@@ -141,7 +158,7 @@ contract EDSD is ERC20, AccessControlDefaultAdminRules, Pausable, IEDSD {
             revert LengthMismatch(feeRecipients.length, feeAmounts.length);
         }
 
-        Lock storage l = _locks[lockId];
+        LockData storage l = _locks[msg.sender][lockId];
         if (l.state != LockState.LOCKED) revert LockNotLocked(lockId, l.state);
 
         address holder = l.holder;
@@ -157,6 +174,7 @@ contract EDSD is ERC20, AccessControlDefaultAdminRules, Pausable, IEDSD {
             address recipient = feeRecipients[i];
             if (recipient == address(0)) revert ZeroAddress();
             if (recipient == address(this)) revert InvalidRecipient(recipient);
+            if (recipient == holder) revert FeeRecipientIsHolder(holder);
             uint256 fee = feeAmounts[i];
             if (fee == 0) continue;
             feeTotal += fee;
@@ -165,16 +183,17 @@ contract EDSD is ERC20, AccessControlDefaultAdminRules, Pausable, IEDSD {
         }
 
         net = amount - feeTotal;
-        emit Released(lockId, holder, amount, feeTotal, net);
+        emit Released(lockId, holder, amount, feeTotal, net, msg.sender);
     }
 
     /// @inheritdoc IEDSD
-    /// @dev Works while paused: the burn goes through `_move`, not `_update`.
+    /// @dev Only the controller that minted the lock. Works while paused: the burn goes through
+    ///      `_move`, not `_update`.
     /// @param refundRef Reference of the off-chain refund; must be non-zero.
     function reclaim(bytes32 lockId, bytes32 refundRef) external onlyRole(CONTROLLER_ROLE) {
         if (refundRef == bytes32(0)) revert ZeroReference();
 
-        Lock storage l = _locks[lockId];
+        LockData storage l = _locks[msg.sender][lockId];
         if (l.state != LockState.LOCKED) revert LockNotLocked(lockId, l.state);
 
         address holder = l.holder;
@@ -190,7 +209,7 @@ contract EDSD is ERC20, AccessControlDefaultAdminRules, Pausable, IEDSD {
         // pause is skipped. `holder` is never zero (mintLocked refuses it).
         _move(holder, address(0), amount);
 
-        emit Reclaimed(lockId, holder, amount, refundRef);
+        emit Reclaimed(lockId, holder, amount, refundRef, msg.sender);
     }
 
     // ─── Redemption ─────────────────────────────────────────────────────────────
@@ -289,8 +308,15 @@ contract EDSD is ERC20, AccessControlDefaultAdminRules, Pausable, IEDSD {
     }
 
     /// @inheritdoc IEDSD
-    function getLock(bytes32 lockId) external view returns (Lock memory) {
-        return _locks[lockId];
+    function getLock(address controller, bytes32 lockId) external view returns (Lock memory) {
+        LockData storage l = _locks[controller][lockId];
+        // The controller is reported only for a lock that exists, so an unknown pair is all zero.
+        return Lock({
+            controller: l.state == LockState.NONE ? address(0) : controller,
+            holder: l.holder,
+            amount: l.amount,
+            state: l.state
+        });
     }
 
     /// @inheritdoc IEDSD

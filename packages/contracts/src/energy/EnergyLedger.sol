@@ -12,21 +12,6 @@ import {IEnergyLedger} from "../interfaces/IEnergyLedger.sol";
 ///         nobody, the admin included, can mint, consume or re-point the ledger.
 /// @dev Not upgradeable. Makes no external calls, so it has no reentrancy surface.
 contract EnergyLedger is IEnergyLedger {
-    // ─── Errors ─────────────────────────────────────────────────────────────────
-    error ZeroAddress();
-    error NotAdmin(address caller);
-    error NotApplication(address caller);
-    error ApplicationAlreadySet();
-    error ZeroDeviceId();
-    error ZeroRecordId();
-    error ZeroReason();
-    error ZeroUnits();
-    error InvalidWindow(uint64 windowStart, uint64 windowEnd);
-    error InvalidKWh(uint256 kWh);
-    error WindowAlreadyMinted(bytes32 deviceId, uint64 windowStart, uint64 windowEnd, uint256 entryId);
-    error RecordAlreadyUsed(bytes32 recordId, uint256 entryId);
-    error InsufficientBalance(address producer, uint256 available, uint256 required);
-
     // ─── Storage layout ─────────────────────────────────────────────────────────
     /// @dev An Entry as stored: four slots. The id is the mapping key and the units are
     ///      kWh / 10, so neither is stored.

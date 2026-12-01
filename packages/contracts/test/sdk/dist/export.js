@@ -29,7 +29,13 @@ class ExporterClient extends base_1.ContractClient {
     async messenger() {
         return this.view("MESSENGER");
     }
-    /** Bounds of `minGasLimit` for the three messages (constants, cached). */
+    /**
+     * Bounds of `minGasLimit` for the three messages. They are read from the exporter itself
+     * (its constants `MIN_RECORD_GAS_LIMIT`, `MIN_STATUS_GAS_LIMIT`, `MIN_ATTESTORS_GAS_LIMIT`,
+     * `MAX_GAS_LIMIT`), once per client: the SDK hard-codes none of them, so the floors of the
+     * deployed exporter are the ones used as defaults by `exportRecord`, `exportStatus` and
+     * `exportAttestors`.
+     */
     async gasLimits() {
         if (!this.cachedLimits) {
             const [minRecord, minStatus, minAttestors, max] = await Promise.all(["MIN_RECORD_GAS_LIMIT", "MIN_STATUS_GAS_LIMIT", "MIN_ATTESTORS_GAS_LIMIT", "MAX_GAS_LIMIT"].map((m) => this.view(m)));
@@ -50,7 +56,71 @@ class ExporterClient extends base_1.ContractClient {
     async lastExportedStatus(recordId) {
         return Number(await this.view("lastExportedStatus", recordId));
     }
+    /**
+     * True if the record was exported and the status carried by the latest message for it differs
+     * from the gate's current status: it was revoked on L2 after its last export and nobody has
+     * sent the revocation yet. False for a record that was never exported and for an unknown id.
+     * (This compares with what was SENT from L2; whether the message was relayed on L1 is
+     * `MirrorClient.lastNonce(recordId)` against `exportCount(recordId)`.)
+     */
+    async isStatusStale(recordId) {
+        return this.view("isStatusStale", recordId);
+    }
+    /**
+     * Ids of the records exported between `fromBlock` and `toBlock`, each once, in the order of
+     * their first export: read from the exporter's `RecordExported` events.
+     */
+    async exportedRecords(fromBlock = 0, toBlock = "latest") {
+        const provider = this.runner.provider;
+        if (!provider)
+            throw new Error("the runner has no provider");
+        const topic = this.contract.interface.getEvent("RecordExported").topicHash;
+        const logs = await provider.getLogs({ address: this.address, topics: [topic], fromBlock, toBlock });
+        const seen = new Set();
+        const ids = [];
+        for (const log of logs) {
+            const recordId = log.topics[1];
+            if (!seen.has(recordId)) {
+                seen.add(recordId);
+                ids.push(recordId);
+            }
+        }
+        return ids;
+    }
+    /**
+     * For a keeper: the exported records whose revocation has not been sent to L1 yet. Every
+     * record with a `RecordExported` event between `fromBlock` (default 0: give the exporter's
+     * deployment block on a long chain) and `toBlock` is asked `isStatusStale`; the stale ones are
+     * returned with the status last sent and the number of messages so far. Call `exportStatus`
+     * for each (see `exportStaleStatuses`).
+     */
+    async staleRecords(fromBlock = 0, toBlock = "latest") {
+        const ids = await this.exportedRecords(fromBlock, toBlock);
+        const stale = await Promise.all(ids.map((id) => this.isStatusStale(id)));
+        const out = [];
+        for (let i = 0; i < ids.length; i++) {
+            if (!stale[i])
+                continue;
+            const [lastExportedStatus, exportCount] = await Promise.all([
+                this.lastExportedStatus(ids[i]),
+                this.exportCount(ids[i]),
+            ]);
+            out.push({ recordId: ids[i], lastExportedStatus, exportCount });
+        }
+        return out;
+    }
     // ─── Writes ─────────────────────────────────────────────────────────────────
+    /**
+     * Keeper: send the current status of every stale record found by `staleRecords` (one
+     * `exportStatus` transaction each, in order). Returns the results; stops at the first revert.
+     */
+    async exportStaleStatuses(fromBlock = 0, toBlock = "latest", minGasLimit) {
+        const results = [];
+        for (const record of await this.staleRecords(fromBlock, toBlock)) {
+            results.push(await this.exportStatus(record.recordId, minGasLimit));
+        }
+        return results;
+    }
     /** Deployer, once: fix the address of the mirror on L1. */
     async setMirror(mirror) {
         return this.send("setMirror", mirror);
@@ -73,7 +143,10 @@ class ExporterClient extends base_1.ContractClient {
             nonce: Number(e.args.nonce),
         };
     }
-    /** Anyone: send only the current status of an already exported record (the cheap way to propagate a revocation). */
+    /**
+     * Anyone, for any record that was exported, at any time: send only its current status (the
+     * cheap way to propagate a revocation). `minGasLimit` defaults to the exporter's minimum.
+     */
     async exportStatus(recordId, minGasLimit) {
         const gas = minGasLimit ?? (await this.gasLimits()).minStatus;
         const tx = await this.send("exportStatus", recordId, gas);
@@ -160,7 +233,11 @@ class MirrorClient extends base_1.ContractClient {
     async recordVersionOf(recordId) {
         return Number(await this.view("recordVersionOf", recordId));
     }
-    /** The mirrored record of (appId, subject) with the latest `verifiedAt`; zero if none. Check its status. */
+    /**
+     * The mirrored record of (appId, subject): among the mirrored records of the subject with the
+     * highest `verifiedAt`, the single VALID one if there is exactly one, else the lowest record
+     * id; zero if none. Check its status.
+     */
     async recordOf(appId, subject) {
         return this.view("recordOf", appId, subject);
     }

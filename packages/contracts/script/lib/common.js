@@ -1,5 +1,9 @@
 // Shared by script/Deploy.s.js and script/demo.js: identifiers of the trade and energy applications,
 // where the address file lives, and EIP-712 attestation signing. Not a runnable script.
+//
+// Every schema here is on a SHARED ("global") fact type. For those the network (EDMA) must
+// register each (fact type, purpose) pair before a schema can use it, and must approve each
+// attestor for the fact type in addition to the application admitting it.
 const fs = require("fs");
 const path = require("path");
 const { ethers } = require("ethers");
@@ -43,6 +47,11 @@ const SCHEMA_ROLES = {
 
 const MAX_AGE_SECONDS = 3600;
 
+/// (fact type, purpose) pairs of the trade schemas: the network registers each before setSchema.
+const TRADE_FACT_PURPOSES = Object.keys(SCHEMA_IDS).map((name) => ({
+  factTypeName: "BILL_OF_LADING", factType: FACT_TYPES.BILL_OF_LADING, purposeName: name, purpose: PURPOSES[name],
+}));
+
 // ── Energy application ──────────────────────────────────────────────────────────
 const ENERGY_APP_NAME = "EDMA Energy";
 const ENERGY_APP_ID = id("EDMA_ENERGY");
@@ -63,6 +72,30 @@ const ENERGY_SCHEMAS = {
   CLE_BIND: { roles: ["REGISTRY"], maxAgeSeconds: 86400, factType: "REGISTRY_SERIAL", purpose: "CLE_BIND" },
 };
 
+/// (fact type, purpose) pairs of the energy schemas.
+const ENERGY_FACT_PURPOSES = Object.values(ENERGY_SCHEMAS).map((s) => ({
+  factTypeName: s.factType, factType: ENERGY_FACT_TYPES[s.factType], purposeName: s.purpose, purpose: ENERGY_PURPOSES[s.purpose],
+}));
+
+// Registries whose serials EnergyApplication accepts (setRegistryAllowed) and energy programmes a
+// CLE may be labelled with (setEnergyProgramme). The deployment allows these by default; a
+// deployment can name its own lists (ENERGY_REGISTRIES / ENERGY_PROGRAMMES, see Deploy.s.js).
+const ENERGY_REGISTRIES = {
+  "I-REC": id("registry.I-REC"),
+  VERRA: id("registry.VERRA"),
+  "GOLD-STANDARD": id("registry.GOLD-STANDARD"),
+};
+const ENERGY_PROGRAMME_TYPES = { REC: id("REC"), "I-REC": id("I-REC"), GO: id("GO") };
+
+/// Names of the shared fact types an attestor holding `roleName` signs for: the fact types of
+/// every schema that requires the role. The network approves the attestor for exactly these.
+function tradeFactTypesOfRole(roleName) {
+  return Object.keys(SCHEMA_ROLES).some((n) => SCHEMA_ROLES[n].includes(roleName)) ? ["BILL_OF_LADING"] : [];
+}
+function energyFactTypesOfRole(roleName) {
+  return Array.from(new Set(Object.values(ENERGY_SCHEMAS).filter((s) => s.roles.includes(roleName)).map((s) => s.factType)));
+}
+
 // ── Demo attestors (local chains only) ──────────────────────────────────────────
 // Trade attestors are signers #1..#4 of the network. The energy attestors only sign (they never
 // send a transaction), so they need no funds: they are accounts #7..#9 of the well-known
@@ -80,9 +113,15 @@ const ENERGY_DEMO_ATTESTORS = [
   { who: "carbon verifier", signerIndex: 8, role: "VERIFIER", org: "org:demo-carbon-verifier" },
   { who: "certificate registry", signerIndex: 9, role: "REGISTRY", org: "org:demo-certificate-registry" },
 ];
-/// Chains where the demo attestors may be admitted and a mock EDM deployed: the local devnet
-/// (741) and the in-process Hardhat network (also 741 in hardhat.config.js; 31337 by default).
+// Used only by the demo (never admitted by the deployment): a customs broker the trade
+// application admits but the network does NOT approve for the shared BILL_OF_LADING fact type.
+const UNAPPROVED_DEMO_ATTESTOR = { who: "unapproved customs broker", signerIndex: 16, role: "CUSTOMS", org: "org:demo-unapproved-broker" };
+/// Chains where the demo attestors may be admitted, a mock EDM deployed, the admin be an EOA and
+/// the admin delay be zero: the local devnet (741) and the in-process Hardhat network (also 741
+/// in hardhat.config.js; 31337 by default). Everything else is treated as a public network.
 const LOCAL_CHAIN_IDS = [741, 31337];
+const TESTNET_CHAIN_ID = 7410;
+const MAINNET_CHAIN_ID = 7411;
 
 // OP Stack predeploy: L2CrossDomainMessenger.
 const L2_MESSENGER = "0x4200000000000000000000000000000000000007";
@@ -117,6 +156,7 @@ const ATTESTATION_TYPES = {
     { name: "povHash", type: "bytes32" },
     { name: "factHash", type: "bytes32" },
     { name: "role", type: "bytes32" },
+    { name: "consumer", type: "address" },
     { name: "issuedAt", type: "uint64" },
     { name: "expiresAt", type: "uint64" },
   ],
@@ -126,8 +166,12 @@ function gateDomain(chainId, gateAddress) {
   return { name: "EDMA PoV", version: "1", chainId, verifyingContract: gateAddress };
 }
 
-/// One PoVTypes.Attestation: `signer` signs `claim` as `role` for [issuedAt, expiresAt].
-async function signAttestation(signer, domain, claim, role, issuedAt, expiresAt) {
+/// One PoVTypes.Attestation: `signer` signs `claim` as `role` for [issuedAt, expiresAt], for
+/// `consumer`: the address that will call PoVGate.verify with it (TradeSettlement for a trade
+/// claim, EnergyApplication for an energy claim). A signature made for one consumer is worthless
+/// to any other. `issuedAt` must not be earlier than the block in which the attestor was admitted.
+async function signAttestation(signer, domain, claim, role, consumer, issuedAt, expiresAt) {
+  if (!ethers.isAddress(consumer)) throw new Error(`signAttestation: consumer is not an address: ${consumer}`);
   const signature = await signer.signTypedData(domain, ATTESTATION_TYPES, {
     appId: claim.appId,
     subject: claim.subject,
@@ -135,6 +179,7 @@ async function signAttestation(signer, domain, claim, role, issuedAt, expiresAt)
     povHash: claim.povHash,
     factHash: claim.factHash,
     role,
+    consumer,
     issuedAt,
     expiresAt,
   });
@@ -144,7 +189,10 @@ async function signAttestation(signer, domain, claim, role, issuedAt, expiresAt)
 module.exports = {
   id, APP_NAME, APP_ID, FACT_TYPES, ROLES, PURPOSES, SCHEMA_IDS, SCHEMA_ROLES, MAX_AGE_SECONDS,
   ENERGY_APP_NAME, ENERGY_APP_ID, ENERGY_FACT_TYPES, ENERGY_PURPOSES, ENERGY_ROLES, ENERGY_SCHEMA_IDS, ENERGY_SCHEMAS,
-  DEV_MNEMONIC, devWallet, TRADE_DEMO_ATTESTORS, ENERGY_DEMO_ATTESTORS, LOCAL_CHAIN_IDS, L2_MESSENGER,
+  TRADE_FACT_PURPOSES, ENERGY_FACT_PURPOSES, ENERGY_REGISTRIES, ENERGY_PROGRAMME_TYPES,
+  tradeFactTypesOfRole, energyFactTypesOfRole,
+  DEV_MNEMONIC, devWallet, TRADE_DEMO_ATTESTORS, ENERGY_DEMO_ATTESTORS, UNAPPROVED_DEMO_ATTESTOR,
+  LOCAL_CHAIN_IDS, TESTNET_CHAIN_ID, MAINNET_CHAIN_ID, L2_MESSENGER,
   REPO_ROOT, deploymentDirName, defaultAddressesPath, writeOut,
   ATTESTATION_TYPES, gateDomain, signAttestation,
 };

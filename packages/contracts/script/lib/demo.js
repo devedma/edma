@@ -6,15 +6,26 @@
 // The scenario, on an existing deployment (script/Deploy.s.js):
 //   trade    a $100,000 order with four milestones, funded as locked EDSD and released milestone
 //            by milestone through the PoV gate; every fee split between the treasury and the
-//            BurnReserve contract; two rejected claims (unfunded, wrong role) recorded on-chain
+//            BurnReserve contract; four rejected claims recorded on-chain (unfunded, wrong role,
+//            a signature made for another consumer, an attestor the network has not approved);
+//            the fee rate is changed after funding and the funded order keeps its own terms
 //   energy   a device registered, one meter window rejected and one verified through PoV, ETT
-//            minted to the producer, 100 ETT converted into one CLE certificate
-//   burn     the EDSD the reserve received is taken out in a buyback and covered by burning EDM
-//   export   when the exporter has a mirror: one PoV record (and its attestors) sent to L1
+//            minted to the producer, 100 ETT converted into one CLE certificate, a registry
+//            serial bound to it through PoV; a window before the device's validFrom and a
+//            non-canonical serial revert
+//   burn     the EDSD the reserve received is taken out in a buyback and covered by burning EDM;
+//            a buyback beyond the period cap and a close below the price bound revert
+//   export   when the exporter has a mirror: two PoV records (and their attestors) sent to L1,
+//            one of them then revoked on L2 and its new status sent after it
+//
+// Seven protections are shown live and asserted (summary.protections): each is either a verdict
+// recorded on-chain by a mined transaction, a revert of a call simulated against the live state
+// (eth_call; nothing is sent), or, for the fee terms, a mined settlement at the old rate.
 const { ethers: E } = require("ethers");
 const {
-  id, ROLES, PURPOSES, SCHEMA_IDS, SCHEMA_ROLES, ENERGY_ROLES, ENERGY_SCHEMA_IDS,
-  TRADE_DEMO_ATTESTORS, ENERGY_DEMO_ATTESTORS, devWallet, gateDomain, signAttestation,
+  id, ROLES, PURPOSES, SCHEMA_IDS, SCHEMA_ROLES, ENERGY_ROLES, ENERGY_SCHEMA_IDS, FACT_TYPES, ENERGY_FACT_TYPES,
+  ENERGY_REGISTRIES, ENERGY_PROGRAMME_TYPES, tradeFactTypesOfRole, energyFactTypesOfRole,
+  TRADE_DEMO_ATTESTORS, ENERGY_DEMO_ATTESTORS, UNAPPROVED_DEMO_ATTESTOR, devWallet, gateDomain, signAttestation,
 } = require("./common");
 const { povHashOf, billOfLadingFactHash, subjectOf, uniquenessKey } = require("./evidence");
 
@@ -45,6 +56,18 @@ const WINDOW_KWH = 1250n;
 const CLE_COUNT = 1n;
 // Buyback: the EDM bought with the EDSD the reserve received in this run (a made-up price).
 const EDM_BOUGHT = E.parseUnits("1000", 18);
+// The fee rate the admin switches to while the order is funded (and back): 1.00%.
+const CHANGED_RATE_BPS = 100;
+// The seven protections the demo must show, in the order of summary.protections.
+const PROTECTIONS = [
+  "signature made for another consumer",
+  "attestor not network-approved for a shared fact type",
+  "fee rate changed after funding",
+  "meter window before the device's validFrom",
+  "non-canonical registry serial",
+  "buyback beyond the period cap",
+  "buyback closed below the price bound",
+];
 
 const usd = (v) => {
   const [whole, frac] = E.formatUnits(v, 6).split(".");
@@ -143,6 +166,7 @@ async function runDemo(hre, deployment, options = {}) {
   const ledger = await ethers.getContractAt("OneClaimLedger", c.OneClaimLedger);
   const gate = await ethers.getContractAt("PoVGate", c.PoVGate);
   const edsd = await ethers.getContractAt("EDSD", c.EDSD);
+  const feeRouter = await ethers.getContractAt("FeeRouter", c.FeeRouter);
   const settlement = await ethers.getContractAt("TradeSettlement", c.TradeSettlement);
   const reserve = await ethers.getContractAt("BurnReserve", c.BurnReserve);
   const edm = await ethers.getContractAt("MockBridgedEDM", c.EDM); // ERC-20 surface + mint for the mock
@@ -150,7 +174,7 @@ async function runDemo(hre, deployment, options = {}) {
   const certificate = await ethers.getContractAt("EnergyCertificate", c.EnergyCertificate);
   const energyApp = await ethers.getContractAt("EnergyApplication", c.EnergyApplication);
   const exporter = await ethers.getContractAt("PoVExporter", c.PoVExporter);
-  const known = [settlement, edsd, gate, registry, ledger, reserve, energyApp, energyLedger, certificate, exporter];
+  const known = [settlement, edsd, gate, registry, ledger, reserve, energyApp, energyLedger, certificate, exporter, feeRouter];
 
   const appId = await settlement.appId();
   const energyAppId = await energyApp.appId();
@@ -169,10 +193,43 @@ async function runDemo(hre, deployment, options = {}) {
   if (!(await edsd.hasRole(await edsd.REDEEMER_ROLE(), deployer.address))) {
     throw new Error(`${deployer.address} is not a redeemer of EDSD`);
   }
+  // The demo changes the fee rate and back, admits and approves attestors and revokes a record:
+  // it needs the admin of FeeRouter, the network admin and the owner of both applications.
+  if (!(await feeRouter.hasRole(await feeRouter.DEFAULT_ADMIN_ROLE(), deployer.address))) {
+    throw new Error(`${deployer.address} is not the admin of FeeRouter`);
+  }
+  if (!same(await registry.networkAdmin(), deployer.address)) {
+    throw new Error(`${deployer.address} is not the network admin of PoVRegistry`);
+  }
+  for (const [name, app] of [["trade", appId], ["energy", energyAppId]]) {
+    if (!same(await registry.applicationOwner(app), deployer.address)) {
+      throw new Error(`${deployer.address} is not the owner of the ${name} application`);
+    }
+  }
+  const FEE_MILESTONE = await feeRouter.FEE_MILESTONE();
+  const programmeType = ENERGY_PROGRAMME_TYPES.REC;
+  const serialRegistryId = ENERGY_REGISTRIES["I-REC"];
+  if (!(await energyApp.energyProgrammeAllowed(programmeType))) {
+    throw new Error("EnergyApplication does not allow the energy programme REC (setEnergyProgramme) — deploy again");
+  }
+  if (!(await energyApp.registryAllowed(serialRegistryId))) {
+    throw new Error("EnergyApplication does not allow the registry I-REC (setRegistryAllowed) — deploy again");
+  }
 
   // Attestor keys: public development keys (see lib/common.js). They only sign.
-  const tradeAttestors = TRADE_DEMO_ATTESTORS.map((a) => ({ ...a, wallet: devWallet(a.signerIndex), roleId: ROLES[a.role], app: appId, appName: "trade" }));
-  const energyAttestors = ENERGY_DEMO_ATTESTORS.map((a) => ({ ...a, wallet: devWallet(a.signerIndex), roleId: ENERGY_ROLES[a.role], app: energyAppId, appName: "energy" }));
+  const tradeAttestors = TRADE_DEMO_ATTESTORS.map((a) => ({
+    ...a, wallet: devWallet(a.signerIndex), roleId: ROLES[a.role], app: appId, appName: "trade",
+    factTypes: tradeFactTypesOfRole(a.role).map((n) => [n, FACT_TYPES[n]]),
+  }));
+  const energyAttestors = ENERGY_DEMO_ATTESTORS.map((a) => ({
+    ...a, wallet: devWallet(a.signerIndex), roleId: ENERGY_ROLES[a.role], app: energyAppId, appName: "energy",
+    factTypes: energyFactTypesOfRole(a.role).map((n) => [n, ENERGY_FACT_TYPES[n]]),
+  }));
+  // Admitted by the trade application, never approved by the network (see step 6d).
+  const unapproved = {
+    ...UNAPPROVED_DEMO_ATTESTOR, wallet: devWallet(UNAPPROVED_DEMO_ATTESTOR.signerIndex),
+    roleId: ROLES[UNAPPROVED_DEMO_ATTESTOR.role], app: appId, appName: "trade", factTypes: [],
+  };
   const byRole = (list, role) => list.find((a) => a.role === role).wallet;
   const titleAgent = byRole(tradeAttestors, "TITLE");
   const customsBroker = byRole(tradeAttestors, "CUSTOMS");
@@ -180,6 +237,7 @@ async function runDemo(hre, deployment, options = {}) {
   const qaLab = byRole(tradeAttestors, "QA_LAB");
   const meterOperator = byRole(energyAttestors, "METER_OPERATOR");
   const carbonVerifier = byRole(energyAttestors, "VERIFIER");
+  const certificateRegistry = byRole(energyAttestors, "REGISTRY");
 
   // Fresh per run: order, bill of lading, supplier, transfer recipient, device, producer.
   const head = await ethers.provider.getBlock("latest");
@@ -213,7 +271,7 @@ async function runDemo(hre, deployment, options = {}) {
   line(`  operator         ${deployer.address}  (signer #0, also application owner and redeemer)`);
   line(`  supplier         ${supplier.address}  (fresh random wallet, used for nothing else)`);
   line(`  producer         ${producer.address}  (fresh random wallet, owner of the demo device)`);
-  line(`  recipient        ${recipient}  (fresh random address, receives a transfer in step 8)`);
+  line(`  recipient        ${recipient}  (fresh random address, receives a transfer in step 9)`);
   line(`  treasury         ${treasury}`);
   line(`  order id         ${orderId}`);
   line(`  bill of lading   ${billOfLading.id}  → factHash ${factHash}`);
@@ -265,14 +323,26 @@ async function runDemo(hre, deployment, options = {}) {
     povHash: povHashOf(evidenceOf(name)),
     factHash,
   });
-  /// Sign `claim` with each [signer, roleId]; issuedAt = latest block timestamp, expiresAt = +1h.
-  const attest = async (claim, signerRoles) => {
+  /// The contract that calls PoVGate.verify for a claim of each application: attestations are
+  /// signed for it and for nobody else.
+  const consumerOf = (claim) => (claim.appId === energyAppId ? c.EnergyApplication : c.TradeSettlement);
+  /// Sign `claim` with each [signer, roleId] for `consumer` (default: the application's own
+  /// contract); issuedAt = latest block timestamp, expiresAt = +1h.
+  const attest = async (claim, signerRoles, consumer = consumerOf(claim)) => {
     const now = (await ethers.provider.getBlock("latest")).timestamp;
     const out = [];
     for (const [signer, roleId] of signerRoles) {
-      out.push(await signAttestation(signer, domain, claim, roleId, now, now + ATTESTATION_TTL));
+      out.push(await signAttestation(signer, domain, claim, roleId, consumer, now, now + ATTESTATION_TTL));
     }
     return out;
+  };
+  // The protections shown live: name → { kind, observed, ... }. kind is "recorded" (a verdict in
+  // a mined transaction), "revert" (a call simulated against the live state) or "unchanged".
+  const protections = [];
+  const protection = (name, kind, ok, detail, extra = {}) => {
+    if (!PROTECTIONS.includes(name)) throw new Error(`unknown protection: ${name}`);
+    protections.push({ name, kind, ok: Boolean(ok), detail, ...extra });
+    expect(`protection shown: ${name}`, ok, detail);
   };
   /// Submit a settlement and read its verdict from the events of the mined transaction.
   const settleTx = async (label, name, claim, attestations) => {
@@ -300,8 +370,8 @@ async function runDemo(hre, deployment, options = {}) {
   const rejected = [];
 
   // ── 1 ─────────────────────────────────────────────────────────────────────
-  step("Attestors: four for trade, three for energy, one organisation each");
-  for (const a of [...tradeAttestors, ...energyAttestors]) {
+  step("Attestors: four for trade, three for energy, one organisation each; one more the network has not approved");
+  for (const a of [...tradeAttestors, ...energyAttestors, unapproved]) {
     const address = a.wallet.address;
     const info = await registry.getAttestor(a.app, address);
     if (Number(info.status) === 0) {
@@ -318,7 +388,17 @@ async function runDemo(hre, deployment, options = {}) {
     if (!(await registry.hasRole(a.app, address, a.roleId))) {
       throw new Error(`${a.who} ${address} is admitted without the ${a.role} role — cannot run the demo`);
     }
+    // Every schema is on a shared fact type: the network must approve the attestor for it too.
+    for (const [factTypeName, factType] of a.factTypes) {
+      if (!(await registry.isFactTypeAttestor(factType, address))) {
+        await send(`network approval: ${a.who} for the shared fact type ${factTypeName}`, registry.setFactTypeAttestor(factType, address, true));
+      }
+    }
   }
+  if (await registry.isFactTypeAttestor(FACT_TYPES.BILL_OF_LADING, unapproved.wallet.address)) {
+    throw new Error(`${unapproved.who} ${unapproved.wallet.address} is network-approved for BILL_OF_LADING — it must not be`);
+  }
+  line(`   · ${unapproved.who} ${unapproved.wallet.address}: admitted by the trade application, NOT approved by the network for BILL_OF_LADING`);
   const signersOf = {
     ON_BOARD: [[titleAgent, ROLES.TITLE]],
     CUSTOMS: [[customsBroker, ROLES.CUSTOMS]],
@@ -358,7 +438,19 @@ async function runDemo(hre, deployment, options = {}) {
   // ── 4 ─────────────────────────────────────────────────────────────────────
   step("Fund the order: $100,000 minted as LOCKED EDSD in the supplier's wallet");
   const paymentRef = id(`payment:SWIFT-MT103:${runTag}`);
+  const termsAtStart = await feeRouter.feeTerms(corridorId, FEE_MILESTONE);
   await send(`fundOrder  paymentRef ${short(paymentRef)}`, settlement.fundOrder(orderId, paymentRef));
+  const fixedTerms = await settlement.feeTermsOf(orderId);
+  line(`     fee terms fixed for this order at funding: ${(Number(fixedTerms.rateBps) / 100).toFixed(2)}% per milestone, at most ${Number(fixedTerms.cumulativeCapBps) / 100}% of the order`);
+  expect("the order's fee terms are fixed at funding and equal the router's at that moment",
+    fixedTerms.fixed_ && fixedTerms.rateBps === termsAtStart.rateBps && fixedTerms.cumulativeCapBps === termsAtStart.cumulativeCapBps);
+  {
+    const lock = await edsd.getLock(c.TradeSettlement, subjectOf(orderId, PURPOSES.ON_BOARD));
+    line(`     lock of ON_BOARD (controller TradeSettlement): ${usd(lock.amount)} EDSD held for ${lock.holder}`);
+    expect("the ON_BOARD tranche is a lock of TradeSettlement for the supplier",
+      same(lock.controller, c.TradeSettlement) && same(lock.holder, supplier.address) && lock.amount === (ORDER_TOTAL * 2000n) / 10_000n,
+      `controller ${lock.controller}, holder ${lock.holder}, amount ${lock.amount}`);
+  }
   {
     const b = await showBalances("supplier", supplier.address);
     expect("supplier holds 100,000 EDSD, all locked, 0 free", b.total === ORDER_TOTAL && b.locked === ORDER_TOTAL && b.free === 0n);
@@ -369,7 +461,7 @@ async function runDemo(hre, deployment, options = {}) {
     );
     line(`     transfer of 1 locked EDSD (simulated, not sent) reverts: ${reason}`);
   }
-  await send(`send ${ethers.formatEther(GAS_FUNDS)} ETH to the supplier for gas (used in step 8)`, deployer.sendTransaction({ to: supplier.address, value: GAS_FUNDS }));
+  await send(`send ${ethers.formatEther(GAS_FUNDS)} ETH to the supplier for gas (used in step 9)`, deployer.sendTransaction({ to: supplier.address, value: GAS_FUNDS }));
 
   // ── 5 ─────────────────────────────────────────────────────────────────────
   const results = {};
@@ -404,7 +496,7 @@ async function runDemo(hre, deployment, options = {}) {
   await settleMilestone("ON_BOARD");
 
   // ── 6 ─────────────────────────────────────────────────────────────────────
-  step("Two attempts that must NOT move money");
+  step("Four attempts that must NOT move money");
   {
     line("   (a) CUSTOMS submitted with the TITLE agent's signature (it does not hold the CUSTOMS role)");
     const claim = claimOf("CUSTOMS");
@@ -436,16 +528,101 @@ async function runDemo(hre, deployment, options = {}) {
     const claimedBy = await ledger.claimedBy(key);
     line(`     ledger.claimedBy(${short(key)}) = record ${short(claimedBy)}`);
     expect("ON_BOARD uniqueness key is claimed by its record", claimedBy === results.ON_BOARD.recordId);
+
+    /// A CUSTOMS settlement that the gate must fail with FAIL_SIG and `reason`, moving nothing.
+    const rejectedCustoms = async (label, what, attestations, reason) => {
+      const balancesBefore = await balances(supplier.address);
+      const r = await settleTx(label, "CUSTOMS", claim, attestations);
+      line(`     verdict: ${r.outcome} ${r.reason}  — recorded on-chain (PoVGate ClaimFailed: ${r.gateReason})`);
+      const balancesAfter = await balances(supplier.address);
+      const status = MILESTONE_STATUS[Number((await settlement.getMilestone(orderId, PURPOSES.CUSTOMS)).status)];
+      const ok = !r.settled && r.outcome === "FAIL_SIG" && r.reason === reason &&
+        balancesAfter.free === balancesBefore.free && balancesAfter.locked === balancesBefore.locked && status === "PENDING";
+      rejected.push({ what, outcome: r.outcome, reason: r.reason, txHash: r.txHash });
+      return { ok, r };
+    };
+
+    line("   (c) CUSTOMS signed by the genuine customs broker, but FOR ANOTHER CONSUMER (EnergyApplication)");
+    line("       An attestation names the one contract that may present it to the gate.");
+    {
+      const forOther = await attest(claim, signersOf.CUSTOMS, c.EnergyApplication);
+      const { ok, r } = await rejectedCustoms(
+        "settle CUSTOMS with the broker's signature made for EnergyApplication",
+        "trade: CUSTOMS signature made for another consumer", forOther, "E_SIG_INVALID"
+      );
+      protection("signature made for another consumer", "recorded", ok,
+        `expected FAIL_SIG E_SIG_INVALID and nothing moved, got ${r.outcome} ${r.reason}`,
+        { outcome: r.outcome, reason: r.reason, txHash: r.txHash, signedFor: c.EnergyApplication, presentedBy: c.TradeSettlement });
+    }
+
+    line(`   (d) CUSTOMS signed by ${unapproved.who}: admitted by the application with the CUSTOMS role,`);
+    line("       but not approved by the network for the shared fact type BILL_OF_LADING");
+    {
+      const { ok, r } = await rejectedCustoms(
+        "settle CUSTOMS signed by an attestor the network has not approved",
+        "trade: CUSTOMS signed by an attestor not network-approved for BILL_OF_LADING",
+        await attest(claim, [[unapproved.wallet, ROLES.CUSTOMS]]), "E_ATTESTOR_NOT_NETWORK_APPROVED"
+      );
+      protection("attestor not network-approved for a shared fact type", "recorded", ok,
+        `expected FAIL_SIG E_ATTESTOR_NOT_NETWORK_APPROVED and nothing moved, got ${r.outcome} ${r.reason}`,
+        { outcome: r.outcome, reason: r.reason, txHash: r.txHash, attestor: unapproved.wallet.address });
+    }
   }
 
   // ── 7 ─────────────────────────────────────────────────────────────────────
-  step("Settle CUSTOMS, ARRIVAL_QA (two attestors, two organisations) and DELIVERY");
-  await settleMilestone("CUSTOMS");
+  step("The admin changes the fee rate; the funded order keeps the terms fixed at funding");
+  {
+    const changedRate = Number(fixedTerms.rateBps) === CHANGED_RATE_BPS ? CHANGED_RATE_BPS / 2 : CHANGED_RATE_BPS;
+    await send(
+      `FeeRouter.setGlobalFee(MILESTONE_FEE, ${changedRate} bps, ${fixedTerms.cumulativeCapBps} bps)  — ${(Number(fixedTerms.rateBps) / 100).toFixed(2)}% → ${changedRate / 100}%`,
+      feeRouter.setGlobalFee(FEE_MILESTONE, changedRate, fixedTerms.cumulativeCapBps)
+    );
+    let settledAtOldRate = false;
+    let detail = "";
+    let customsTx = null;
+    try {
+      const routerNow = await feeRouter.feeTerms(corridorId, FEE_MILESTONE);
+      const orderNow = await settlement.feeTermsOf(orderId);
+      line(`     router now: ${Number(routerNow.rateBps) / 100}%   this order: still ${Number(orderNow.rateBps) / 100}% (fixed at funding)`);
+      const r = await settleMilestone("CUSTOMS");
+      customsTx = r.txHash;
+      const gross = results.CUSTOMS.gross;
+      const feeAtFixed = (gross * BigInt(fixedTerms.rateBps)) / 10_000n;
+      const feeAtChanged = (gross * BigInt(changedRate)) / 10_000n;
+      settledAtOldRate = Number(routerNow.rateBps) === changedRate && orderNow.rateBps === fixedTerms.rateBps &&
+        results.CUSTOMS.fee === feeAtFixed && results.CUSTOMS.fee !== feeAtChanged;
+      detail = `CUSTOMS fee ${usd(results.CUSTOMS.fee)} EDSD; at the fixed rate ${usd(feeAtFixed)}, at the changed rate it would be ${usd(feeAtChanged)}`;
+      line(`     ${detail}`);
+    } finally {
+      // Put the rate back whatever happened, so a later run starts from the deployed terms.
+      await send(
+        `FeeRouter.setGlobalFee(MILESTONE_FEE, ${fixedTerms.rateBps} bps, ${fixedTerms.cumulativeCapBps} bps)  — restored`,
+        feeRouter.setGlobalFee(FEE_MILESTONE, fixedTerms.rateBps, fixedTerms.cumulativeCapBps)
+      );
+    }
+    const restored = await feeRouter.feeTerms(corridorId, FEE_MILESTONE);
+    expect("the fee rate is restored", restored.rateBps === fixedTerms.rateBps && restored.cumulativeCapBps === fixedTerms.cumulativeCapBps);
+    protection("fee rate changed after funding", "unchanged", settledAtOldRate, detail,
+      { fixedRateBps: Number(fixedTerms.rateBps), changedRateBps: changedRate, fee: results.CUSTOMS ? results.CUSTOMS.fee.toString() : null, txHash: customsTx });
+  }
+
+  step("Settle ARRIVAL_QA (two attestors, two organisations) and DELIVERY");
   await settleMilestone("ARRIVAL_QA");
   await settleMilestone("DELIVERY");
   const order = await settlement.getOrder(orderId);
   line(`     order status: ${ORDER_STATUS[Number(order.status)]}  (fees charged ${usd(order.feesCharged)} EDSD)`);
   expect("order is COMPLETED", ORDER_STATUS[Number(order.status)] === "COMPLETED");
+  // Read now: the export step later revokes one of these records on purpose.
+  const allSettledAndValid = await (async () => {
+    if (ORDER_STATUS[Number(order.status)] !== "COMPLETED") return false;
+    for (const m of MILESTONES) {
+      const ms = await settlement.getMilestone(orderId, PURPOSES[m.name]);
+      if (MILESTONE_STATUS[Number(ms.status)] !== "SETTLED") return false;
+      if (ms.recordId !== results[m.name].recordId || !(await gate.isValid(ms.recordId))) return false;
+      if ((await ledger.claimedBy(results[m.name].uniquenessKey)) !== ms.recordId) return false;
+    }
+    return true;
+  })();
   const afterFees = { treasury: await edsd.balanceOf(treasury), burnReserve: await edsd.balanceOf(burnReserve) };
 
   // ── 8 ─────────────────────────────────────────────────────────────────────
@@ -475,21 +652,24 @@ async function runDemo(hre, deployment, options = {}) {
   }
   const deviceFile = { kind: "solar-plant", name: `EDMA demo plant ${runTag}`, nameplateWatts: DEVICE_MAX_POWER_WATTS, site: "AE-DXB" };
   const deviceMetadataHash = povHashOf(deviceFile);
-  await send(
-    `registerDevice ${short(deviceId)} → producer ${producer.address}, max power ${DEVICE_MAX_POWER_WATTS / 1000} kW`,
-    energyApp.registerDevice(deviceId, producer.address, deviceMetadataHash, DEVICE_MAX_POWER_WATTS)
-  );
-  // The last four whole hours that have already ended on this chain.
+  // The last four whole hours that have already ended on this chain. The device is in service
+  // from the start of that window: nothing before it can ever be minted for this device.
   const chainNow = (await ethers.provider.getBlock("latest")).timestamp;
   const windowEnd = Math.floor(chainNow / 3600) * 3600;
   const windowStart = windowEnd - WINDOW_SECONDS;
+  const deviceValidFrom = windowStart;
+  await send(
+    `registerDevice ${short(deviceId)} → producer ${producer.address}, max power ${DEVICE_MAX_POWER_WATTS / 1000} kW, valid from ${new Date(deviceValidFrom * 1000).toISOString()}`,
+    energyApp.registerDevice(deviceId, producer.address, deviceMetadataHash, DEVICE_MAX_POWER_WATTS, deviceValidFrom, ethers.ZeroHash)
+  );
   const meterEvidence = {
     schema: "ENERGY_METER_WINDOW_V1", deviceId, windowStart, windowEnd, kWh: WINDOW_KWH.toString(),
     readings: [{ register: "1.8.0", unit: "kWh", delta: WINDOW_KWH.toString() }],
   };
   const meterClaim = {
     appId: energyAppId,
-    subject: await energyApp.meterSubjectOf(deviceId, windowStart, windowEnd, WINDOW_KWH),
+    // the producer is part of what the meter operator signs: who receives the units
+    subject: await energyApp.meterSubjectOf(deviceId, producer.address, windowStart, windowEnd, WINDOW_KWH),
     schemaId: meterSchemaId,
     povHash: povHashOf(meterEvidence),
     factHash: await energyApp.meterFactOf(deviceId, windowStart, windowEnd),
@@ -516,7 +696,8 @@ async function runDemo(hre, deployment, options = {}) {
   };
   line(`     window [${new Date(windowStart * 1000).toISOString()}, ${new Date(windowEnd * 1000).toISOString()})  reading ${WINDOW_KWH} kWh`);
   {
-    line("   (a) the reading signed by the carbon verifier's key (it does not hold the METER_OPERATOR role)");
+    line("   (a) the reading signed by the carbon verifier's key (not approved by the network for METER_WINDOW,");
+    line("       and without the METER_OPERATOR role)");
     const r = await submitWindow(
       "submitMeterWindow signed by the carbon verifier as METER_OPERATOR",
       await attest(meterClaim, [[carbonVerifier, ENERGY_ROLES.METER_OPERATOR]])
@@ -524,9 +705,30 @@ async function runDemo(hre, deployment, options = {}) {
     line(`     verdict: ${r.outcome} ${r.reason}  — recorded on-chain (MeterWindowRejected), nothing minted`);
     expect("wrong-role meter window is rejected with FAIL_SIG", !r.minted && r.outcome === "FAIL_SIG", `got ${r.outcome} ${r.reason}`);
     expect("no ETT was minted by the rejected window", (await energyLedger.balanceOf(producer.address)) === 0n);
-    rejected.push({ what: "energy: meter window signed by a key without the METER_OPERATOR role", outcome: r.outcome, reason: r.reason, txHash: r.txHash });
+    rejected.push({ what: "energy: meter window signed by a key that is neither approved for METER_WINDOW nor a METER_OPERATOR", outcome: r.outcome, reason: r.reason, txHash: r.txHash });
   }
-  line("   (b) the same reading signed by the meter operator");
+  {
+    line("   (b) the four hours BEFORE the device's validFrom, correctly signed by the meter operator");
+    const earlyStart = windowStart - WINDOW_SECONDS;
+    const earlyClaim = {
+      appId: energyAppId,
+      subject: await energyApp.meterSubjectOf(deviceId, producer.address, earlyStart, windowStart, WINDOW_KWH),
+      schemaId: meterSchemaId,
+      povHash: povHashOf({ ...meterEvidence, windowStart: earlyStart, windowEnd: windowStart }),
+      factHash: await energyApp.meterFactOf(deviceId, earlyStart, windowStart),
+    };
+    const earlyAtt = await attest(earlyClaim, [[meterOperator, ENERGY_ROLES.METER_OPERATOR]]);
+    const reason = await mustRevert(
+      "meter window before validFrom",
+      () => energyApp.connect(deployer).submitMeterWindow.staticCall(deviceId, earlyStart, windowStart, WINDOW_KWH, 0, earlyClaim.povHash, earlyAtt),
+      known
+    );
+    line(`     simulated against the live state (not sent): reverts ${reason}`);
+    protection("meter window before the device's validFrom", "revert", reason.startsWith("WindowBeforeValidFrom("), `got ${reason}`,
+      { revert: reason, windowStart: earlyStart, validFrom: deviceValidFrom });
+    expect("nothing was minted for the early window", (await energyLedger.balanceOf(producer.address)) === 0n);
+  }
+  line("   (c) the same reading as (a), signed by the meter operator");
   const windowResult = await submitWindow(
     "submitMeterWindow  (attested by METER_OPERATOR)",
     await attest(meterClaim, [[meterOperator, ENERGY_ROLES.METER_OPERATOR]])
@@ -541,7 +743,6 @@ async function runDemo(hre, deployment, options = {}) {
   // ── 10 ────────────────────────────────────────────────────────────────────
   step("Energy: convert 100 ETT into one CLE certificate (1 MWh)");
   await send(`send ${ethers.formatEther(GAS_FUNDS)} ETH to the producer for gas`, deployer.sendTransaction({ to: producer.address, value: GAS_FUNDS }));
-  const programmeType = id("REC");
   const cleReceipt = await send(`producer mints ${CLE_COUNT} CLE (programme type REC, declared)`, energyApp.connect(producer).mintCLE(CLE_COUNT, programmeType));
   let cleTokenId = null;
   let cleConsumptionId = null;
@@ -555,9 +756,56 @@ async function runDemo(hre, deployment, options = {}) {
   }
   if (cleTokenId === null) throw new Error(`no CLEMinted event in ${cleReceipt.hash}`);
   const ettLeft = ettMinted - 100n * CLE_COUNT;
-  const cle = await certificate.getCertificate(cleTokenId);
+  let cle = await certificate.getCertificate(cleTokenId);
   line(`     certificate #${cleTokenId}: family CLE, quantity ${cle.quantity} ETT, owner ${await certificate.ownerOf(cleTokenId)}`);
   line(`     producer: ${await energyLedger.balanceOf(producer.address)} ETT left, ${await certificate.balanceOf(producer.address)} certificate(s)`);
+
+  // ── serial binding ────────────────────────────────────────────────────────
+  step("Energy: bind the certificate to its registry serial through PoV");
+  const serial = `IREC-AE-${head.number}-${head.timestamp}`; // canonical: 0-9, A-Z and '-' only
+  const badSerial = serial.toLowerCase().replace(/-/g, "/"); // what a registry export might look like
+  const bindEvidence = { schema: "ENERGY_CLE_BIND_V1", tokenId: cleTokenId.toString(), registry: "I-REC", serial, programme: "REC" };
+  const bindClaim = {
+    appId: energyAppId,
+    // the certificate's programme label is part of what the registry attestor signs
+    subject: await energyApp.bindSubjectOf(cleTokenId, serialRegistryId, serial, programmeType),
+    schemaId: await energyApp.serialBindSchemaId(),
+    povHash: povHashOf(bindEvidence),
+    factHash: await energyApp.bindFactOf(serialRegistryId, serial),
+  };
+  if (!same(bindClaim.schemaId, ENERGY_SCHEMA_IDS.CLE_BIND)) {
+    throw new Error(`EnergyApplication.serialBindSchemaId is ${bindClaim.schemaId}, not ENERGY_CLE_BIND_V1`);
+  }
+  const bindAttestations = await attest(bindClaim, [[certificateRegistry, ENERGY_ROLES.REGISTRY]]);
+  {
+    line(`   (a) the serial as written "${badSerial}" (lower case, slashes): not canonical`);
+    const reason = await mustRevert(
+      "bindSerial with a non-canonical serial",
+      () => energyApp.connect(deployer).bindSerial.staticCall(cleTokenId, serialRegistryId, badSerial, bindClaim.povHash, bindAttestations),
+      known
+    );
+    line(`     simulated against the live state (not sent): reverts ${reason}`);
+    line("     One serial has exactly one spelling on-chain (0-9, A-Z, '-'), so it cannot be issued twice under two spellings.");
+    protection("non-canonical registry serial", "revert",
+      reason.startsWith("SerialNotCanonical(") && !(await certificate.isCanonicalSerial(badSerial)) && (await certificate.isCanonicalSerial(serial)),
+      `got ${reason}`, { revert: reason, serial: badSerial });
+  }
+  line(`   (b) the canonical serial "${serial}", attested by the certificate registry`);
+  const bindReceipt = await send(`bindSerial #${cleTokenId} ← I-REC ${serial}  (attested by REGISTRY)`,
+    energyApp.connect(deployer).bindSerial(cleTokenId, serialRegistryId, serial, bindClaim.povHash, bindAttestations));
+  let bindRecordId = null;
+  let bindRejection = null;
+  for (const log of bindReceipt.logs) {
+    if (!same(log.address, c.EnergyApplication)) continue;
+    const ev = energyApp.interface.parseLog(log);
+    if (ev?.name === "CLESerialBound") bindRecordId = ev.args.recordId;
+    else if (ev?.name === "SerialBindRejected") bindRejection = `${OUTCOME[Number(ev.args.outcome)]} ${ev.args.reason}`;
+  }
+  if (!expect("the serial is bound", bindRecordId !== null, `got ${bindRejection}`)) {
+    throw new Error(`the serial was not bound: ${bindRejection}`);
+  }
+  line(`     PASS → PoV record ${short(bindRecordId)}; certificate #${cleTokenId} now carries ${serial}`);
+  cle = await certificate.getCertificate(cleTokenId);
 
   // ── 11 ────────────────────────────────────────────────────────────────────
   step("Buyback and burn: the reserve's EDSD buys EDM, which is destroyed on L2");
@@ -573,6 +821,31 @@ async function runDemo(hre, deployment, options = {}) {
       throw new Error(`buyback #${buybackId} is not this run's (another buyback was opened at the same time)`);
     }
     line(`     buyback #${buybackId} OPEN: ${usd(await reserve.edsdOutstanding())} EDSD outstanding, due ${new Date(Number(b.dueAt) * 1000).toISOString()}`);
+  }
+  {
+    // (a) The period cap: everything OPENED in the last period counts, closed or not.
+    const [cap, length, allowance, maxOne] = [await reserve.periodCap(), await reserve.periodLength(), await reserve.periodAllowance(), await reserve.maxBuybackAmount()];
+    const tooMuch = allowance + 1n;
+    line(`   (a) period cap ${usd(cap)} EDSD per ${Number(length) / 86400} days: ${usd(cap - allowance)} used, ${usd(allowance)} left`);
+    if (tooMuch > maxOne) {
+      protection("buyback beyond the period cap", "revert", false,
+        `not demonstrable on this configuration: the period allowance (${usd(allowance)}) is not below the most one buyback may take out (${usd(maxOne)})`);
+    } else {
+      const reason = await mustRevert("openBuyback beyond the period cap", () => reserve.openBuyback.staticCall(tooMuch, offRamp, id(`buyback-over-cap:${runTag}`)), known);
+      line(`     openBuyback of ${usd(tooMuch)} EDSD (simulated, not sent) reverts: ${reason}`);
+      protection("buyback beyond the period cap", "revert", reason === `PeriodCapExceeded(${cap - allowance}, ${tooMuch}, ${cap})`, `got ${reason}`,
+        { revert: reason, periodCap: cap.toString(), usedInPeriod: (cap - allowance).toString(), requested: tooMuch.toString() });
+    }
+    // (b) The price bound: a close must bring at least minEdmPerEdsd EDM for every EDSD taken out.
+    const minEdm = await reserve.minEdmFor(feesToReserve);
+    line(`   (b) price bound ${ethers.formatUnits(await reserve.minEdmPerEdsd(), 18)} EDM per EDSD: closing ${usd(feesToReserve)} EDSD needs at least ${ethers.formatUnits(minEdm, 18)} EDM`);
+    if (EDM_BOUGHT < minEdm) {
+      throw new Error(`the demo's purchase (${ethers.formatUnits(EDM_BOUGHT, 18)} EDM) is below the reserve's price bound (${ethers.formatUnits(minEdm, 18)} EDM); buyback #${buybackId} stays OPEN — cancel it with cancelBuyback`);
+    }
+    const reason = await mustRevert("closeBuyback below the price bound", () => reserve.closeBuyback.staticCall(buybackId, minEdm - 1n, purchaseRef), known);
+    line(`     closeBuyback with 1 base unit less (simulated, not sent) reverts: ${reason}`);
+    protection("buyback closed below the price bound", "revert", reason === `PriceAboveBound(${minEdm - 1n}, ${minEdm})`, `got ${reason}`,
+      { revert: reason, minEdm: minEdm.toString(), offered: (minEdm - 1n).toString() });
   }
   // The purchase happens off-chain. On the devnet the EDM is a mock whose "bridge" is the
   // deployer, so the bought EDM is minted; a real EDM must already be in the operator's wallet.
@@ -592,33 +865,76 @@ async function runDemo(hre, deployment, options = {}) {
   line(`     buyback #${buybackId} ${BUYBACK_STATE[Number(buyback.state)]}: ${ethers.formatUnits(buyback.edmBurned, 18)} EDM burned for ${usd(buyback.edsdAmount)} EDSD → ${ethers.formatUnits(buyback.priceE18, 18)} EDSD per EDM`);
 
   // ── 12 ────────────────────────────────────────────────────────────────────
-  step("Export a PoV record to Ethereum (L1)");
-  const exportInfo = { wired: false, mirror: null, recordId: null, recordHash: null, nonce: null, attestorsExported: false, mirroredOnL1: null, note: null };
+  step("Export PoV records to Ethereum (L1); revoke one and send its new status after it");
+  const exportInfo = {
+    wired: false, mirror: null, recordId: null, recordHash: null, nonce: null, attestorsExported: false, mirroredOnL1: null, note: null,
+    records: [], revoked: null,
+  };
   const mirrorAddr = await exporter.mirror();
   if (same(mirrorAddr, E.ZeroAddress)) {
-    const reason = await mustRevert("exportRecord without a mirror", () => exporter.exportRecord.staticCall(results.DELIVERY.recordId, 400_000), known);
+    const reason = await mustRevert("exportRecord without a mirror", () => exporter.exportRecord.staticCall(results.DELIVERY.recordId, 450_000), known);
     exportInfo.note = `skipped: the exporter has no mirror (exportRecord reverts ${reason})`;
     line(`   · ${exportInfo.note}`);
+    line("   · no record is revoked either: the revocation is shown only together with its export");
   } else {
-    const recordId = results.DELIVERY.recordId;
     const l2Messenger = await exporter.MESSENGER();
-    const recordHash = await gate.recordHash(recordId);
-    const r1 = await send(`exportRecord ${short(recordId)} (the DELIVERY record) → mirror ${mirrorAddr}`, exporter.exportRecord(recordId, await exporter.MIN_RECORD_GAS_LIMIT()));
-    const r2 = await send("exportAttestors (who signed, with roles)", exporter.exportAttestors(recordId, await exporter.MIN_ATTESTORS_GAS_LIMIT()));
     const viaMessenger = (r) => r.logs.some((log) => same(log.address, l2Messenger));
+    const [recordGas, attestorsGas, statusGas] = [await exporter.MIN_RECORD_GAS_LIMIT(), await exporter.MIN_ATTESTORS_GAS_LIMIT(), await exporter.MIN_STATUS_GAS_LIMIT()];
+    /// exportRecord + exportAttestors of one milestone's record.
+    const exportOne = async (name) => {
+      const recordId = results[name].recordId;
+      const recordHash = await gate.recordHash(recordId);
+      const r1 = await send(`exportRecord ${short(recordId)} (the ${name} record) → mirror ${mirrorAddr}`, exporter.exportRecord(recordId, recordGas));
+      const r2 = await send(`exportAttestors of the ${name} record (who signed, with roles)`, exporter.exportAttestors(recordId, attestorsGas));
+      const [attestors] = await gate.getRecordAttestors(recordId);
+      const info = {
+        milestone: name, recordId, recordHash, nonce: (await exporter.exportCount(recordId)).toString(), attestors: attestors.length,
+        txHash: r1.hash, attestorsTxHash: r2.hash, sentThroughMessenger: viaMessenger(r1) && viaMessenger(r2),
+        lastExportedStatus: RECORD_STATUS[Number(await exporter.lastExportedStatus(recordId))],
+      };
+      line(`     recordHash ${recordHash}, export nonce ${info.nonce}, ${info.attestors} attestor(s), through the L2 messenger ${l2Messenger}`);
+      exportInfo.records.push(info);
+      return info;
+    };
+    const delivery = await exportOne("DELIVERY");
+    const arrival = await exportOne("ARRIVAL_QA");
     Object.assign(exportInfo, {
-      wired: true, mirror: mirrorAddr, recordId, recordHash, nonce: (await exporter.exportCount(recordId)).toString(),
-      attestorsExported: true, l2Messenger, txHash: r1.hash, attestorsTxHash: r2.hash,
-      sentThroughMessenger: viaMessenger(r1) && viaMessenger(r2),
-      lastExportedStatus: RECORD_STATUS[Number(await exporter.lastExportedStatus(recordId))],
+      wired: true, mirror: mirrorAddr, recordId: delivery.recordId, recordHash: delivery.recordHash, nonce: delivery.nonce,
+      attestorsExported: true, l2Messenger, txHash: delivery.txHash, attestorsTxHash: delivery.attestorsTxHash,
+      sentThroughMessenger: delivery.sentThroughMessenger && arrival.sentThroughMessenger,
+      lastExportedStatus: delivery.lastExportedStatus,
     });
-    expect("the record export is counted once with status VALID", exportInfo.nonce === "1" && exportInfo.lastExportedStatus === "VALID");
-    expect("both exports went out through the L2 messenger", exportInfo.sentThroughMessenger);
-    line(`     recordHash ${recordHash}, export nonce ${exportInfo.nonce}, sent through the L2 messenger ${l2Messenger}`);
+    expect("each record export is counted once with status VALID",
+      exportInfo.records.every((r) => r.nonce === "1" && r.lastExportedStatus === "VALID"));
+    expect("all four exports went out through the L2 messenger", exportInfo.sentThroughMessenger);
+
+    // Revocation. The proof is withdrawn; what it released is not clawed back on-chain, and
+    // the fact stays spent: nobody can claim this bill of lading for ARRIVAL_QA again.
+    line("");
+    line("   The ARRIVAL_QA record is revoked by the application owner (demo: \"QA certificate withdrawn by the lab\")");
+    const revokedId = arrival.recordId;
+    const supplierBeforeRevoke = await balances(supplier.address);
+    const r3 = await send(`PoVGate.revoke ${short(revokedId)}`, gate.revoke(revokedId, "demo: QA certificate withdrawn by the lab"));
+    const staleAfterRevoke = await exporter.isStatusStale(revokedId);
+    line(`     gate: isValid = ${await gate.isValid(revokedId)};  exporter.isStatusStale = ${staleAfterRevoke} (L1 still believes VALID)`);
+    const r4 = await send("exportStatus (callable by anyone) → the mirror learns REVOKED", exporter.exportStatus(revokedId, statusGas));
+    const supplierAfterRevoke = await balances(supplier.address);
+    exportInfo.revoked = {
+      milestone: "ARRIVAL_QA", recordId: revokedId, reason: "demo: QA certificate withdrawn by the lab",
+      revokeTxHash: r3.hash, statusTxHash: r4.hash, nonce: (await exporter.exportCount(revokedId)).toString(),
+      staleBeforeStatusExport: staleAfterRevoke, staleAfterStatusExport: await exporter.isStatusStale(revokedId),
+      lastExportedStatus: RECORD_STATUS[Number(await exporter.lastExportedStatus(revokedId))],
+      gateStatus: RECORD_STATUS[Number((await gate.getRecord(revokedId)).status)],
+      keyStillClaimed: (await ledger.claimedBy(results.ARRIVAL_QA.uniquenessKey)) === revokedId,
+      milestoneStatus: MILESTONE_STATUS[Number((await settlement.getMilestone(orderId, PURPOSES.ARRIVAL_QA)).status)],
+      moneyUnchanged: supplierAfterRevoke.total === supplierBeforeRevoke.total && supplierAfterRevoke.locked === supplierBeforeRevoke.locked,
+      sentThroughMessenger: viaMessenger(r4),
+    };
+    line(`     status export nonce ${exportInfo.revoked.nonce}; the uniqueness key is still claimed by the revoked record: ${exportInfo.revoked.keyStillClaimed}`);
     if (options.l1Provider) {
       try {
         const mirror = (await ethers.getContractAt("PoVMirror", mirrorAddr)).connect(options.l1Provider);
-        exportInfo.mirroredOnL1 = await mirror.isKnown(recordId);
+        exportInfo.mirroredOnL1 = await mirror.isKnown(delivery.recordId);
       } catch (error) {
         exportInfo.mirroredOnL1 = null;
         line(`     ! could not read the mirror on L1: ${String(error?.shortMessage || error?.message || error).split("\n")[0]}`);
@@ -626,7 +942,7 @@ async function runDemo(hre, deployment, options = {}) {
     }
     exportInfo.note = exportInfo.mirroredOnL1
       ? "the record is already known to the mirror on L1"
-      : "sent from L2; it reaches the mirror only after the withdrawal is proven and finalised on L1 and the message relayed (not done by this demo)";
+      : "sent from L2; the five messages reach the mirror only after each withdrawal is proven and finalised on L1 and relayed (script/relay; not done by this demo)";
     line(`     ${exportInfo.note}`);
   }
 
@@ -697,7 +1013,8 @@ async function runDemo(hre, deployment, options = {}) {
   };
   // trade
   assertThat("sum of nets + fees = order total", sumNet + sumFee === ORDER_TOTAL && sumGross === ORDER_TOTAL, `${sumNet} + ${sumFee} vs ${ORDER_TOTAL}`);
-  assertThat("fees are 0.50% of the order: 500.00 EDSD", sumFee === (ORDER_TOTAL * 50n) / 10_000n, `${sumFee}`);
+  assertThat(`fees are ${(Number(fixedTerms.rateBps) / 100).toFixed(2)}% of the order: ${usd((ORDER_TOTAL * BigInt(fixedTerms.rateBps)) / 10_000n)} EDSD`,
+    sumFee === (ORDER_TOTAL * BigInt(fixedTerms.rateBps)) / 10_000n, `${sumFee}`);
   assertThat("treasury + burn reserve received = total fees, half each", treasuryDelta + burnDelta === sumFee && sumTreasury + sumBurn === sumFee && treasuryDelta === burnDelta, `${treasuryDelta} + ${burnDelta} vs ${sumFee}`);
   assertThat("order fees charged on-chain = total fees", order.feesCharged === sumFee);
   // On a chain with no other open order "total locked" is 0. If an earlier, interrupted run left
@@ -706,22 +1023,18 @@ async function runDemo(hre, deployment, options = {}) {
     after.supplier.locked === 0n && after.totalLocked === before.totalLocked, `supplier ${after.supplier.locked}, total ${after.totalLocked} vs ${before.totalLocked} before`);
   if (before.totalLocked === 0n) assertThat("total locked = 0 chain-wide", after.totalLocked === 0n);
   else line(`   ! total locked was already ${usd(before.totalLocked)} EDSD before this run (other open orders); chain-wide zero not asserted`);
-  assertThat("order is COMPLETED and every milestone SETTLED with a VALID PoV record", await (async () => {
-    if (ORDER_STATUS[Number(order.status)] !== "COMPLETED") return false;
-    for (const m of MILESTONES) {
-      const ms = await settlement.getMilestone(orderId, PURPOSES[m.name]);
-      if (MILESTONE_STATUS[Number(ms.status)] !== "SETTLED") return false;
-      if (ms.recordId !== results[m.name].recordId || !(await gate.isValid(ms.recordId))) return false;
-      if ((await ledger.claimedBy(results[m.name].uniquenessKey)) !== ms.recordId) return false;
-    }
-    return true;
-  })());
+  assertThat("order is COMPLETED and every milestone SETTLED with a VALID PoV record (read when the order completed)", allSettledAndValid);
+  assertThat(`every milestone paid the fee fixed at funding (${(Number(fixedTerms.rateBps) / 100).toFixed(2)}%), also the one settled while the router said otherwise`,
+    MILESTONES.every((m) => results[m.name].fee === (results[m.name].gross * BigInt(fixedTerms.rateBps)) / 10_000n));
   assertThat("four distinct uniqueness keys from ONE bill of lading (fact + purpose)", new Set(MILESTONES.map((m) => results[m.name].uniquenessKey)).size === 4);
   assertThat("supplier ends with 0 EDSD; recipient holds the transfer", after.supplier.total === 0n && after.recipient === TRANSFER_AMOUNT);
   assertThat("total supply changed by minted − redeemed", supplyDelta === ORDER_TOTAL - redeemAmount, `${supplyDelta} vs ${ORDER_TOTAL - redeemAmount}`);
   assertThat("exactly 4 receipts were added", (await settlement.receiptCount()) - before.receiptCount === 4n);
-  assertThat("exactly 5 PoV records were added (4 milestones + 1 meter window)", (await gate.recordCount()) - before.recordCount === 5n);
-  assertThat("three rejected claims were recorded on-chain and moved nothing", rejected.length === 3 && rejected.every((r) => r.outcome !== "PASS"));
+  assertThat("exactly 6 PoV records were added (4 milestones + 1 meter window + 1 serial binding)", (await gate.recordCount()) - before.recordCount === 6n);
+  assertThat("five rejected claims were recorded on-chain and moved nothing", rejected.length === 5 && rejected.every((r) => r.outcome !== "PASS"));
+  assertThat(`all ${PROTECTIONS.length} protections were shown live: ${PROTECTIONS.join("; ")}`,
+    PROTECTIONS.every((name) => protections.filter((p) => p.name === name).length === 1 && protections.find((p) => p.name === name).ok),
+    protections.filter((p) => !p.ok).map((p) => `${p.name} — ${p.detail}`).join("; ") || "one was not reached");
   // energy
   assertThat(`producer holds ${ettLeft} ETT: ${ettMinted} minted for ${WINDOW_KWH} kWh, ${100n * CLE_COUNT} consumed`,
     after.ettProducer === ettLeft && after.ettMintedProducer === ettMinted && after.ettConsumedProducer === 100n * CLE_COUNT,
@@ -734,6 +1047,15 @@ async function runDemo(hre, deployment, options = {}) {
     return entry.recordId === windowResult.recordId && entry.kWh === WINDOW_KWH && same(entry.producer, producer.address) &&
       (await gate.isValid(windowResult.recordId)) && rec.appId === energyAppId && same(rec.consumer, c.EnergyApplication);
   })());
+  assertThat(`the certificate carries the canonical serial ${serial} of the I-REC registry, bound by a VALID PoV record`, await (async () => {
+    const rec = await gate.getRecord(bindRecordId);
+    return cle.serial === serial && same(cle.registryId, serialRegistryId) && same(cle.bindRecordId, bindRecordId) &&
+      same(cle.programmeType, programmeType) && (await certificate.tokenOfSerial(serialRegistryId, serial)) === cleTokenId &&
+      (await gate.isValid(bindRecordId)) && rec.appId === energyAppId && same(rec.consumer, c.EnergyApplication) &&
+      same(rec.subject, bindClaim.subject);
+  })());
+  assertThat("the device is in service from the start of the minted window",
+    Number((await energyApp.getDevice(deviceId)).validFrom) === deviceValidFrom && !(await energyApp.getDevice(deviceId)).retired);
   assertThat("producer owns exactly one CLE certificate of 100 ETT, not retired",
     after.certificatesProducer === 1n && same(await certificate.ownerOf(cleTokenId), producer.address) &&
       Number(cle.family) === 1 && cle.quantity === 100n && !cle.retired && cle.sourceConsumptionId === cleConsumptionId &&
@@ -759,6 +1081,18 @@ async function runDemo(hre, deployment, options = {}) {
   // export
   if (exportInfo.wired) {
     assertThat("the DELIVERY record and its attestors were exported towards L1", exportInfo.nonce === "1" && exportInfo.attestorsExported && exportInfo.sentThroughMessenger);
+    const rv = exportInfo.revoked;
+    assertThat("the ARRIVAL_QA record was exported, then revoked on L2, and its REVOKED status exported (nonce 2)",
+      exportInfo.records.length === 2 && rv.gateStatus === "REVOKED" && !(await gate.isValid(rv.recordId)) && rv.staleBeforeStatusExport === true &&
+        rv.staleAfterStatusExport === false && rv.nonce === "2" && rv.lastExportedStatus === "REVOKED" && rv.sentThroughMessenger);
+    assertThat("the revocation spent nothing back: the fact stays claimed, the milestone stays SETTLED, the supplier's balance is untouched",
+      rv.keyStillClaimed && rv.milestoneStatus === "SETTLED" && rv.moneyUnchanged);
+    assertThat("the other three milestone records are still VALID", await (async () => {
+      for (const m of MILESTONES) {
+        if (m.name !== "ARRIVAL_QA" && !(await gate.isValid(results[m.name].recordId))) return false;
+      }
+      return true;
+    })());
   } else {
     line("   · export not asserted: the exporter has no mirror on this deployment");
   }
@@ -789,16 +1123,19 @@ async function runDemo(hre, deployment, options = {}) {
     totals: { gross: u(sumGross), fee: u(sumFee), net: u(sumNet) },
     redemption: { redemptionId: redemptionId.toString(), amount: u(redeemAmount), payoutRef, transferredTo: recipient, transferred: u(TRANSFER_AMOUNT) },
     rejected,
+    protections,
+    feeTerms: { fixedAtFunding: { rateBps: Number(fixedTerms.rateBps), cumulativeCapBps: Number(fixedTerms.cumulativeCapBps) } },
     energy: {
       appId: energyAppId,
       attestors: energyAttestors.map((a) => ({ role: a.role, address: a.wallet.address, organisation: a.org, orgId: id(a.org) })),
-      device: { deviceId, producer: producer.address, metadataHash: deviceMetadataHash, maxPowerWatts: DEVICE_MAX_POWER_WATTS },
+      device: { deviceId, producer: producer.address, metadataHash: deviceMetadataHash, maxPowerWatts: DEVICE_MAX_POWER_WATTS, validFrom: deviceValidFrom },
       window: {
         windowStart, windowEnd, kWh: WINDOW_KWH.toString(), povHash: meterClaim.povHash, subject: meterClaim.subject, factHash: meterClaim.factHash,
         schemaId: meterSchemaId, entryId: windowResult.entryId.toString(), recordId: windowResult.recordId, txHash: windowResult.txHash,
       },
       ett: { minted: ettMinted.toString(), consumed: (100n * CLE_COUNT).toString(), balance: after.ettProducer.toString() },
       cle: { tokenId: cleTokenId.toString(), count: CLE_COUNT.toString(), quantity: cle.quantity.toString(), programmeType, consumptionId: cleConsumptionId.toString(), owner: producer.address, txHash: cleReceipt.hash },
+      serial: { registry: "I-REC", registryId: serialRegistryId, serial, rejectedSpelling: badSerial, recordId: bindRecordId, povHash: bindClaim.povHash, subject: bindClaim.subject, factHash: bindClaim.factHash, txHash: bindReceipt.hash },
     },
     buyback: {
       id: buybackId.toString(), state: BUYBACK_STATE[Number(buyback.state)], edsd: u(buyback.edsdAmount), to: offRamp, ref: buybackRef, purchaseRef,
@@ -806,6 +1143,8 @@ async function runDemo(hre, deployment, options = {}) {
       priceEdsdPerEdm: ethers.formatUnits(buyback.priceE18, 18), edmIsMock,
       totalEdmBurned: edmU(after.edmBurned), totalEdmSunk: edmU(after.edmSunk), totalEdmDestroyedInSupply: edmU(after.edmDestroyed),
       totalEdsdReceived: u(after.edsdReceived), totalEdsdCovered: u(after.edsdCovered), edsdOutstanding: u(after.edsdOutstanding),
+      periodCap: u(await reserve.periodCap()), periodLength: Number(await reserve.periodLength()), withdrawnInPeriod: u(await reserve.withdrawnInPeriod()),
+      minEdmPerEdsd: edmU(await reserve.minEdmPerEdsd()),
     },
     export: exportInfo,
     balances: {
@@ -828,4 +1167,4 @@ async function runDemo(hre, deployment, options = {}) {
   return summary;
 }
 
-module.exports = { runDemo, describeRevert, ORDER_TOTAL, TRANSFER_AMOUNT, WINDOW_KWH, EDM_BOUGHT, MILESTONES };
+module.exports = { runDemo, describeRevert, ORDER_TOTAL, TRANSFER_AMOUNT, WINDOW_KWH, EDM_BOUGHT, MILESTONES, PROTECTIONS };

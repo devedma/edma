@@ -71,6 +71,16 @@ export interface Attestation {
   signature: Hex;
 }
 
+/**
+ * An attestation as `AttestorSigner.attest` returns it: the on-chain struct plus the consumer it
+ * was signed for. `consumer` is not part of PoVTypes.Attestation and is not sent to the chain;
+ * it is covered by the signature (the gate recomputes the digest with its caller as consumer).
+ */
+export interface SignedAttestation extends Attestation {
+  /** the contract that must call `PoVGate.verify` for this signature to count */
+  consumer: Hex;
+}
+
 /** PoVTypes.Schema — the rules a claim must meet. */
 export interface Schema {
   requiredRoles: Hex[];
@@ -141,8 +151,14 @@ export enum RedemptionState {
   REJECTED = 3,
 }
 
-/** IEDSD.Lock — the locked EDSD of one milestone (lock id = subject of the milestone). */
+/**
+ * IEDSD.Lock — the locked EDSD of one milestone. A lock is identified by (controller, lockId):
+ * the controller is the contract that minted it (TradeSettlement), the lock id is the subject of
+ * the milestone. The same lock id under another controller is an unrelated lock.
+ */
 export interface Lock {
+  /** the controller that minted the lock; zero for a lock that does not exist */
+  controller: Hex;
   holder: Hex;
   amount: bigint;
   state: LockState;
@@ -159,9 +175,33 @@ export interface Redemption {
 /** IFeeRouter.FeeConfig */
 export interface FeeConfig {
   rateBps: number;
-  /** 0 = no cumulative cap */
+  /** 1..MAX_CUMULATIVE_CAP_BPS for an active config (never "unlimited"); 0 only when inactive */
   cumulativeCapBps: number;
   active: boolean;
+}
+
+/** The terms a fee is computed on: what `IFeeRouter.feeTerms` returns. */
+export interface FeeTerms {
+  /** fee rate on each tranche, in basis points */
+  rateBps: number;
+  /** most an order pays in total, in basis points of its total value */
+  cumulativeCapBps: number;
+}
+
+/** `ITradeSettlement.feeTermsOf`: the terms of an order, fixed when it is funded. */
+export interface OrderFeeTerms extends FeeTerms {
+  /** false (and both figures zero) until the order is funded; from then on they never change */
+  fixed: boolean;
+}
+
+/** The fee of one milestone, with the terms it was computed on. */
+export interface MilestoneFeeQuote extends FeeQuote, FeeTerms {
+  /** "order": the terms fixed at funding; "router": the fee router's current terms (the order is not funded yet) */
+  termsFrom: "order" | "router";
+  /** the per-tranche cap applied (EDSD base units) */
+  trancheCap: bigint;
+  trancheGross: bigint;
+  netToSupplier: bigint;
 }
 
 /** What IFeeRouter.quote returns, in EDSD base units. `fee = treasuryShare + burnShare`. */
@@ -272,6 +312,46 @@ export interface ContractAddresses {
   feeRouter?: Hex;
 }
 
+/** What a simulated verification returns: the verdict with its E_* reason, nothing sent. */
+export interface SimulatedVerdict extends Verdict {
+  /**
+   * Where the reason comes from: "application" (the application answered itself, the gate is not
+   * asked: E_ORDER_NOT_FUNDED, E_MILESTONE_FROZEN, E_WINDOW_ALREADY_MINTED) or "gate" (the
+   * result of `PoVGate.verify` simulated as the consumer contract, at the same block).
+   */
+  reasonFrom: "application" | "gate";
+  /** block the simulation was made at */
+  blockNumber: number;
+}
+
+/** A role of an AccessControl contract: its name (e.g. "OPERATOR_ROLE") and its bytes32 id. */
+export interface RoleInfo {
+  name: string;
+  id: Hex;
+}
+
+/** A pending default-admin hand-over (AccessControlDefaultAdminRules). */
+export interface PendingDefaultAdmin {
+  /** zero address when no hand-over is pending */
+  newAdmin: Hex;
+  /** unix seconds from which `newAdmin` may accept; 0 when none is pending */
+  acceptSchedule: number;
+}
+
+/** A pending change of the default-admin delay. */
+export interface PendingDefaultAdminDelay {
+  /** seconds; 0 when no change is pending */
+  newDelay: number;
+  /** unix seconds at which the new delay takes effect; 0 when none is pending */
+  effectSchedule: number;
+}
+
+/** Who holds what on one AccessControl contract. */
+export interface RoleHolders {
+  /** role name → current holders (checked with `hasRole`) */
+  [roleName: string]: Hex[];
+}
+
 /** One event of a mined transaction, decoded with the ABI of the contract that emitted it. */
 export interface DecodedEvent {
   /** Solidity name of the emitting contract, e.g. "PoVGate" */
@@ -347,6 +427,11 @@ export interface Buyback {
   priceE18: bigint;
   ref: Hex;
   resolveRef: Hex;
+  /**
+   * EDSD covered by the burn (0 unless CLOSED): `edsdAmount`, except for the one close that
+   * reached the cap, where it is smaller and the rest was returned.
+   */
+  edsdCovered: bigint;
 }
 
 /** Every counter of the reserve, read in one go. */
@@ -372,7 +457,50 @@ export interface BurnTotals {
   maxBuybackAmount: bigint;
   /** seconds */
   buybackWindow: number;
+  /** most EDSD that may be opened within any `periodLength` seconds */
+  periodCap: bigint;
+  /** seconds */
+  periodLength: number;
+  /** the price bound: least EDM base units per one whole EDSD; 0 = not set (no buyback can be opened) */
+  minEdmPerEdsd: bigint;
+  /** EDSD of the buybacks opened in the last `periodLength` seconds, whatever their state now */
+  withdrawnInPeriod: bigint;
+  /** EDSD `openBuyback` would still accept now under the period limits */
+  periodAllowance: bigint;
   paused: boolean;
+}
+
+/** One reason a call would revert, as a preflight check found it. */
+export interface PreflightProblem {
+  /** the custom error the contract (or a token) reverts with, e.g. "PeriodCapExceeded" */
+  errorName: string;
+  /** one sentence for the operator, with the figures */
+  reason: string;
+}
+
+/** Result of `BurnReserveClient.checkOpenBuyback` / `checkCloseBuyback` / `checkCancelBuyback`. */
+export interface BuybackPreflight {
+  /** true: the call would pass right now */
+  ok: boolean;
+  /** the error the call would revert with (the first that applies, in the contract's order); "" when ok */
+  errorName: string;
+  /** why it would not pass, in one sentence; "" when ok */
+  reason: string;
+  /** every problem found from the reserve's views, in the contract's order (the first is `errorName`) */
+  problems: PreflightProblem[];
+  /**
+   * true when the call itself was also simulated (eth_call as the operator) and agrees;
+   * false when only the views were read (no operator address was available).
+   */
+  simulated: boolean;
+  /** the error the simulation reverted with, decoded; undefined when it passed or was not run */
+  simulationError?: DecodedError | null;
+  /** closeBuyback only: the least EDM the close must declare (`minEdmFor(edsdAmount)`) */
+  minEdm?: bigint;
+  /** closeBuyback only: EDM that would be pulled and burned */
+  edmToBurn?: bigint;
+  /** closeBuyback only: EDSD that would be pulled back (non-zero only for the close that reaches the cap) */
+  edsdToReturn?: bigint;
 }
 
 // ─── Energy ────────────────────────────────────────────────────────────────────
@@ -386,12 +514,23 @@ export enum CertificateFamily {
 
 /** IEnergyApplication.Device */
 export interface Device {
+  /** receives the ETT of this device; fixed at registration; zero for an unknown device */
   producer: Hex;
   metadataHash: Hex;
-  active: boolean;
-  /** watts; 0 = no plausibility bound */
-  maxPowerWatts: number;
+  /** `validUntil` is set; final */
+  retired: boolean;
+  /** watts (uint64); never 0 for a registered device */
+  maxPowerWatts: bigint;
+  /** block time of the registration (not the commissioning time) */
   registeredAt: number;
+  /** commissioning time: no window may start before it */
+  validFrom: number;
+  /** 0 = in service; otherwise no window may end after it */
+  validUntil: number;
+  /** the device this one succeeded; zero hash = none */
+  replaces: Hex;
+  /** the device that succeeded this one; zero hash = none */
+  replacedBy: Hex;
   firstEntryId: bigint;
   lastEntryId: bigint;
   lastWindowEnd: number;
@@ -458,6 +597,22 @@ export interface CarbonIssue {
   beneficiary: Hex;
 }
 
+/** What `EnergyClient.registerDevice` takes. */
+export interface DeviceInput {
+  /** non-zero, not registered before */
+  deviceId: Hex;
+  /** receives the ETT of the device; can never be changed */
+  producer: Hex;
+  /** hash of the device file; non-zero; must not belong to a device in service */
+  metadataHash: Hex;
+  /** the most the device can deliver, in watts; non-zero */
+  maxPowerWatts: bigint | number;
+  /** commissioning time, unix seconds; non-zero, at most one day ahead of the chain */
+  validFrom: number;
+  /** the retired device this one succeeds; omit (or zero hash) for none */
+  replaces?: Hex;
+}
+
 /** One meter window of a device: what the attestors vouch for. */
 export interface MeterWindowInput {
   deviceId: Hex;
@@ -515,6 +670,8 @@ export interface BindSerialResult extends TxResult, Verdict {
   bound: boolean;
   /** PoV record of the binding; zero hash when not bound */
   recordId: Hex;
+  /** the certificate's label, which the attestors confirmed; zero hash when not bound */
+  programmeType: Hex;
 }
 
 /** Result of `EnergyClient.submitCarbonClaim`. */
@@ -544,6 +701,15 @@ export interface ExportResult extends TxResult {
   status: RecordStatus;
   /** `gate.recordHash(recordId)` as sent (exportRecord only) */
   recordHash?: Hex;
+}
+
+/** A record whose last status SENT to L1 differs from the gate's current one. */
+export interface StaleRecord {
+  recordId: Hex;
+  /** status carried by the latest message for the record */
+  lastExportedStatus: RecordStatus;
+  /** number of record/status messages sent so far */
+  exportCount: number;
 }
 
 /** Result of `ExporterClient.exportAttestors`. */

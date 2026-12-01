@@ -7,7 +7,8 @@ import {PoVTypes} from "../libraries/PoVTypes.sol";
 /// @notice The mirror holds a copy of every PoV record that somebody exported from EDMA L2
 ///         through `PoVExporter`, together with its latest known status. Any L1 contract can
 ///         read it (spec §2.4, X-1 and X-2). It has no owner, no admin and cannot be upgraded:
-///         its state is a pure function of the messages the L2 exporter sent.
+///         its state is a pure function of the messages of the L2 exporter that were delivered
+///         to it (see "Order of delivery" below).
 ///
 /// Trust model. A consumer on L1 that relies on this mirror trusts:
 ///   - Ethereum;
@@ -27,6 +28,22 @@ import {PoVTypes} from "../libraries/PoVTypes.sol";
 /// same is true for a revocation: a record revoked on L2 keeps reading VALID here until someone
 /// exports the new status and that message is finalized. Consumers that cannot tolerate this
 /// window must add their own delay or dispute period.
+///
+/// Limit: a pause of the rollup's L1 contracts stops revocations too. `L1CrossDomainMessenger.
+/// relayMessage` reverts while the rollup is paused (`SuperchainConfig.paused()`), and so do
+/// proving and finalizing withdrawals on the OptimismPortal. During a pause NO message reaches
+/// this mirror — neither new records nor revocations — however urgent, and whoever sends it.
+/// The mirror itself gives no sign of this: every record keeps the status it had when the pause
+/// began, so a record revoked on L2 during the pause reads VALID here until the pause ends and
+/// the message is relayed (a relay attempted during the pause reverts and changes nothing; the
+/// message is not lost). A consumer that pays out on VALID should therefore also read
+/// `paused()` on the address `MESSENGER()` returns and refuse to act while it is true — and bear
+/// in mind that the pause is controlled by the rollup's guardian, not by EDMA or the consumer.
+///
+/// Order of delivery. Messages may be relayed on L1 in any order, more than once (a failed
+/// message can be replayed by anyone) or never. Everything the views return depends only on
+/// WHICH messages were delivered, never on their order or on repetitions; the one exception is
+/// `receivedAt`, which is the L1 time of the first delivery.
 ///
 /// What is mirrored. The ten immutable fields of `PoVTypes.Record`, its status, the version of
 /// the record format and the gate's `recordHash`. One of the fields is `attestorsHash`, so every
@@ -157,12 +174,31 @@ interface IPoVMirror {
     function attestorsKnown(bytes32 recordId) external view returns (bool);
     /// @notice Version of the record format the record was mirrored in; zero while not known.
     function recordVersionOf(bytes32 recordId) external view returns (uint8);
-    /// @notice The mirrored record of (appId, subject) with the latest `verifiedAt`; zero if
-    ///         none. On L2 a subject can get a new record after the earlier one was revoked, so
-    ///         always check the status of what this returns. If two records of one subject carry
-    ///         the same `verifiedAt` (revoked and re-verified within one L2 block) the mirror
-    ///         cannot order them and may return either; a consumer that knows the record id
-    ///         should use it directly.
+    /// @notice The record the mirror holds for (appId, subject); zero if none is mirrored. The
+    ///         counterpart of `IPoVGate.recordOf` on L2. It can name a REVOKED record: always
+    ///         check the status of what this returns, and prefer a record id you already know.
+    /// @dev On L2 a subject has at most one VALID record at a time and gets a new one only after
+    ///      the previous one was revoked; the gate's `recordOf` names the one created last. The
+    ///      mirror does not see creation order, only `verifiedAt` (an L2 block time, equal for
+    ///      records of one block). The rule, a function of the set of messages delivered so far
+    ///      and of nothing else:
+    ///        1. take the mirrored records of the subject with the highest `verifiedAt` (a record
+    ///           verified later proves that every earlier one was revoked on L2, even if its
+    ///           revocation has not reached L1 — so an earlier record is never returned, VALID
+    ///           on the mirror or not);
+    ///        2. if exactly one of them is VALID on the mirror, return it;
+    ///        3. otherwise (all REVOKED; or several VALID, which means a revocation has not
+    ///           arrived yet) return the one with the numerically lowest record id.
+    ///      Agreement with L2: once the gate's current record of the subject is mirrored and
+    ///      every revocation of the subject's records has been delivered, this returns what
+    ///      `IPoVGate.recordOf` returns on L2 — with one exception. If the subject's last record
+    ///      is REVOKED and an earlier record of the same subject was verified in the same L2
+    ///      block (verify, revoke, verify again and revoke again, all within one block), the
+    ///      mirror cannot tell which of the two was created last: both are REVOKED and carry the
+    ///      same `verifiedAt`. Rule 3 then returns the lower id, which may be the earlier one.
+    ///      The answer is still the same for every order of delivery, and it is a REVOKED record
+    ///      of the right subject either way. (Closing this gap needs a creation sequence number
+    ///      in the L2 record, which `PoVTypes.Record` does not carry.)
     function recordOf(bytes32 appId, bytes32 subject) external view returns (bytes32);
     /// @notice The record that claimed a uniqueness key, valid or revoked; zero if none is
     ///         mirrored. Lets an L1 contract check one-claim (X-3). A zero answer means "not

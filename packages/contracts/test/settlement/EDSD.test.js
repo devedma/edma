@@ -13,6 +13,14 @@ const RedemptionState = { NONE: 0n, PENDING: 1n, SETTLED: 2n, REJECTED: 3n };
 const ADMIN_DELAY = 2 * 24 * 3600;
 
 describe("EDSD", function () {
+  /// The controller of every fixture below is the second signer. A lock is identified by
+  /// (controller, lockId); the events carry the controller as their last argument.
+  let CONTROLLER;
+  before(async function () {
+    CONTROLLER = (await ethers.getSigners())[1].address;
+  });
+  const lockOf = (edsd, lockId, controller) => edsd.getLock(controller ?? CONTROLLER, lockId);
+
   async function deploy() {
     const [admin, controller, redeemer, supplier, other, treasury, burnReserve, stranger, pauser, newAdmin] =
       await ethers.getSigners();
@@ -117,7 +125,7 @@ describe("EDSD", function () {
       for (const caller of [admin, redeemer, stranger, supplier]) {
         await expectUnauthorized(edsd, edsd.connect(caller).release(id("L1"), [], []), caller, CONTROLLER_ROLE);
       }
-      expect((await edsd.getLock(id("L1"))).state).to.equal(LockState.LOCKED);
+      expect((await lockOf(edsd, id("L1"))).state).to.equal(LockState.LOCKED);
     });
 
     it("reclaim: only CONTROLLER_ROLE", async function () {
@@ -125,7 +133,7 @@ describe("EDSD", function () {
       for (const caller of [admin, redeemer, stranger, supplier]) {
         await expectUnauthorized(edsd, edsd.connect(caller).reclaim(id("L1"), id("REF")), caller, CONTROLLER_ROLE);
       }
-      expect((await edsd.getLock(id("L1"))).state).to.equal(LockState.LOCKED);
+      expect((await lockOf(edsd, id("L1"))).state).to.equal(LockState.LOCKED);
     });
 
     it("settleRedemption / rejectRedemption: only REDEEMER_ROLE", async function () {
@@ -171,7 +179,7 @@ describe("EDSD", function () {
     it("mints real tokens into the holder's wallet as a locked balance", async function () {
       const { edsd, controller, supplier } = await loadFixture(deploy);
       const tx = edsd.connect(controller).mintLocked(supplier.address, id("L1"), U(20000), id("PAY1"));
-      await expect(tx).to.emit(edsd, "LockedMint").withArgs(id("L1"), supplier.address, U(20000), id("PAY1"));
+      await expect(tx).to.emit(edsd, "LockedMint").withArgs(id("L1"), supplier.address, U(20000), id("PAY1"), CONTROLLER);
       await expect(tx).to.emit(edsd, "Transfer").withArgs(ZERO_ADDR, supplier.address, U(20000));
 
       expect(await edsd.balanceOf(supplier.address)).to.equal(U(20000));
@@ -180,7 +188,7 @@ describe("EDSD", function () {
       expect(await edsd.totalLocked()).to.equal(U(20000));
       expect(await edsd.totalSupply()).to.equal(U(20000));
 
-      const lock = await edsd.getLock(id("L1"));
+      const lock = await lockOf(edsd, id("L1"));
       expect(lock.holder).to.equal(supplier.address);
       expect(lock.amount).to.equal(U(20000));
       expect(lock.state).to.equal(LockState.LOCKED);
@@ -197,12 +205,12 @@ describe("EDSD", function () {
       expect(await edsd.lockedOf(other.address)).to.equal(U(7));
       expect(await edsd.totalLocked()).to.equal(U(50007));
       expect(await edsd.totalSupply()).to.equal(U(50007));
-      expect((await edsd.getLock(id("M2"))).amount).to.equal(U(30000));
+      expect((await lockOf(edsd, id("M2"))).amount).to.equal(U(30000));
     });
 
     it("returns an empty lock for an unknown id", async function () {
       const { edsd } = await loadFixture(deploy);
-      const lock = await edsd.getLock(id("nope"));
+      const lock = await lockOf(edsd, id("nope"));
       expect(lock.holder).to.equal(ZERO_ADDR);
       expect(lock.amount).to.equal(0n);
       expect(lock.state).to.equal(LockState.NONE);
@@ -374,14 +382,14 @@ describe("EDSD", function () {
       const { edsd, controller, supplier } = await loadFixture(withLock);
       expect(await edsd.connect(controller).release.staticCall(id("L1"), [], [])).to.equal(U(20000));
       await expect(edsd.connect(controller).release(id("L1"), [], []))
-        .to.emit(edsd, "Released").withArgs(id("L1"), supplier.address, U(20000), 0, U(20000));
+        .to.emit(edsd, "Released").withArgs(id("L1"), supplier.address, U(20000), 0, U(20000), CONTROLLER);
 
       expect(await edsd.balanceOf(supplier.address)).to.equal(U(20000));
       expect(await edsd.lockedOf(supplier.address)).to.equal(0n);
       expect(await edsd.freeBalanceOf(supplier.address)).to.equal(U(20000));
       expect(await edsd.totalLocked()).to.equal(0n);
       expect(await edsd.totalSupply()).to.equal(U(20000));
-      const lock = await edsd.getLock(id("L1"));
+      const lock = await lockOf(edsd, id("L1"));
       expect(lock.state).to.equal(LockState.RELEASED);
       expect(lock.amount).to.equal(U(20000));
       expect(lock.holder).to.equal(supplier.address);
@@ -392,7 +400,7 @@ describe("EDSD", function () {
       const args = [id("L1"), [treasury.address, burnReserve.address], [U(50), U(50)]];
       expect(await edsd.connect(controller).release.staticCall(...args)).to.equal(U(19900));
       const tx = edsd.connect(controller).release(...args);
-      await expect(tx).to.emit(edsd, "Released").withArgs(id("L1"), supplier.address, U(20000), U(100), U(19900));
+      await expect(tx).to.emit(edsd, "Released").withArgs(id("L1"), supplier.address, U(20000), U(100), U(19900), CONTROLLER);
       await expect(tx).to.emit(edsd, "Transfer").withArgs(supplier.address, treasury.address, U(50));
       await expect(tx).to.emit(edsd, "Transfer").withArgs(supplier.address, burnReserve.address, U(50));
 
@@ -417,7 +425,7 @@ describe("EDSD", function () {
       const args = [id("L1"), [treasury.address, burnReserve.address], [U(12000), U(8000)]];
       expect(await edsd.connect(controller).release.staticCall(...args)).to.equal(0n);
       await expect(edsd.connect(controller).release(...args))
-        .to.emit(edsd, "Released").withArgs(id("L1"), supplier.address, U(20000), U(20000), 0);
+        .to.emit(edsd, "Released").withArgs(id("L1"), supplier.address, U(20000), U(20000), 0, CONTROLLER);
       expect(await edsd.balanceOf(supplier.address)).to.equal(0n);
       expect(await edsd.balanceOf(treasury.address)).to.equal(U(12000));
       expect(await edsd.balanceOf(burnReserve.address)).to.equal(U(8000));
@@ -431,7 +439,7 @@ describe("EDSD", function () {
         edsd.connect(controller).release(id("L1"), [treasury.address, burnReserve.address], [U(20000), 1])
       ).to.be.revertedWithCustomError(edsd, "FeesExceedAmount").withArgs(U(20000) + 1n, U(20000));
 
-      expect((await edsd.getLock(id("L1"))).state).to.equal(LockState.LOCKED);
+      expect((await lockOf(edsd, id("L1"))).state).to.equal(LockState.LOCKED);
       expect(await edsd.lockedOf(supplier.address)).to.equal(U(20000));
       expect(await edsd.totalLocked()).to.equal(U(20000));
       expect(await edsd.balanceOf(treasury.address)).to.equal(0n);
@@ -465,7 +473,7 @@ describe("EDSD", function () {
         .to.be.revertedWithCustomError(edsd, "ZeroAddress");
       await expect(edsd.connect(controller).release(id("L1"), [ZERO_ADDR], [0]))
         .to.be.revertedWithCustomError(edsd, "ZeroAddress");
-      expect((await edsd.getLock(id("L1"))).state).to.equal(LockState.LOCKED);
+      expect((await lockOf(edsd, id("L1"))).state).to.equal(LockState.LOCKED);
     });
 
     it("the token contract cannot be a fee recipient", async function () {
@@ -479,7 +487,7 @@ describe("EDSD", function () {
       const { edsd, controller, supplier, treasury, burnReserve } = await loadFixture(withLock);
       await expect(
         edsd.connect(controller).release(id("L1"), [treasury.address, burnReserve.address], [0, U(100)])
-      ).to.emit(edsd, "Released").withArgs(id("L1"), supplier.address, U(20000), U(100), U(19900));
+      ).to.emit(edsd, "Released").withArgs(id("L1"), supplier.address, U(20000), U(100), U(19900), CONTROLLER);
       expect(await edsd.balanceOf(treasury.address)).to.equal(0n);
       expect(await edsd.balanceOf(burnReserve.address)).to.equal(U(100));
     });
@@ -542,7 +550,7 @@ describe("EDSD", function () {
     it("burns the locked amount from the holder", async function () {
       const { edsd, controller, supplier } = await loadFixture(withLock);
       const tx = edsd.connect(controller).reclaim(id("L1"), id("REFUND1"));
-      await expect(tx).to.emit(edsd, "Reclaimed").withArgs(id("L1"), supplier.address, U(20000), id("REFUND1"));
+      await expect(tx).to.emit(edsd, "Reclaimed").withArgs(id("L1"), supplier.address, U(20000), id("REFUND1"), CONTROLLER);
       await expect(tx).to.emit(edsd, "Transfer").withArgs(supplier.address, ZERO_ADDR, U(20000));
 
       expect(await edsd.balanceOf(supplier.address)).to.equal(0n);
@@ -550,7 +558,7 @@ describe("EDSD", function () {
       expect(await edsd.totalLocked()).to.equal(0n);
       expect(await edsd.totalSupply()).to.equal(0n);
       expect(await edsd.totalReclaimed()).to.equal(U(20000));
-      expect((await edsd.getLock(id("L1"))).state).to.equal(LockState.RECLAIMED);
+      expect((await lockOf(edsd, id("L1"))).state).to.equal(LockState.RECLAIMED);
     });
 
     it("burns only that lock: free balance and other locks are untouched", async function () {
@@ -569,7 +577,7 @@ describe("EDSD", function () {
       const { edsd, controller } = await loadFixture(withLock);
       await expect(edsd.connect(controller).reclaim(id("L1"), ZERO32))
         .to.be.revertedWithCustomError(edsd, "ZeroReference");
-      expect((await edsd.getLock(id("L1"))).state).to.equal(LockState.LOCKED);
+      expect((await lockOf(edsd, id("L1"))).state).to.equal(LockState.LOCKED);
     });
 
     it("cannot be applied to a released lock", async function () {
@@ -850,12 +858,12 @@ describe("EDSD", function () {
       // mintLocked with the token contract as holder
       await expect(edsd.connect(controller).mintLocked(self, id("L-self"), U(1), id("PAY-self")))
         .to.be.revertedWithCustomError(edsd, "InvalidRecipient").withArgs(self);
-      expect((await edsd.getLock(id("L-self"))).state).to.equal(LockState.NONE);
+      expect((await lockOf(edsd, id("L-self"))).state).to.equal(LockState.NONE);
 
       // a fee routed to the token contract on release
       await expect(edsd.connect(controller).release(id("L1"), [self], [U(1)]))
         .to.be.revertedWithCustomError(edsd, "InvalidRecipient").withArgs(self);
-      expect((await edsd.getLock(id("L1"))).state).to.equal(LockState.LOCKED);
+      expect((await lockOf(edsd, id("L1"))).state).to.equal(LockState.LOCKED);
 
       expect(await snapshot()).to.deep.equal(before);
       expect(before.self).to.equal(0n);
@@ -927,7 +935,7 @@ describe("EDSD", function () {
       await expect(edsd.connect(admin).revokeRole(DEFAULT_ADMIN_ROLE, admin.address))
         .to.be.revertedWithCustomError(edsd, "AccessControlEnforcedDefaultAdminRules");
       await expect(edsd.connect(admin).renounceRole(DEFAULT_ADMIN_ROLE, admin.address))
-        .to.be.revertedWithCustomError(edsd, "AccessControlEnforcedDefaultAdminDelay");
+        .to.be.revertedWithCustomError(edsd, "DefaultAdminRequired");
       expect(await edsd.defaultAdmin()).to.equal(admin.address);
     });
 
@@ -1102,17 +1110,17 @@ describe("EDSD", function () {
         const supply = await edsd.totalSupply();
         await expectPaused(edsd, edsd.connect(controller).mintLocked(supplier.address, id("L9"), U(10), id("PAY9")));
         expect(await edsd.totalSupply()).to.equal(supply);
-        expect((await edsd.getLock(id("L9"))).state).to.equal(LockState.NONE);
+        expect((await lockOf(edsd, id("L9"))).state).to.equal(LockState.NONE);
         await edsd.connect(admin).unpause();
         await edsd.connect(controller).mintLocked(supplier.address, id("L9"), U(10), id("PAY9"));
-        expect((await edsd.getLock(id("L9"))).state).to.equal(LockState.LOCKED);
+        expect((await lockOf(edsd, id("L9"))).state).to.equal(LockState.LOCKED);
       });
 
       it("release, with fees", async function () {
         const { edsd, admin, controller, supplier, treasury } = await loadFixture(paused);
         const locked = await edsd.lockedOf(supplier.address);
         await expectPaused(edsd, edsd.connect(controller).release(id("L1"), [treasury.address], [U(5)]));
-        expect((await edsd.getLock(id("L1"))).state).to.equal(LockState.LOCKED);
+        expect((await lockOf(edsd, id("L1"))).state).to.equal(LockState.LOCKED);
         expect(await edsd.lockedOf(supplier.address)).to.equal(locked);
         expect(await edsd.balanceOf(treasury.address)).to.equal(0n);
         await edsd.connect(admin).unpause();
@@ -1123,7 +1131,7 @@ describe("EDSD", function () {
       it("release, without fees (no token moves, the lock would still open)", async function () {
         const { edsd, admin, controller, supplier } = await loadFixture(paused);
         await expectPaused(edsd, edsd.connect(controller).release(id("L1"), [], []));
-        expect((await edsd.getLock(id("L1"))).state).to.equal(LockState.LOCKED);
+        expect((await lockOf(edsd, id("L1"))).state).to.equal(LockState.LOCKED);
         expect(await edsd.lockedOf(supplier.address)).to.equal(U(1000));
         await edsd.connect(admin).unpause();
         await edsd.connect(controller).release(id("L1"), [], []);
@@ -1160,10 +1168,10 @@ describe("EDSD", function () {
         const supply = await edsd.totalSupply();
         const balance = await edsd.balanceOf(supplier.address);
         const tx = edsd.connect(controller).reclaim(id("L1"), id("REFUND"));
-        await expect(tx).to.emit(edsd, "Reclaimed").withArgs(id("L1"), supplier.address, U(1000), id("REFUND"));
+        await expect(tx).to.emit(edsd, "Reclaimed").withArgs(id("L1"), supplier.address, U(1000), id("REFUND"), CONTROLLER);
         await expect(tx).to.emit(edsd, "Transfer").withArgs(supplier.address, ZERO_ADDR, U(1000));
         expect(await edsd.paused()).to.equal(true);
-        expect((await edsd.getLock(id("L1"))).state).to.equal(LockState.RECLAIMED);
+        expect((await lockOf(edsd, id("L1"))).state).to.equal(LockState.RECLAIMED);
         expect(await edsd.totalSupply()).to.equal(supply - U(1000));
         expect(await edsd.balanceOf(supplier.address)).to.equal(balance - U(1000));
         expect(await edsd.lockedOf(supplier.address)).to.equal(0n);
@@ -1325,9 +1333,16 @@ describe("EDSD", function () {
               if (exact && i === nFees - 1) fee = budget;
               else if (budget === 0n || rand() < 0.2) fee = 0n; // zero fees are skipped by the contract
               else fee = randAmount(budget);
-              recipients.push(pick(everyone).address);
+              recipients.push(pick(everyone.filter((s) => s.address !== l.holder)).address);
               amounts.push(fee);
               budget -= fee;
+            }
+            // A fee recipient equal to the holder is refused, whatever else is in the list.
+            if (nFees > 0 && rand() < 0.3) {
+              const bad = [...recipients];
+              bad[randInt(nFees)] = l.holder;
+              await expect(edsd.connect(controller).release(l.id, bad, amounts))
+                .to.be.revertedWithCustomError(edsd, "FeeRecipientIsHolder").withArgs(l.holder);
             }
             const net = await edsd.connect(controller).release.staticCall(l.id, recipients, amounts);
             await edsd.connect(controller).release(l.id, recipients, amounts);
@@ -1474,7 +1489,7 @@ describe("EDSD", function () {
         // on-chain lock states agree with the model at the end
         const stateNo = { LOCKED: LockState.LOCKED, RELEASED: LockState.RELEASED, RECLAIMED: LockState.RECLAIMED };
         for (const l of locks) {
-          expect((await edsd.getLock(l.id)).state).to.equal(stateNo[l.state]);
+          expect((await lockOf(edsd, l.id)).state).to.equal(stateNo[l.state]);
         }
       });
     }

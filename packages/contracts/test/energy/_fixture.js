@@ -2,7 +2,7 @@
 // EnergyCertificate and EnergyApplication wired the way production would be. Not a test file.
 const { ethers } = require("hardhat");
 const { time } = require("@nomicfoundation/hardhat-network-helpers");
-const { signAttestation } = require("../helpers/attestation");
+const { signAttestation, setDefaultConsumer } = require("../helpers/attestation");
 
 const id = (s) => ethers.id(s);
 const coder = ethers.AbiCoder.defaultAbiCoder();
@@ -60,8 +60,13 @@ const META_1 = id("device-file.1");
 
 const REG_VERRA = id("registry.VERRA");
 const REG_IREC = id("registry.I-REC");
+// Energy programmes the fixture's admin allows on a CLE; VCU is a CARBON programme and is not.
 const PROG_REC = id("REC");
+const PROG_GO = id("GO");
 const PROG_VCU = id("VCU");
+// Maximum power of the fixture's devices: 1 TW, so that the plausibility bound (which every
+// device now has) never interferes with tests that are about something else.
+const DEVICE_POWER = 10n ** 12n;
 const CLE_MINT_REASON = id("CLE_MINT");
 
 const HOUR = 3600;
@@ -131,6 +136,16 @@ async function deployBare() {
   await registry.connect(netAdmin).registerApplication(ENERGY_APP, appOwner.address, "EDMA Energy");
   await registry.connect(netAdmin).setFactTypeApplication(FACT_METER_WINDOW, ENERGY_APP, true);
   await registry.connect(netAdmin).setFactTypeApplication(FACT_REGISTRY_SERIAL, ENERGY_APP, true);
+  // Shared fact types: the network registers their purposes and approves the keys that attest them.
+  await registry.connect(netAdmin).registerFactPurpose(FACT_METER_WINDOW, PURPOSE_ETT_MINT);
+  await registry.connect(netAdmin).registerFactPurpose(FACT_REGISTRY_SERIAL, PURPOSE_GRO_ISSUE);
+  await registry.connect(netAdmin).registerFactPurpose(FACT_REGISTRY_SERIAL, PURPOSE_CLE_BIND);
+  for (const key of [meterOp, meterOp2, foreignAttestor]) {
+    await registry.connect(netAdmin).setFactTypeAttestor(FACT_METER_WINDOW, key.address, true);
+  }
+  for (const key of [verifier, registryAtt, verifierOrgRegistry, foreignAttestor]) {
+    await registry.connect(netAdmin).setFactTypeAttestor(FACT_REGISTRY_SERIAL, key.address, true);
+  }
 
   // The three energy contracts.
   const ledger = await (await ethers.getContractFactory("EnergyLedger")).deploy(energyAdmin.address);
@@ -148,6 +163,10 @@ async function deployBare() {
 
   // Application owner: consumer, schemas, attestors.
   await registry.connect(appOwner).setConsumer(ENERGY_APP, await app.getAddress(), true);
+  // Attestations are signed for one consumer: EnergyApplication for energy claims, the EOA
+  // `rawConsumer` for the other application.
+  await setDefaultConsumer(gate, ENERGY_APP, app);
+  await setDefaultConsumer(gate, OTHER_APP, rawConsumer);
   await registry.connect(appOwner).setSchema(ENERGY_APP, SCHEMA_METER, meterSchema());
   await registry.connect(appOwner).setSchema(ENERGY_APP, SCHEMA_CARBON, carbonSchema());
   await registry.connect(appOwner).setSchema(ENERGY_APP, SCHEMA_BIND, bindSchema());
@@ -184,29 +203,53 @@ async function deployBare() {
   };
 }
 
-/// The full, configured stream: schemas chosen, operator appointed, three devices registered.
+/// Register a device as the operator. opts: metadataHash (default: derived from the id, so
+/// every device has its own file), maxPowerWatts (default DEVICE_POWER), validFrom (default
+/// f.validFrom), replaces (default none), caller.
+function registerDevice(f, deviceId, producer, opts = {}) {
+  return f.app
+    .connect(opts.caller ?? f.operator)
+    .registerDevice(
+      deviceId,
+      producer.address ?? producer,
+      opts.metadataHash ?? ethers.keccak256(ethers.concat([id("device-file"), deviceId])),
+      opts.maxPowerWatts ?? DEVICE_POWER,
+      opts.validFrom ?? f.validFrom,
+      opts.replaces ?? ethers.ZeroHash
+    );
+}
+
+/// The full, configured stream: schemas chosen, registries and energy programmes allowed,
+/// operator appointed, three devices registered.
+/// `validFrom` (the commissioning time of the fixture's devices) is one year before deployment;
 /// `t0` is thirty days before deployment: device windows used by the tests start there.
 async function deployFixture() {
   const f = await deployBare();
   await f.app.connect(f.energyAdmin).setMeterSchema(SCHEMA_METER);
   await f.app.connect(f.energyAdmin).setCarbonSchema(SCHEMA_CARBON);
   await f.app.connect(f.energyAdmin).setSerialBindSchema(SCHEMA_BIND);
+  await f.app.connect(f.energyAdmin).setRegistryAllowed(REG_VERRA, true);
+  await f.app.connect(f.energyAdmin).setRegistryAllowed(REG_IREC, true);
+  await f.app.connect(f.energyAdmin).setEnergyProgramme(PROG_REC, true);
+  await f.app.connect(f.energyAdmin).setEnergyProgramme(PROG_GO, true);
   await f.app.connect(f.energyAdmin).grantRole(await f.app.OPERATOR_ROLE(), f.operator.address);
-  // No maximum power (0): the plausibility bound has its own tests.
-  await f.app.connect(f.operator).registerDevice(DEVICE_1, f.producer.address, META_1, 0);
-  await f.app.connect(f.operator).registerDevice(DEVICE_2, f.producer.address, id("device-file.2"), 0);
-  await f.app.connect(f.operator).registerDevice(DEVICE_3, f.producer2.address, id("device-file.3"), 0);
-  f.t0 = (await time.latest()) - 30 * DAY;
+  const now = await time.latest();
+  f.validFrom = now - 365 * DAY;
+  f.t0 = now - 30 * DAY;
+  await registerDevice(f, DEVICE_1, f.producer, { metadataHash: META_1 });
+  await registerDevice(f, DEVICE_2, f.producer, { metadataHash: id("device-file.2") });
+  await registerDevice(f, DEVICE_3, f.producer2, { metadataHash: id("device-file.3") });
   return f;
 }
 
 // ─── Hashes, computed off-chain exactly as the contract does ────────────────────
 
-function meterSubject(deviceId, windowStart, windowEnd, kWh) {
+/// `producer` is the address the device is registered to in the application the claim is for.
+function meterSubject(deviceId, producer, windowStart, windowEnd, kWh) {
   return ethers.keccak256(
     coder.encode(
-      ["string", "bytes32", "uint64", "uint64", "uint256"],
-      ["METER_WINDOW", deviceId, windowStart, windowEnd, kWh]
+      ["string", "bytes32", "address", "uint64", "uint64", "uint256"],
+      ["METER_WINDOW", deviceId, producer, windowStart, windowEnd, kWh]
     )
   );
 }
@@ -226,9 +269,13 @@ function carbonSubject(p) {
   );
 }
 
-function bindSubject(tokenId, registryId, serial) {
+/// `programmeType` is the label the CLE certificate carries.
+function bindSubject(tokenId, registryId, serial, programmeType) {
   return ethers.keccak256(
-    coder.encode(["string", "uint256", "bytes32", "bytes32"], ["CLE_BIND", tokenId, registryId, serialHash(serial)])
+    coder.encode(
+      ["string", "uint256", "bytes32", "bytes32", "bytes32"],
+      ["CLE_BIND", tokenId, registryId, serialHash(serial), programmeType]
+    )
   );
 }
 
@@ -257,11 +304,21 @@ async function nextWindow(f, deviceId, kWh, length = HOUR) {
   return win(deviceId, windowStart, windowStart + length, kWh);
 }
 
-/// The claim EnergyApplication builds for a window.
+/// The producer a device is registered to (the zero address for an unknown device).
+async function producerOf(f, deviceId) {
+  return (await f.app.getDevice(deviceId)).producer;
+}
+
+/// The claim EnergyApplication builds for a window. The producer in the subject is
+/// `opts.producer`, else `w.producer` (`meterEvidence` fills it in from the chain).
 function meterClaim(w, opts = {}) {
+  const producer = opts.producer ?? w.producer;
+  if (opts.subject === undefined && producer === undefined) {
+    throw new Error("meterClaim: the producer of the device is needed (opts.producer or w.producer)");
+  }
   return {
     appId: opts.appId ?? ENERGY_APP,
-    subject: opts.subject ?? meterSubject(w.deviceId, w.windowStart, w.windowEnd, w.kWh),
+    subject: opts.subject ?? meterSubject(w.deviceId, producer.address ?? producer, w.windowStart, w.windowEnd, w.kWh),
     schemaId: opts.schemaId ?? SCHEMA_METER,
     povHash: opts.povHash ?? povOfWindow(w),
     factHash: opts.factHash ?? meterFact(w.deviceId, w.windowStart, w.windowEnd),
@@ -274,7 +331,7 @@ async function signAll(f, claim, signers, opts) {
   const expiresAt = opts.expiresAt ?? now + 3600;
   const attestations = [];
   for (const [signer, role] of signers) {
-    attestations.push(await signAttestation(signer, f.gate, claim, role, issuedAt, expiresAt));
+    attestations.push(await signAttestation(signer, f.gate, claim, role, issuedAt, expiresAt, opts.consumer));
   }
   return attestations;
 }
@@ -282,7 +339,8 @@ async function signAll(f, claim, signers, opts) {
 /// Genuine evidence for a window. opts: povHash, issuedAt, expiresAt, signers ([[signer, role]]),
 /// schemaId, appId, subject, factHash.
 async function meterEvidence(f, w, opts = {}) {
-  const claim = meterClaim(w, opts);
+  const producer = opts.producer ?? w.producer ?? (await producerOf(f, w.deviceId));
+  const claim = meterClaim(w, { ...opts, producer });
   const signers = opts.signers ?? [[f.meterOp, ROLE_METER_OPERATOR]];
   return { claim, attestations: await signAll(f, claim, signers, opts), povHash: claim.povHash };
 }
@@ -401,10 +459,25 @@ const povOfBind = (tokenId, registryId, serial) =>
 /// A binding object: {tokenId, registryId, serial}.
 const binding = (tokenId, registryId, serial) => ({ tokenId, registryId, serial });
 
+/// The label a certificate carries (zero for a token that does not exist).
+async function programmeOf(f, tokenId) {
+  try {
+    return (await f.certificate.getCertificate(tokenId)).programmeType;
+  } catch (_) {
+    return ethers.ZeroHash;
+  }
+}
+
+/// The claim EnergyApplication builds for a binding. The programme type in the subject is
+/// `opts.programmeType`, else `b.programmeType` (`bindEvidence` fills it in from the chain).
 function bindClaim(b, opts = {}) {
+  const programmeType = opts.programmeType ?? b.programmeType;
+  if (opts.subject === undefined && programmeType === undefined) {
+    throw new Error("bindClaim: the certificate's programme type is needed (opts.programmeType or b.programmeType)");
+  }
   return {
     appId: opts.appId ?? ENERGY_APP,
-    subject: opts.subject ?? bindSubject(b.tokenId, b.registryId, b.serial),
+    subject: opts.subject ?? bindSubject(b.tokenId, b.registryId, b.serial, programmeType),
     schemaId: opts.schemaId ?? SCHEMA_BIND,
     povHash: opts.povHash ?? povOfBind(b.tokenId, b.registryId, b.serial),
     factHash: opts.factHash ?? carbonFact(b.registryId, b.serial),
@@ -412,7 +485,8 @@ function bindClaim(b, opts = {}) {
 }
 
 async function bindEvidence(f, b, opts = {}) {
-  const claim = bindClaim(b, opts);
+  const programmeType = opts.programmeType ?? b.programmeType ?? (await programmeOf(f, b.tokenId));
+  const claim = bindClaim(b, { ...opts, programmeType });
   const signers = opts.signers ?? [[f.registryAtt, ROLE_REGISTRY]];
   return { claim, attestations: await signAll(f, claim, signers, opts), povHash: claim.povHash };
 }
@@ -469,7 +543,7 @@ async function energyState(f, extraHolders = []) {
     const deviceId = await f.app.deviceIdAt(i);
     const d = await f.app.getDevice(deviceId);
     s.devices[deviceId] = [
-      d.producer, d.active, d.maxPowerWatts, d.firstEntryId, d.lastEntryId, d.lastWindowEnd, d.windowCount, d.totalKWh,
+      d.producer, d.retired, d.validFrom, d.validUntil, d.replaces, d.replacedBy, d.maxPowerWatts, d.firstEntryId, d.lastEntryId, d.lastWindowEnd, d.windowCount, d.totalKWh,
     ].map(String);
   }
   return s;
@@ -485,8 +559,8 @@ module.exports = {
   ORG_INSTALLER, ORG_INSTALLER_2, ORG_VERIFIER, ORG_REGISTRY, ORG_FOREIGN,
   MAX_AGE_METER, MAX_AGE_CARBON,
   DEVICE_1, DEVICE_2, DEVICE_3, META_1,
-  REG_VERRA, REG_IREC, PROG_REC, PROG_VCU, CLE_MINT_REASON, HOUR, DAY,
-  meterSchema, carbonSchema, bindSchema, deployBare, deployFixture,
+  REG_VERRA, REG_IREC, PROG_REC, PROG_GO, PROG_VCU, DEVICE_POWER, CLE_MINT_REASON, HOUR, DAY,
+  meterSchema, carbonSchema, bindSchema, deployBare, deployFixture, registerDevice, producerOf, programmeOf,
   meterSubject, meterFact, serialHash, carbonSubject, carbonFact, serialKey, bindSubject,
   povOfWindow, win, nextWindow, meterClaim, meterEvidence, submitWindow, windowResult, mintWindow,
   hintOf, windowList,

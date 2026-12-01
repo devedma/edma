@@ -9,26 +9,50 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 ///   E-2 minted straight into the supplier's wallet as a LOCKED balance, one lock per milestone
 ///   E-3 a locked balance cannot be transferred, bridged or redeemed
 ///   E-4 on release the lock's amount becomes free in the holder's wallet, minus fees
-///   E-5 fees are taken in EDSD at release and sent to the given recipients
+///   E-5 fees are taken in EDSD at release and sent to the given recipients (never the holder itself)
 ///   E-6 free EDSD is an ordinary ERC-20: transferable to any address
 ///   E-7 a holder can redeem free EDSD; redeemed EDSD is burned once the payout is settled
-///   (assumed, D-21) a lock that has not been released can be reclaimed: its EDSD is burned
-///   and the refund happens off-chain
+///   D-21 (decided: operator reclaim) a lock that has not been released can be reclaimed by the
+///        controller that minted it: its EDSD is burned and the refund happens off-chain
+///   D-22 (decided: KYC is done off-chain at redemption) the token does not check who holds or
+///        redeems it; an on-chain holder verifier is an optional hook, unset by default
 /// Invariant: for every holder, balanceOf(holder) >= lockedOf(holder), always.
 /// Invariant: totalLocked() == sum of amounts of all LOCKED locks <= totalSupply().
 ///
-/// Administration and emergency pause (decision D-17). The default admin is a single account
-/// (a multisig) that changes hands in two steps with a delay (OpenZeppelin
-/// AccessControlDefaultAdminRules). PAUSER_ROLE can `pause`; only the default admin can `unpause`.
-/// While paused, transfers (`transfer`, `transferFrom`), `mintLocked`, `release`,
-/// `requestRedemption` and `settleRedemption` revert with `EnforcedPause`. `reclaim` and
-/// `rejectRedemption` keep working, so an order can be unwound and escrowed tokens returned
-/// during an incident. Approvals and all views are unaffected.
+/// Locks and controllers. A lock is identified by (controller, lockId), where the controller is
+/// the account that called `mintLocked`. `release` and `reclaim` act only on the caller's own
+/// locks, so one controller can never release, reclaim or pre-empt (by using the id first) the
+/// lock of another. The same `lockId` under two controllers names two unrelated locks.
+///
+/// Roles (OpenZeppelin AccessControl; all also expose `hasRole`, `grantRole`, `revokeRole`,
+/// `renounceRole`, `getRoleAdmin`):
+///   DEFAULT_ADMIN_ROLE  one account (a multisig). Grants and revokes the three roles below, with
+///                       immediate effect; sets the holder verifier; unpauses. Handed over in two
+///                       steps with a delay (AccessControlDefaultAdminRules: `beginDefaultAdminTransfer`,
+///                       `acceptDefaultAdminTransfer`, `cancelDefaultAdminTransfer`, `defaultAdmin`,
+///                       `pendingDefaultAdmin`, `defaultAdminDelay`, `changeDefaultAdminDelay`,
+///                       `rollbackDefaultAdminDelay`). It can NOT be renounced or handed to the
+///                       zero address: both revert with `DefaultAdminRequired`.
+///   CONTROLLER_ROLE     `mintLocked`, and `release` / `reclaim` of its own locks. A controller
+///                       creates EDSD, so this role is the root of trust of the token: whoever can
+///                       grant it (the default admin, at once, with no delay) can mint. The
+///                       deployment must hold the admin in a multisig and give this role only to
+///                       settlement contracts.
+///   REDEEMER_ROLE       `settleRedemption`, `rejectRedemption`.
+///   PAUSER_ROLE         `pause` (not `unpause`).
+///
+/// Emergency pause (decision D-17). While paused, transfers (`transfer`, `transferFrom`),
+/// `mintLocked`, `release`, `requestRedemption` and `settleRedemption` revert with `EnforcedPause`.
+/// `reclaim` and `rejectRedemption` keep working, so an order can be unwound and escrowed tokens
+/// returned during an incident. Approvals and all views are unaffected. `paused()` says which.
 interface IEDSD is IERC20 {
     enum LockState { NONE, LOCKED, RELEASED, RECLAIMED }
     enum RedemptionState { NONE, PENDING, SETTLED, REJECTED }
 
+    /// @param controller the controller that minted the lock, the only one that can release or
+    ///                   reclaim it (zero for a lock that does not exist)
     struct Lock {
+        address controller;
         address holder;
         uint256 amount;
         LockState state;
@@ -41,22 +65,58 @@ interface IEDSD is IERC20 {
         RedemptionState state;
     }
 
-    event LockedMint(bytes32 indexed lockId, address indexed holder, uint256 amount, bytes32 paymentRef);
-    event Released(bytes32 indexed lockId, address indexed holder, uint256 gross, uint256 feeTotal, uint256 net);
-    event Reclaimed(bytes32 indexed lockId, address indexed holder, uint256 amount, bytes32 refundRef);
+    /// @dev `lockId` is unique per `controller`, not globally: index locks by (controller, lockId).
+    event LockedMint(
+        bytes32 indexed lockId, address indexed holder, uint256 amount, bytes32 paymentRef, address indexed controller
+    );
+    event Released(
+        bytes32 indexed lockId,
+        address indexed holder,
+        uint256 gross,
+        uint256 feeTotal,
+        uint256 net,
+        address indexed controller
+    );
+    event Reclaimed(
+        bytes32 indexed lockId, address indexed holder, uint256 amount, bytes32 refundRef, address indexed controller
+    );
     event RedemptionRequested(uint256 indexed redemptionId, address indexed holder, uint256 amount, bytes32 payoutRef);
     event RedemptionSettled(uint256 indexed redemptionId, address indexed holder, uint256 amount);
     event RedemptionRejected(uint256 indexed redemptionId, address indexed holder, uint256 amount, string reason);
     event HolderVerifierSet(address indexed verifier);
 
+    error ZeroAddress();
+    error ZeroAmount();
+    error ZeroLockId();
+    error ZeroReference();
+    /// @dev The token contract itself cannot hold a lock, receive a fee or receive a transfer.
+    error InvalidRecipient(address account);
+    /// @dev The calling controller has already used this lock id.
+    error LockIdAlreadyUsed(bytes32 lockId);
+    /// @dev The calling controller has no LOCKED lock under this id (`state` is the state of ITS
+    ///      lock with that id: NONE when the id belongs only to another controller).
+    error LockNotLocked(bytes32 lockId, LockState state);
+    error LengthMismatch(uint256 recipients, uint256 amounts);
+    /// @dev A fee recipient is the holder of the lock: the "fee" would never leave the wallet
+    ///      while every event and receipt reported it as paid.
+    error FeeRecipientIsHolder(address holder);
+    error FeesExceedAmount(uint256 feeTotal, uint256 amount);
+    /// @dev A debit would dip into the locked part of `holder`'s balance.
+    error InsufficientFreeBalance(address holder, uint256 free, uint256 needed);
+    error RedemptionNotPending(uint256 redemptionId, RedemptionState state);
+    error HolderNotVerified(address holder);
+
     // ─── Controller (the settlement application) ────────────────────────────────
-    /// @notice Mint `amount` to `holder` as a locked balance under `lockId`.
-    ///         Reverts on zero holder/amount/lockId/paymentRef, or if `lockId` was ever used.
+    /// @notice Mint `amount` to `holder` as a locked balance under (caller, `lockId`).
+    ///         Reverts on zero holder/amount/lockId/paymentRef, a holder equal to this contract,
+    ///         or if the CALLER has ever used `lockId` (ids used by other controllers do not count).
     function mintLocked(address holder, bytes32 lockId, uint256 amount, bytes32 paymentRef) external;
 
-    /// @notice Release a LOCKED lock: the whole amount becomes free, then each fee is transferred
-    ///         from the holder to its recipient. Reverts if the lock is not LOCKED, arrays differ
-    ///         in length, a recipient is zero, or fees exceed the lock amount.
+    /// @notice Release a LOCKED lock of the caller: the whole amount becomes free, then each fee
+    ///         is transferred from the holder to its recipient. Reverts if the caller has no
+    ///         LOCKED lock under `lockId` (in particular when the id is another controller's),
+    ///         arrays differ in length, a recipient is zero, this contract or the lock's holder,
+    ///         or fees exceed the lock amount.
     /// @return net amount left free with the holder (gross - sum of fees)
     function release(
         bytes32 lockId,
@@ -64,8 +124,8 @@ interface IEDSD is IERC20 {
         uint256[] calldata feeAmounts
     ) external returns (uint256 net);
 
-    /// @notice Burn the EDSD of a LOCKED lock (order cancelled, milestone abandoned).
-    ///         Available while the token is paused.
+    /// @notice Burn the EDSD of a LOCKED lock of the caller (order cancelled, milestone abandoned).
+    ///         `refundRef` must be non-zero. Available while the token is paused.
     function reclaim(bytes32 lockId, bytes32 refundRef) external;
 
     // ─── Redemption ─────────────────────────────────────────────────────────────
@@ -92,18 +152,29 @@ interface IEDSD is IERC20 {
     function unpause() external;
 
     // ─── Views ──────────────────────────────────────────────────────────────────
+    function CONTROLLER_ROLE() external view returns (bytes32);
+    function REDEEMER_ROLE() external view returns (bytes32);
+    function PAUSER_ROLE() external view returns (bytes32);
+    /// @notice EDSD has 6 decimals.
+    function decimals() external view returns (uint8);
     function lockedOf(address holder) external view returns (uint256);
     function freeBalanceOf(address holder) external view returns (uint256);
-    function getLock(bytes32 lockId) external view returns (Lock memory);
+    /// @notice The lock `lockId` of `controller`; all zero if that controller never minted it.
+    function getLock(address controller, bytes32 lockId) external view returns (Lock memory);
     function getRedemption(uint256 redemptionId) external view returns (Redemption memory);
     function totalLocked() external view returns (uint256);
     function totalRedeemed() external view returns (uint256);
     function totalReclaimed() external view returns (uint256);
+    /// @notice EDSD held in escrow for PENDING redemptions.
     function pendingRedemptions() external view returns (uint256);
+    /// @notice Number of redemption requests ever made; also the id of the latest one (ids start at 1).
+    function redemptionCount() external view returns (uint256);
     function holderVerifier() external view returns (address);
 }
 
-/// @notice Optional on-chain check of who may redeem EDSD (decision D-22 is open; unset by default).
+/// @notice Optional on-chain check of who may redeem EDSD. Decision D-22: KYC is done off-chain
+///         when a redemption is paid out, so no verifier is set by default; this hook exists for
+///         a deployment that wants an additional on-chain allow-list. Called with STATICCALL.
 interface IHolderVerifier {
     function isVerified(address holder) external view returns (bool);
 }

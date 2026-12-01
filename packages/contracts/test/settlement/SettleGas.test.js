@@ -11,15 +11,19 @@ const {
 } = require("../helpers/fixture");
 
 // Figures (hardhat, optimizer 200 runs, viaIR), first / later milestone of an order:
-//                      before the gas work     after
-//   1 attestation       899,292 / 865,092      587,193 / 570,129
-//   2 attestations      978,292 / 948,298      659,803 / 644,039
+//                      before the gas work     after it             after the review fixes
+//   1 attestation       899,292 / 865,092      587,193 / 570,129    582,654 / 565,578
+//   2 attestations      978,292 / 948,298      659,803 / 644,039    658,670 / 642,918
 // What is left is mostly new storage: 18 fresh slots with two attestations (the PoV record 7,
 // its attestors 4, record-of-subject 1, the One-Claim key 1, the milestone's record, receipt and
 // fee 3, the receipt pointer 2).
+// The review fixes added no storage to a settlement: the fee terms fixed at funding live in the
+// order's first slot (next to supplier, status and counters) and the per-tranche cap in the slot
+// of the tranche amount, both of which `settle` reads anyway; the fee is computed by the fee
+// router's pure `computeFee`, so the router's two configuration slots are no longer read.
 // Ceilings are about 15% above the dearest case of each kind.
-const CEILING_ONE_ATTESTATION = 675_000;
-const CEILING_TWO_ATTESTATIONS = 760_000;
+const CEILING_ONE_ATTESTATION = 670_000;
+const CEILING_TWO_ATTESTATIONS = 757_000;
 
 describe("TradeSettlement.settle gas", function () {
   async function warmFixture() {

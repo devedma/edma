@@ -6,6 +6,7 @@
 //   signer.ts    EIP-712 attestations for the PoV gate
 //   decode.ts    verdicts (Outcome + E_* reason), custom errors and events of every contract
 //   client.ts    EdmaClient: TradeSettlement / EDSD / FeeRouter; `settle` is one transaction
+//   roles.ts     RoleAdmin: grant / revoke / hasRole, default-admin hand-over, who holds what
 //   gate.ts      GateClient: records, attestors, pause, revoke, record-hash checks
 //   registry.ts  RegistryClient: applications, schemas, attestors, guardian, fact types
 //   burn.ts      BurnReserveClient: EDM buyback and burn
@@ -27,8 +28,8 @@ var __exportStar = (this && this.__exportStar) || function(m, exports) {
     for (var p in m) if (p !== "default" && !Object.prototype.hasOwnProperty.call(exports, p)) __createBinding(exports, m, p);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.findEvent = exports.decodeLogs = exports.decodeLog = exports.knownErrorSignatures = exports.isRevert = exports.extractRevertData = exports.decodeError = exports.decodeErrorData = exports.describeOutcome = exports.explainReason = exports.outcomeName = exports.interfaceOf = exports.EdmaRevertError = exports.REASONS = exports.CONTRACT_NAMES = exports.impliedPrice = exports.maxKWhOf = exports.carbonFactOf = exports.carbonSubjectOf = exports.bindFactOf = exports.bindSubjectOf = exports.meterFactOf = exports.meterSubjectOf = exports.serialKeyOf = exports.serialHashOf = exports.receiptIdOf = exports.recordIdOf = exports.recordHashOf = exports.attestorsHashOf = exports.RECORD_VERSION = exports.RECORD_TYPEHASH = exports.RECORD_TYPE = exports.idOf = exports.uniquenessKeyOf = exports.subjectOf = exports.normalizeBillOfLading = exports.billOfLadingFactHash = exports.povHashOf = exports.sortedSet = exports.canonicalJson = exports.recoverAttestor = exports.attestationDigest = exports.domainSeparator = exports.povDomain = exports.POV_DOMAIN_VERSION = exports.POV_DOMAIN_NAME = exports.ATTESTATION_TYPES = exports.ATTESTATION_TYPEHASH = exports.ATTESTATION_TYPE = exports.AttestorSigner = void 0;
-exports.MirrorClient = exports.ExporterClient = exports.EnergyClient = exports.BurnReserveClient = exports.RegistryClient = exports.GateClient = exports.EdmaClient = exports.contractOf = exports.ContractClient = exports.plainValue = exports.eventSignatures = void 0;
+exports.explainReason = exports.outcomeName = exports.interfaceOf = exports.EdmaRevertError = exports.REASONS = exports.CONTRACT_NAMES = exports.minEdmFor = exports.impliedPrice = exports.SerialNotCanonicalError = exports.assertCanonicalSerial = exports.canonicalSerial = exports.serialProblem = exports.isCanonicalSerial = exports.MAX_SERIAL_LENGTH = exports.maxKWhOf = exports.carbonFactOf = exports.carbonSubjectOf = exports.bindFactOf = exports.bindSubjectOf = exports.meterFactOf = exports.meterSubjectOf = exports.serialKeyOf = exports.serialHashOf = exports.receiptIdOf = exports.recordIdOf = exports.recordHashOf = exports.attestorsHashOf = exports.RECORD_VERSION = exports.RECORD_TYPEHASH = exports.RECORD_TYPE = exports.idOf = exports.uniquenessKeyOf = exports.subjectOf = exports.normalizeBillOfLading = exports.billOfLadingFactHash = exports.povHashOf = exports.sortedSet = exports.canonicalJson = exports.requireConsumer = exports.isSignedFor = exports.recoverAttestor = exports.attestationDigest = exports.domainSeparator = exports.povDomain = exports.POV_DOMAIN_VERSION = exports.POV_DOMAIN_NAME = exports.ATTESTATION_TYPES = exports.ATTESTATION_TYPEHASH = exports.ATTESTATION_TYPE = exports.AttestorSigner = void 0;
+exports.MirrorClient = exports.ExporterClient = exports.EnergyClient = exports.BurnReserveClient = exports.RegistryClient = exports.simulateVerifyAs = exports.GateClient = exports.EdmaClient = exports.roleId = exports.DEFAULT_ADMIN_ROLE = exports.CONTRACT_ROLES = exports.RoleAdmin = exports.contractOf = exports.ContractClient = exports.plainValue = exports.eventSignatures = exports.findEvent = exports.decodeLogs = exports.decodeLog = exports.knownErrorSignatures = exports.isRevert = exports.extractRevertData = exports.decodeError = exports.decodeErrorData = exports.describeOutcome = void 0;
 __exportStar(require("./types"), exports);
 __exportStar(require("./abis"), exports);
 var signer_1 = require("./signer");
@@ -42,6 +43,8 @@ Object.defineProperty(exports, "povDomain", { enumerable: true, get: function ()
 Object.defineProperty(exports, "domainSeparator", { enumerable: true, get: function () { return signer_1.domainSeparator; } });
 Object.defineProperty(exports, "attestationDigest", { enumerable: true, get: function () { return signer_1.attestationDigest; } });
 Object.defineProperty(exports, "recoverAttestor", { enumerable: true, get: function () { return signer_1.recoverAttestor; } });
+Object.defineProperty(exports, "isSignedFor", { enumerable: true, get: function () { return signer_1.isSignedFor; } });
+Object.defineProperty(exports, "requireConsumer", { enumerable: true, get: function () { return signer_1.requireConsumer; } });
 var evidence_1 = require("./evidence");
 Object.defineProperty(exports, "canonicalJson", { enumerable: true, get: function () { return evidence_1.canonicalJson; } });
 Object.defineProperty(exports, "sortedSet", { enumerable: true, get: function () { return evidence_1.sortedSet; } });
@@ -67,7 +70,14 @@ Object.defineProperty(exports, "bindFactOf", { enumerable: true, get: function (
 Object.defineProperty(exports, "carbonSubjectOf", { enumerable: true, get: function () { return evidence_1.carbonSubjectOf; } });
 Object.defineProperty(exports, "carbonFactOf", { enumerable: true, get: function () { return evidence_1.carbonFactOf; } });
 Object.defineProperty(exports, "maxKWhOf", { enumerable: true, get: function () { return evidence_1.maxKWhOf; } });
+Object.defineProperty(exports, "MAX_SERIAL_LENGTH", { enumerable: true, get: function () { return evidence_1.MAX_SERIAL_LENGTH; } });
+Object.defineProperty(exports, "isCanonicalSerial", { enumerable: true, get: function () { return evidence_1.isCanonicalSerial; } });
+Object.defineProperty(exports, "serialProblem", { enumerable: true, get: function () { return evidence_1.serialProblem; } });
+Object.defineProperty(exports, "canonicalSerial", { enumerable: true, get: function () { return evidence_1.canonicalSerial; } });
+Object.defineProperty(exports, "assertCanonicalSerial", { enumerable: true, get: function () { return evidence_1.assertCanonicalSerial; } });
+Object.defineProperty(exports, "SerialNotCanonicalError", { enumerable: true, get: function () { return evidence_1.SerialNotCanonicalError; } });
 Object.defineProperty(exports, "impliedPrice", { enumerable: true, get: function () { return evidence_1.impliedPrice; } });
+Object.defineProperty(exports, "minEdmFor", { enumerable: true, get: function () { return evidence_1.minEdmFor; } });
 var decode_1 = require("./decode");
 Object.defineProperty(exports, "CONTRACT_NAMES", { enumerable: true, get: function () { return decode_1.CONTRACT_NAMES; } });
 Object.defineProperty(exports, "REASONS", { enumerable: true, get: function () { return decode_1.REASONS; } });
@@ -89,10 +99,16 @@ Object.defineProperty(exports, "plainValue", { enumerable: true, get: function (
 var base_1 = require("./base");
 Object.defineProperty(exports, "ContractClient", { enumerable: true, get: function () { return base_1.ContractClient; } });
 Object.defineProperty(exports, "contractOf", { enumerable: true, get: function () { return base_1.contractOf; } });
+var roles_1 = require("./roles");
+Object.defineProperty(exports, "RoleAdmin", { enumerable: true, get: function () { return roles_1.RoleAdmin; } });
+Object.defineProperty(exports, "CONTRACT_ROLES", { enumerable: true, get: function () { return roles_1.CONTRACT_ROLES; } });
+Object.defineProperty(exports, "DEFAULT_ADMIN_ROLE", { enumerable: true, get: function () { return roles_1.DEFAULT_ADMIN_ROLE; } });
+Object.defineProperty(exports, "roleId", { enumerable: true, get: function () { return roles_1.roleId; } });
 var client_1 = require("./client");
 Object.defineProperty(exports, "EdmaClient", { enumerable: true, get: function () { return client_1.EdmaClient; } });
 var gate_1 = require("./gate");
 Object.defineProperty(exports, "GateClient", { enumerable: true, get: function () { return gate_1.GateClient; } });
+Object.defineProperty(exports, "simulateVerifyAs", { enumerable: true, get: function () { return gate_1.simulateVerifyAs; } });
 var registry_1 = require("./registry");
 Object.defineProperty(exports, "RegistryClient", { enumerable: true, get: function () { return registry_1.RegistryClient; } });
 var burn_1 = require("./burn");

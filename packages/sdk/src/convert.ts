@@ -105,7 +105,7 @@ export function toReceipt(r: any): Receipt {
 }
 
 export function toLock(r: any): Lock {
-  return { holder: r.holder, amount: r.amount, state: Number(r.state) };
+  return { controller: r.controller, holder: r.holder, amount: r.amount, state: Number(r.state) };
 }
 
 export function toRedemption(r: any): Redemption {
@@ -129,6 +129,7 @@ export function toBuyback(r: any): Buyback {
     priceE18: r.priceE18,
     ref: r.ref,
     resolveRef: r.resolveRef,
+    edsdCovered: r.edsdCovered,
   };
 }
 
@@ -136,9 +137,13 @@ export function toDevice(r: any): Device {
   return {
     producer: r.producer,
     metadataHash: r.metadataHash,
-    active: r.active,
-    maxPowerWatts: Number(r.maxPowerWatts),
+    retired: r.retired,
+    maxPowerWatts: r.maxPowerWatts,
     registeredAt: Number(r.registeredAt),
+    validFrom: Number(r.validFrom),
+    validUntil: Number(r.validUntil),
+    replaces: r.replaces,
+    replacedBy: r.replacedBy,
     firstEntryId: r.firstEntryId,
     lastEntryId: r.lastEntryId,
     lastWindowEnd: Number(r.lastWindowEnd),

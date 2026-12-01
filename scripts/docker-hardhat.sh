@@ -27,9 +27,25 @@
 #            Set an environment variable for Hardhat (repeatable),
 #            e.g. --env EDMA_ADDRESSES=/out/addresses.json
 #
-# TREASURY_ADDRESS, BURN_RESERVE_ADDRESS and REPORT_GAS are passed through from the caller's
-# environment when set. The repository's deployments/ directory is visible to scripts
-# (read-only copy) at <repo root>/deployments, where script/demo.js looks for addresses.
+# Passed through from the caller's environment when set (by name, so a value such as a private
+# key never appears on a command line): REPORT_GAS and the variables of script/Deploy.s.js —
+#   ADMIN_ADDRESS ALLOW_EOA_ADMIN ADMIN_DELAY TREASURY_ADDRESS GUARDIAN_ADDRESS OPERATOR_ADDRESS
+#   APP_OWNER_ADDRESS EDM_ADDRESS BURN_MAX_BUYBACK_EDSD BURN_BUYBACK_WINDOW_SECONDS
+#   BURN_PERIOD_CAP_EDSD BURN_PERIOD_SECONDS BURN_MIN_EDM_PER_EDSD ENERGY_REGISTRIES
+#   ENERGY_PROGRAMMES EDMA_DEMO_ATTESTORS EDMA_L1_RPC_URL EDMA_L1_MESSENGER EDMA_L1_DEPLOYER_KEY
+#   EDMA_L2_MESSENGER, and the public networks of hardhat.config.js:
+#   EDMA_TESTNET_RPC_URL EDMA_TESTNET_DEPLOYER_KEY EDMA_MAINNET_RPC_URL EDMA_MAINNET_DEPLOYER_KEY
+# An --env NAME=VALUE overrides a passed-through variable of the same name.
+#
+# The repository's deployments/ directory is visible to scripts (read-only copy) at
+# <repo root>/deployments, where script/demo.js looks for addresses.
+#
+# The SDK: packages/sdk is mounted read-only at /sdk and EDMA_SDK_DIR=/sdk is set (only when
+# packages/sdk exists). It is the live directory, not a copy: /sdk/dist is whatever
+# packages/sdk/scripts/build.sh last built, /sdk/src the sources. NODE_PATH is
+# /deps/node_modules, so `require("ethers")` from a file under /sdk resolves to the very same
+# module instance Hardhat uses (packages/sdk/node_modules must not contain its own ethers).
+# The copy at test/sdk/dist keeps working as before.
 #
 # Examples:
 #   scripts/docker-hardhat.sh -- compile
@@ -38,6 +54,7 @@
 #   scripts/docker-hardhat.sh -- run script/Deploy.s.js
 #   scripts/docker-hardhat.sh --devnet --out /tmp/edma-out -- run script/Deploy.s.js --network edma_devnet
 #   scripts/docker-hardhat.sh --devnet --out /tmp/edma-out -- run script/demo.js --network edma_devnet
+#   scripts/docker-hardhat.sh --only "src test script" -- test        # the full suite, with test/deploy
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -106,9 +123,23 @@ if [ -d "$ROOT/deployments" ]; then
   DOCKER_ARGS+=(-v "$ROOT/deployments":/host-deployments:ro)
 fi
 
-for name in TREASURY_ADDRESS BURN_RESERVE_ADDRESS REPORT_GAS; do
+SDK_DIR="$ROOT/packages/sdk"
+if [ -d "$SDK_DIR" ]; then
+  DOCKER_ARGS+=(-v "$SDK_DIR":/sdk:ro -e EDMA_SDK_DIR=/sdk)
+fi
+
+# `-e NAME` (no value): Docker takes the value from this process's environment, so it is not
+# visible in the process list.
+for name in REPORT_GAS \
+    ADMIN_ADDRESS ALLOW_EOA_ADMIN ADMIN_DELAY TREASURY_ADDRESS GUARDIAN_ADDRESS OPERATOR_ADDRESS \
+    APP_OWNER_ADDRESS EDM_ADDRESS BURN_MAX_BUYBACK_EDSD BURN_BUYBACK_WINDOW_SECONDS \
+    BURN_PERIOD_CAP_EDSD BURN_PERIOD_SECONDS BURN_MIN_EDM_PER_EDSD ENERGY_REGISTRIES \
+    ENERGY_PROGRAMMES EDMA_DEMO_ATTESTORS EDMA_L1_RPC_URL EDMA_L1_MESSENGER EDMA_L1_DEPLOYER_KEY \
+    EDMA_L2_MESSENGER \
+    EDMA_TESTNET_RPC_URL EDMA_TESTNET_DEPLOYER_KEY EDMA_MAINNET_RPC_URL EDMA_MAINNET_DEPLOYER_KEY; do
   if [ -n "${!name:-}" ]; then
-    DOCKER_ARGS+=(-e "$name=${!name}")
+    export "$name"
+    DOCKER_ARGS+=(-e "$name")
   fi
 done
 
@@ -121,6 +152,7 @@ docker run --rm \
   -v "$CONTRACTS":/host:ro \
   -e ONLY="$ONLY" \
   -e EDMA_DEVNET="$DEVNET" \
+  -e NODE_PATH=/deps/node_modules \
   node:22 bash -c '
     set -e
     mkdir -p /tmp/w/packages/contracts

@@ -5,11 +5,22 @@
 //            ARRIVAL_QA 30% / DELIVERY 30%), funded as locked EDSD and released milestone by
 //            milestone, each release in ONE transaction that verifies the attested evidence
 //            through the PoV gate; the 0.50% fee is split between the treasury and BurnReserve
-//   failures an unfunded settlement, a wrong-role settlement and a wrong-role meter window:
+//   failures an unfunded settlement, a wrong-role settlement, a signature made for another
+//            consumer, an attestor the network has not approved, and a wrong-role meter window:
 //            each is recorded on-chain as a rejection and moves nothing
+//   fees     the admin changes the fee rate while the order is funded: the order keeps its terms
 //   energy   a device registered, a meter window verified through PoV, ETT minted, one CLE minted
-//   burn     the EDSD the reserve received is taken out in a buyback and covered by burning EDM
-//   export   when the exporter has a mirror on L1: the DELIVERY record and its attestors are exported
+//            and bound to a registry serial through PoV; a window before the device's validFrom
+//            and a non-canonical serial revert
+//   burn     the EDSD the reserve received is taken out in a buyback and covered by burning EDM;
+//            a buyback beyond the period cap and a close below the price bound revert
+//   export   when the exporter has a mirror on L1: the DELIVERY and ARRIVAL_QA records and their
+//            attestors are exported; ARRIVAL_QA is then revoked and its new status exported
+//            (five L2→L1 messages for script/relay to deliver)
+//
+// The signer must be the operator, the admin of FeeRouter, the network admin and the owner of
+// both applications (it is, on a deployment without ADMIN_ADDRESS). A 16-attestor export is a
+// separate script: script/demo-export-max.js.
 //
 // Safe to run repeatedly on the same chain: every run uses a fresh order, bill of lading, device,
 // supplier and producer, and admits the demo attestors only if they are not admitted yet.

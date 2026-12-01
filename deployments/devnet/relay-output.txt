@@ -1,0 +1,225 @@
+[12:29:29] L1 chain 900, L2 chain 741, relayer 0xa0Ee7A142d267C1f36714E4a8F75612F20a79720
+[12:29:29] OptimismPortal 0x55BdfB0bfEF1070C457124920546359426153833 (version 3.11.0-beta.5), DisputeGameFactory 0x5e8176772863842cd9d692c9E793dc4958626E69
+[12:29:29] respected game type 254, proof maturity delay 12 s, dispute game finality delay 6 s
+[12:29:29] PoVExporter 0xDC11f7E700A4c898AE5CAddB1082cFfa76512aDD: 7 export event(s) in L2 blocks 152–356, 7 transaction(s)
+
+[12:29:29] 7 withdrawal(s):
+[12:29:29]   • record of 0x4f9e5573…c79e2d
+[12:29:29]     L2 tx 0x54078f7532faa510096001dd1f93b197b2e1c0663a23dd1f26af6e3516588f3b (block 267), message passer nonce 0
+[12:29:29]     withdrawal hash 0xc7835cb84009b011fb8c001f3c925fa348d5a461fecb901bd7e5d73c51bd60a8
+[12:29:29]     storage slot    0x6beb4a4aeb3cb69f390175736f869b43fbe87eb9a7479005ee29065bec7cc8e9
+[12:29:29]     message hash    0xbf869e7e2aab6a4126a6592f5395bd1311dc1e8d040456df53140577e811041f  (min gas 450,000, withdrawal gas limit 749,374)
+[12:29:29]     state: not proven
+[12:29:29]   • attestors of 0x4f9e5573…c79e2d
+[12:29:29]     L2 tx 0x191b0a5c8a1efebe4d6822722d1025ab95a0740cf4a723c93ca78c27d1e9f7a7 (block 268), message passer nonce 1
+[12:29:29]     withdrawal hash 0x3085e9d8be8ab3fda1a465a755c658372667fb8959597515783f727106281b89
+[12:29:29]     storage slot    0xb99a7cffc3ac265ef43782f5733e0531a00fbb75ffd94c70bad5990551528520
+[12:29:29]     message hash    0xe21f3b95d01796948cbb062e7341cafef659d157689c8538d0287de9fb0ed4c7  (min gas 1,200,000, withdrawal gas limit 1,507,695)
+[12:29:29]     state: not proven
+[12:29:29]   • record of 0x5a75cc43…c79865
+[12:29:29]     L2 tx 0xca0ecb6df455562d3b32ad59f673db51abee0577045c25e867424a59d73f04ac (block 269), message passer nonce 2
+[12:29:29]     withdrawal hash 0x0c525740d719d217b30a421fae2769c1c17d8659743126646ae35e95ecbced63
+[12:29:29]     storage slot    0x11fe341934b529a0e2cb1839fcf7fc135aaa173a645b43cc431886742d31e268
+[12:29:29]     message hash    0x8908d5753f9a73f68048bb6569da209a5a8978fa7819500e7c90c5dafa0b5bbd  (min gas 450,000, withdrawal gas limit 749,374)
+[12:29:29]     state: not proven
+[12:29:29]   • attestors of 0x5a75cc43…c79865
+[12:29:29]     L2 tx 0x1c1e121f8bf431cea7427c38d22c421971eacfa83206c014955019711f3e0ff3 (block 270), message passer nonce 3
+[12:29:29]     withdrawal hash 0x10cfce63bf21748f9192893c6daa7da291abb83aa00b1abd10ca73fe9945d57a
+[12:29:29]     storage slot    0x4459f9592d2fdcbfa497fc8f78b6dd8ee3615500f1352f1c27fa89d74bd32772
+[12:29:29]     message hash    0x6ce19979a733e24d1496b052406e6b8e99889d9409eed9f0c667af52e55268e9  (min gas 1,200,000, withdrawal gas limit 1,508,719)
+[12:29:29]     state: not proven
+[12:29:29]   • status of 0x5a75cc43…c79865
+[12:29:29]     L2 tx 0x0b06865049736e88c5b21cc66611699af185a20c15e5ec8f0300bebca7d11c11 (block 272), message passer nonce 4
+[12:29:29]     withdrawal hash 0x1dbc7176f80120f2f84825699026d2344e3c0ce7e0edda75aacabc3a70d284cd
+[12:29:29]     storage slot    0x86808a6c44358f1d0a1a552bd372034d5b5e1a4d5da79666b54d15de277d2578
+[12:29:29]     message hash    0xe6ecba7ab19f065bf534b3d124dffa0e22826410786f182f6748ba7500e51d34  (min gas 100,000, withdrawal gas limit 388,187)
+[12:29:29]     state: not proven
+[12:29:30]   • record of 0x1297a649…513d96
+[12:29:30]     L2 tx 0x019fe29a5fcc6b8cad870a5bdfa66fd83f7a3d6c6a53708862aeb4fd3d622191 (block 355), message passer nonce 5
+[12:29:30]     withdrawal hash 0x54b3fb2cd952de740c5b2230383ad50d8a43261595384fcbd205da9221312fa8
+[12:29:30]     storage slot    0xa088496e4bd736cb167f49d4bac52fb4707406481e120245fbb05171e8066e1c
+[12:29:30]     message hash    0x60d5e0853ede7577bda36cc462b610bc66b9f3b9bb8446064adf9af7b4f21cd3  (min gas 450,000, withdrawal gas limit 749,374)
+[12:29:30]     state: not proven
+[12:29:30]   • attestors of 0x1297a649…513d96
+[12:29:30]     L2 tx 0x2f84603c3b02265d9bee67e257f9146a31ba60c80dc439e8c4e34f962d7f843b (block 356), message passer nonce 6
+[12:29:30]     withdrawal hash 0xa04b3325ab4c92293d318c177f260019f706cbfd33df54a9e8252d2f4ea45803
+[12:29:30]     storage slot    0x93f4e68ced58ef3ec9851c668b2561c4330e6ee0ae42ada64770bb7815c3582c
+[12:29:30]     message hash    0xab8bf483ec4dd570bcf9d8135e146c53b279d8f84b7a70c354e59eef2b966781  (min gas 1,200,000, withdrawal gas limit 1,523,055)
+[12:29:30]     state: not proven
+
+[12:29:30] Stage 1 — a dispute game covering L2 block 356
+[12:29:30]    … no usable dispute game covers L2 block 356 yet (the proposer has not proposed it); waiting
+[12:30:13]    game 24 at 0x57Dd2eB7eed8dD967699f5A298813757AA23c2fF: L2 block 362, root claim 0x05069653ad5099db6d67d560e55a3523794917e85335eb93ef7e32c7c3b9050a, created 2026-12-01T12:30:12.000Z, IN_PROGRESS
+[12:30:13]    its root claim equals the output root computed from the L2 node; max clock duration 0 s
+
+[12:30:13] Stage 2 — prove
+[12:30:21]    ✓ proved record of 0x4f9e5573…c79e2d against game 24 (L2 block 362)
+[12:30:21]      tx 0x8db3f7f5391b7be62c009914f2c3f9a3f767f7fa0c41815a8c8831fb88b1cf5a  L1 block 127  gas used 216,834
+[12:30:25]    ✓ proved attestors of 0x4f9e5573…c79e2d against game 24 (L2 block 362)
+[12:30:25]      tx 0xa0d5de62dc0c258e7ad47a0c119834cd582def2bc7827427d9bde5db8cbcf823  L1 block 128  gas used 241,103
+[12:30:34]    ✓ proved record of 0x5a75cc43…c79865 against game 24 (L2 block 362)
+[12:30:34]      tx 0x0eae49681afac70d8dd47ed515bd9154ca714ae74abe50d4b2e35414b084df7d  L1 block 129  gas used 216,846
+[12:30:38]    ✓ proved attestors of 0x5a75cc43…c79865 against game 24 (L2 block 362)
+[12:30:38]      tx 0x46d7f9e11669ebfd21aac3977c74774a0657eff3350b5946c7e95cef97a07325  L1 block 130  gas used 213,600
+[12:30:42]    ✓ proved status of 0x5a75cc43…c79865 against game 24 (L2 block 362)
+[12:30:42]      tx 0x835fb019239eb3ce0f7cb18e0684f15cf0f4c7c4dac65201006013f32a5c7c04  L1 block 131  gas used 211,048
+[12:30:50]    ✓ proved record of 0x1297a649…513d96 against game 24 (L2 block 362)
+[12:30:50]      tx 0xa5adc3af21dedae8411ffed73e2cf82644e7a823407ad314f7db0dec6e1aab47  L1 block 132  gas used 216,858
+[12:30:55]    ✓ proved attestors of 0x1297a649…513d96 against game 24 (L2 block 362)
+[12:30:55]      tx 0xdf6b450c37a29d2726ef8b16c6b4776fab71ae7a062d9251ed52011e4a31d75c  L1 block 133  gas used 228,535
+
+[12:30:55] Stage 3 — wait until the portal accepts the finalization (game resolved for the proposal, both delays over)
+[12:31:03]    ✓ resolveClaim(0, 0) on game 0x57Dd2eB7eed8dD967699f5A298813757AA23c2fF
+[12:31:03]      tx 0xa65f4cc580eb7b1b7663ff34b1c19caf39ba7726c68cbbd15128017ec5be95ca  L1 block 134  gas used 123,645
+[12:31:07]    ✓ resolve() on game 0x57Dd2eB7eed8dD967699f5A298813757AA23c2fF
+[12:31:07]      tx 0x22213b32f26083545068ab41f09c415a5ad2f2348cdd61f2a3959e942f97a990  L1 block 135  gas used 90,018
+[12:31:07]    … resolved; waiting for the finality delay
+[12:31:13]    … OptimismPortal: output proposal in air-gap
+
+[12:31:19] Stage 4 — finalize
+[12:31:24]    ✓ finalized record of 0x4f9e5573…c79e2d (gas limit 1,207,686, estimate 926,149)
+[12:31:24]      tx 0x368f3d90cdc702df6831b3eaf3e82c2c837ea308e318c8c158c8b78b25a742b1  L1 block 138  gas used 470,358
+[12:31:24]      L1CrossDomainMessenger: RelayedMessage
+[12:31:32]    ✓ finalized attestors of 0x4f9e5573…c79e2d (gas limit 2,182,643, estimate 1,706,115)
+[12:31:32]      tx 0x5efd51c8f41488693f6a08025aa1c06df2afcc3c1f116fb7f6b824679c21200f  L1 block 139  gas used 243,234
+[12:31:32]      L1CrossDomainMessenger: RelayedMessage
+[12:31:36]    ✓ finalized record of 0x5a75cc43…c79865 (gas limit 1,207,715, estimate 926,172)
+[12:31:36]      tx 0x9fd65eef915c57de73d879be2a0738b5a29ca572750156dae13e06346e006446  L1 block 140  gas used 470,370
+[12:31:36]      L1CrossDomainMessenger: RelayedMessage
+[12:31:45]    ✓ finalized attestors of 0x5a75cc43…c79865 (gas limit 2,199,447, estimate 1,719,558)
+[12:31:45]      tx 0x9e2530f2c3c401d585ca720e36daf923ef7c68e43ee8f147899fb6bc137ec2d3  L1 block 141  gas used 289,716
+[12:31:45]      L1CrossDomainMessenger: RelayedMessage
+[12:31:49]    ✓ finalized status of 0x5a75cc43…c79865 (gas limit 737,906, estimate 550,325)
+[12:31:49]      tx 0x087cdd0db0f42419a3c9eba2d725a1cf3a7ca4b60effe2f745a94baf16b49c95  L1 block 142  gas used 186,879
+[12:31:49]      L1CrossDomainMessenger: RelayedMessage
+[12:31:57]    ✓ finalized record of 0x1297a649…513d96 (gas limit 1,207,742, estimate 926,194)
+[12:31:57]      tx 0x87aea3a1bcf49e214c5900d80146095f4a95de3d56c0890360ba55c3ef7b9311  L1 block 143  gas used 470,382
+[12:31:57]      L1CrossDomainMessenger: RelayedMessage
+[12:32:02]    ✓ finalized attestors of 0x1297a649…513d96 (gas limit 2,233,241, estimate 1,746,593)
+[12:32:02]      tx 0x5e185a662fe9094bad390a5a63bfcf35f7795c8d8e8793b50444da3205bc0509  L1 block 144  gas used 940,682
+[12:32:02]      L1CrossDomainMessenger: RelayedMessage
+
+[12:32:02] Result
+[12:32:02]   • record of 0x4f9e5573…c79e2d: relayed on L1 (done)
+[12:32:02]       prove     0x8db3f7f5391b7be62c009914f2c3f9a3f767f7fa0c41815a8c8831fb88b1cf5a  gas 216,834
+[12:32:02]       finalize  0x368f3d90cdc702df6831b3eaf3e82c2c837ea308e318c8c158c8b78b25a742b1  gas 470,358
+[12:32:02]       call into 0x5FbDB2315678afecb367f032d93F642f64180aa3: gas used 300,503 of 967,465 given; minGasLimit of the message 450,000 (66.8% used)
+[12:32:02]   • attestors of 0x4f9e5573…c79e2d: relayed on L1 (done)
+[12:32:02]       prove     0xa0d5de62dc0c258e7ad47a0c119834cd582def2bc7827427d9bde5db8cbcf823  gas 241,103
+[12:32:02]       finalize  0x5efd51c8f41488693f6a08025aa1c06df2afcc3c1f116fb7f6b824679c21200f  gas 243,234
+[12:32:02]       call into 0x5FbDB2315678afecb367f032d93F642f64180aa3: gas used 78,366 of 1,902,186 given; minGasLimit of the message 1,200,000 (6.5% used)
+[12:32:02]   • record of 0x5a75cc43…c79865: relayed on L1 (done)
+[12:32:02]       prove     0x0eae49681afac70d8dd47ed515bd9154ca714ae74abe50d4b2e35414b084df7d  gas 216,846
+[12:32:02]       finalize  0x9fd65eef915c57de73d879be2a0738b5a29ca572750156dae13e06346e006446  gas 470,370
+[12:32:02]       call into 0x5FbDB2315678afecb367f032d93F642f64180aa3: gas used 300,503 of 967,481 given; minGasLimit of the message 450,000 (66.8% used)
+[12:32:02]   • attestors of 0x5a75cc43…c79865: relayed on L1 (done)
+[12:32:02]       prove     0x46d7f9e11669ebfd21aac3977c74774a0657eff3350b5946c7e95cef97a07325  gas 213,600
+[12:32:02]       finalize  0x9e2530f2c3c401d585ca720e36daf923ef7c68e43ee8f147899fb6bc137ec2d3  gas 289,716
+[12:32:02]       call into 0x5FbDB2315678afecb367f032d93F642f64180aa3: gas used 123,589 of 1,917,015 given; minGasLimit of the message 1,200,000 (10.3% used)
+[12:32:02]   • status of 0x5a75cc43…c79865: relayed on L1 (done)
+[12:32:02]       prove     0x835fb019239eb3ce0f7cb18e0684f15cf0f4c7c4dac65201006013f32a5c7c04  gas 211,048
+[12:32:02]       finalize  0x087cdd0db0f42419a3c9eba2d725a1cf3a7ca4b60effe2f745a94baf16b49c95  gas 186,879
+[12:32:02]       call into 0x5FbDB2315678afecb367f032d93F642f64180aa3: gas used 23,952 of 525,970 given; minGasLimit of the message 100,000 (24.0% used)
+[12:32:03]   • record of 0x1297a649…513d96: relayed on L1 (done)
+[12:32:03]       prove     0xa5adc3af21dedae8411ffed73e2cf82644e7a823407ad314f7db0dec6e1aab47  gas 216,858
+[12:32:03]       finalize  0x87aea3a1bcf49e214c5900d80146095f4a95de3d56c0890360ba55c3ef7b9311  gas 470,382
+[12:32:03]       call into 0x5FbDB2315678afecb367f032d93F642f64180aa3: gas used 300,503 of 967,495 given; minGasLimit of the message 450,000 (66.8% used)
+[12:32:03]   • attestors of 0x1297a649…513d96: relayed on L1 (done)
+[12:32:03]       prove     0xdf6b450c37a29d2726ef8b16c6b4776fab71ae7a062d9251ed52011e4a31d75c  gas 228,535
+[12:32:03]       finalize  0x5e185a662fe9094bad390a5a63bfcf35f7795c8d8e8793b50444da3205bc0509  gas 940,682
+[12:32:03]       call into 0x5FbDB2315678afecb367f032d93F642f64180aa3: gas used 756,721 of 1,932,251 given; minGasLimit of the message 1,200,000 (63.1% used)
+[12:32:03]   game resolution sent by this run:
+[12:32:03]       resolveClaim(0,0)  0xa65f4cc580eb7b1b7663ff34b1c19caf39ba7726c68cbbd15128017ec5be95ca  gas 123,645
+[12:32:03]       resolve()          0x22213b32f26083545068ab41f09c415a5ad2f2348cdd61f2a3959e942f97a990  gas 90,018
+
+[12:32:03] Mirror 0x5FbDB2315678afecb367f032d93F642f64180aa3 (L1 chain 900) against gate 0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0 (L2 chain 741)
+[12:32:03]   record 0x4f9e55738d30f69af19e1b62c8e271b26338ea2588861ad554eb031ef2c79e2d
+[12:32:03]    ✓ PoVMirror.isKnown = true
+[12:32:03]    ✓ recordId        L2 0x4f9e55738d30f69af19e1b62c8e271b26338ea2588861ad554eb031ef2c79e2d
+[12:32:03]    ✓ appId           L2 0x3382fd8f01a01a5b280a5d39ffad3d4db8ebe5e72515978dc452f3ae774b221d
+[12:32:03]    ✓ subject         L2 0xc06b1415eaaf5b809719b2ab82bbc2a4a577d25ea87cff11623e55ed369a83cf
+[12:32:03]    ✓ schemaId        L2 0xc52e3459d53fba6d19470c270f7cb56edfc35ec38cc2354d919d8cef9df8197f
+[12:32:03]    ✓ povHash         L2 0xc5b73a5e6c038f702047287e9729dd8f0cea569a3430a358aa2dda05709a68d6
+[12:32:03]    ✓ factHash        L2 0x05200c2d6480a876cafb8e5404e453b23b619adc980c4e5dbbf398fae4205a99
+[12:32:03]    ✓ uniquenessKey   L2 0x91ae87180b2f35221272e21940c695263bdbe95b63dd81e17713e104083d9a3a
+[12:32:03]    ✓ attestorsHash   L2 0xa8edabbd2c51514dcfeada8b4b6b3f2fa4758e80134104d1ff0edae6f67f899d
+[12:32:03]    ✓ consumer        L2 0x68B1D87F95878fE05B998F19b66F4baba5De1aed
+[12:32:03]    ✓ verifiedAt      L2 1796127962
+[12:32:03]    ✓ status          L2 VALID
+[12:32:03]    ✓ recordHash      L2 0x25bccd30873724d5bf9e4b1092afd389a724afc012b508e1656edfdba01c7117
+[12:32:03]    ✓ recordHash*     L2 0x25bccd30873724d5bf9e4b1092afd389a724afc012b508e1656edfdba01c7117
+[12:32:03]    ✓ recordVersion   L2 1
+[12:32:03]    ✓ attestorsHash   L2 0xa8edabbd2c51514dcfeada8b4b6b3f2fa4758e80134104d1ff0edae6f67f899d
+[12:32:03]    · L1 receivedAt 1796128284, lastNonce 1, isValid true
+[12:32:03]    ✓ attestors       L2 1 attestor(s)
+[12:32:03]    ✓   attestor[0]   L2 0x90F79bf6EB2c4f870365E785982E1f101E93b906 role 0xc26faedaeeda2fb94a66d786aa89c4a18bb790fa009d9da94a541d92185ca916
+[12:32:03]    ✓   list hash     L2 0xa8edabbd2c51514dcfeada8b4b6b3f2fa4758e80134104d1ff0edae6f67f899d
+[12:32:03]   record 0x5a75cc436d0b826cbe3d93bb830daa64eda4f8fd9a8200dff962de2b52c79865
+[12:32:03]    ✓ PoVMirror.isKnown = true
+[12:32:03]    ✓ recordId        L2 0x5a75cc436d0b826cbe3d93bb830daa64eda4f8fd9a8200dff962de2b52c79865
+[12:32:03]    ✓ appId           L2 0x3382fd8f01a01a5b280a5d39ffad3d4db8ebe5e72515978dc452f3ae774b221d
+[12:32:03]    ✓ subject         L2 0x5d7d1a232ba96fb3c3b4535fb9dac2abed9b407114fc15a93fe72610e6b97c4e
+[12:32:03]    ✓ schemaId        L2 0x9a1f63d41eea4b788f57fb12e3016012e458e025f4031b69135451ebcaaa488c
+[12:32:03]    ✓ povHash         L2 0xb15616420740698f14bf8573b1067f8b323ab595646cc9722adee5c0dafe6ed2
+[12:32:03]    ✓ factHash        L2 0x05200c2d6480a876cafb8e5404e453b23b619adc980c4e5dbbf398fae4205a99
+[12:32:03]    ✓ uniquenessKey   L2 0x4c84694c43716715ed66b8c0132681c150f91a714b1bd6dc182c23010f7d27a7
+[12:32:03]    ✓ attestorsHash   L2 0x85d7b834150c71376f7f97f7f621723d7138560da00b1321f43c477c5abe75a4
+[12:32:03]    ✓ consumer        L2 0x68B1D87F95878fE05B998F19b66F4baba5De1aed
+[12:32:03]    ✓ verifiedAt      L2 1796127960
+[12:32:03]    ✓ status          L2 REVOKED
+[12:32:03]    ✓ recordHash      L2 0x3c63f0fccff9834440b2be97b93cb58bb210fa034ed193e4498298b9da97d3ae
+[12:32:03]    ✓ recordHash*     L2 0x3c63f0fccff9834440b2be97b93cb58bb210fa034ed193e4498298b9da97d3ae
+[12:32:03]    ✓ recordVersion   L2 1
+[12:32:03]    ✓ attestorsHash   L2 0x85d7b834150c71376f7f97f7f621723d7138560da00b1321f43c477c5abe75a4
+[12:32:03]    · L1 receivedAt 1796128296, lastNonce 2, isValid false
+[12:32:03]    ✓ attestors       L2 2 attestor(s)
+[12:32:03]    ✓   attestor[0]   L2 0x90F79bf6EB2c4f870365E785982E1f101E93b906 role 0xc26faedaeeda2fb94a66d786aa89c4a18bb790fa009d9da94a541d92185ca916
+[12:32:03]    ✓   attestor[1]   L2 0x15d34AAf54267DB7D7c367839AAf71A00a2C6A65 role 0x0f31ba7d21bcee56e67bdd377a3b14f89aa34790258d006a045307e1d1b31273
+[12:32:03]    ✓   list hash     L2 0x85d7b834150c71376f7f97f7f621723d7138560da00b1321f43c477c5abe75a4
+[12:32:03]   record 0x1297a649bf388223987be3aa70bbbdc8701078d52ff2e917aad55ad90b513d96
+[12:32:03]    ✓ PoVMirror.isKnown = true
+[12:32:03]    ✓ recordId        L2 0x1297a649bf388223987be3aa70bbbdc8701078d52ff2e917aad55ad90b513d96
+[12:32:03]    ✓ appId           L2 0x892b10d0973aab46acb59d8cd19cdc6dbc2d64f2e790e1e49db7a17b78112b4f
+[12:32:03]    ✓ subject         L2 0x59971ea434b7f9eec4b96ba453aa5f129dc3d577d3d3ff6e2b4e382f57c4bf43
+[12:32:03]    ✓ schemaId        L2 0xbc509bce070a503b619d64d0f10c41b69b1fc946d7edd93935d67fc5e56b16c0
+[12:32:03]    ✓ povHash         L2 0x1fadea86eeddc38a09b19d5996eaec69f42a5a291b5d7a337a9f495de87b645f
+[12:32:03]    ✓ factHash        L2 0x9f18517662fd4294a9fa1871e04880b984038fe61a741fa419de35dd12def69c
+[12:32:03]    ✓ uniquenessKey   L2 0x51b9bdff72732b42363fdc3dd0eb4398b8765e775fa88c6f8c9be68b35c71676
+[12:32:03]    ✓ attestorsHash   L2 0x25616adbca9ad4fc97f6bffdb07d2369cbce180dad9504804530e40b50d71419
+[12:32:03]    ✓ consumer        L2 0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266
+[12:32:03]    ✓ verifiedAt      L2 1796128164
+[12:32:03]    ✓ status          L2 VALID
+[12:32:03]    ✓ recordHash      L2 0x0fa697edded6adcd2444f0e83529d8939e6bc56d1e101f23592f03a7a0da0616
+[12:32:03]    ✓ recordHash*     L2 0x0fa697edded6adcd2444f0e83529d8939e6bc56d1e101f23592f03a7a0da0616
+[12:32:03]    ✓ recordVersion   L2 1
+[12:32:03]    ✓ attestorsHash   L2 0x25616adbca9ad4fc97f6bffdb07d2369cbce180dad9504804530e40b50d71419
+[12:32:03]    · L1 receivedAt 1796128314, lastNonce 1, isValid true
+[12:32:03]    ✓ attestors       L2 16 attestor(s)
+[12:32:03]    ✓   attestor[0]   L2 0x09DB0a93B389bEF724429898f539AEB7ac2Dd55f role 0x9d2907cdf5b9bf3c44f01aaf67e182cd264bbb66db87c7f3d102d5bcfda99b27
+[12:32:03]    ✓   attestor[1]   L2 0x02484cb50AAC86Eae85610D6f4Bf026f30f6627D role 0x27349d3e3a9dcb5165eb192d287705a630232c6c913ab87b0874f2f4ee6ea236
+[12:32:03]    ✓   attestor[2]   L2 0x08135Da0A343E492FA2d4282F2AE34c6c5CC1BbE role 0x242e3ea80f25dc980b570d5db23dc678aa714dc36d428ad9eed1f93078f0c5c5
+[12:32:03]    ✓   attestor[3]   L2 0x5E661B79FE2D3F6cE70F5AAC07d8Cd9abb2743F1 role 0x2fd57c40f5d02d7b027bdf8ac58eba661a35e101faf05c37cbca84bbd1a4165e
+[12:32:03]    ✓   attestor[4]   L2 0x61097BA76cD906d2ba4FD106E757f7Eb455fc295 role 0x786fb1899ce480b553a224f0cfc20bd1e3f507cab512f3630839fc21106239f0
+[12:32:03]    ✓   attestor[5]   L2 0xDf37F81dAAD2b0327A0A50003740e1C935C70913 role 0x48f2aa62e54e79a37f8cf5f031de584970402c8a89b6e61b890f2d46abd77cb2
+[12:32:03]    ✓   attestor[6]   L2 0x553BC17A05702530097c3677091C5BB47a3a7931 role 0xa9caca79740b97fc031b4a59ef38eb24fc7ef87cc85b66aa304d6c1ec82a0916
+[12:32:03]    ✓   attestor[7]   L2 0x87BdCE72c06C21cd96219BD8521bDF1F42C78b5e role 0x0c3f486a19868108267aeb3c0deb27b6d25beb83c13ca65fe4c132b2a1a302f5
+[12:32:03]    ✓   attestor[8]   L2 0x40Fc963A729c542424cD800349a7E4Ecc4896624 role 0x5ab646abc7b45c0845a7e234cbb5c23ba397715d0c38f2332b798ab4a884474f
+[12:32:03]    ✓   attestor[9]   L2 0x9DCCe783B6464611f38631e6C851bf441907c710 role 0x3b6bde88a7bc8d78b551330c9bd33e2ac59ebf32c1efa3753b8a2186a42ac893
+[12:32:03]    ✓   attestor[10]  L2 0x1BcB8e569EedAb4668e55145Cfeaf190902d3CF2 role 0x2692ff0592409a99fc18e64c9fcfcdd8cc775cf7e4d7db52d66d77dd2040544d
+[12:32:03]    ✓   attestor[11]  L2 0x8263Fce86B1b78F95Ab4dae11907d8AF88f841e7 role 0x4cebcd9493a9453dafe6eb7175d78dcf6cbad5ee4191525402702ff43bb68d6f
+[12:32:03]    ✓   attestor[12]  L2 0xcF2d5b3cBb4D7bF04e3F7bFa8e27081B52191f91 role 0x429fd488d58af1a2146117b8761c8c72eeab09e97390bfb21798ff5f35fd7008
+[12:32:03]    ✓   attestor[13]  L2 0x86c53Eb85D0B7548fea5C4B4F82b4205C8f6Ac18 role 0x5eee3bb1ce9d445e859f2fe1bd1845fe19f8945c3572c7df633f3f98c0767577
+[12:32:03]    ✓   attestor[14]  L2 0x1aac82773CB722166D7dA0d5b0FA35B0307dD99D role 0xe01d3096a0f814806f2a9940b87b7180891ab0007b0bd86935dab56727226082
+[12:32:03]    ✓   attestor[15]  L2 0x2f4f06d218E426344CFE1A83D53dAd806994D325 role 0xcf4d1f56829587e9417b6e620bf1d0534930c9d014e9f3cda6736382d0d15735
+[12:32:03]    ✓   list hash     L2 0x25616adbca9ad4fc97f6bffdb07d2369cbce180dad9504804530e40b50d71419
+
+[12:32:03] Time per stage
+[12:32:03]   read the L2 transactions               0 s
+[12:32:03]   wait for a dispute game                43 s
+[12:32:03]   prove                                  42 s
+[12:32:03]   wait for game resolution and delays    25 s
+[12:32:03]   finalize                               43 s
+[12:32:03]   total                                  2 min 34 s
+[12:32:03] dump written to /out/relay.json
+
+[12:32:03] ✓ all 7 withdrawal(s) are relayed on L1 and 3 record(s) in the mirror match the L2 gate

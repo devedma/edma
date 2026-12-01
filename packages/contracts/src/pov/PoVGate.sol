@@ -15,46 +15,38 @@ import {IOneClaimLedger} from "../interfaces/IOneClaimLedger.sol";
 ///         application submits a claim with attestor signatures; the gate returns the verdict in
 ///         the same call and, on PASS, writes a permanent record bound to that application,
 ///         subject and consumer.
-/// @dev Properties (see IPoVGate): V-1 every claim field, the role and the validity window are
-///      inside the EIP-712 signature, whose domain binds chain id and this gate; V-2 the
-///      One-Claim ledger holds one record per uniqueness key; V-3 only a consumer of
-///      `claim.appId` can create a record in that space; V-4 every verdict is emitted and a PASS
-///      is stored; V-5 nothing supplied by the submitter outside the signed content affects
-///      the verdict. Not upgradeable; the registry and the ledger are immutable.
+/// @dev Every error and event is declared in IPoVGate.
+///      Properties (see IPoVGate): V-1 every claim field, the role, the consumer (the caller of
+///      `verify`) and the validity window are inside the EIP-712 signature, whose domain binds
+///      chain id and this gate; V-2 the One-Claim ledger holds one record per uniqueness key;
+///      V-3 only a consumer of `claim.appId` can create a record in that space; V-4 every verdict
+///      is emitted and a PASS is stored; V-5 nothing supplied by the submitter outside the signed
+///      content affects the verdict. Not upgradeable; the registry and the ledger are immutable.
 ///
 ///      Emergency stop (decision D-17): the registry's guardian or network admin can pause the
 ///      gate; only the network admin can unpause. While paused `verify` reverts, so no new record
 ///      can be created anywhere; `revoke` and every view keep working.
 ///
 ///      Gas: `verify` asks the registry once for the claim (`claimContext`), once per attestation
-///      (`attestorContext`) and once to count the passes (`recordPasses`). A record is stored
+///      (`attestorContext`) and once to count the passes (`recordPasses`). Under a global schema
+///      `attestorContext` reads one more storage slot per attestation (the network's approval of
+///      the key for the fact type); the active-period check reads nothing new. The note that a
+///      failing attestation was counted is written on the failure path only. A record is stored
 ///      without its id (the mapping key); its attestors are stored once, as (attestor, role)
 ///      pairs, with their number packed next to the record's status; and `attestorsHash` is not
 ///      stored at all: the views compute it from the stored pairs, which never change.
 contract PoVGate is IPoVGate, EIP712, Pausable {
-    // ─── Errors ─────────────────────────────────────────────────────────────────
-    error ZeroAddress();
-    error NotConsumer(bytes32 appId, address caller);
-    error TooManyAttestations(uint256 given, uint256 max);
-    error SchemaNotFound(bytes32 appId, bytes32 schemaId);
-    error RecordNotFound(bytes32 recordId);
-    error RecordNotValid(bytes32 recordId);
-    error NotAuthorizedToRevoke(address caller);
-    /// @dev `verify` was called while the gate is paused (a caller error, not a verdict).
-    error GatePaused();
-    error NotAuthorizedToPause(address caller);
-    error NotNetworkAdmin(address caller);
-
     // ─── Constants ──────────────────────────────────────────────────────────────
-    /// @notice Upper bound on attestations per claim (duplicate checks are quadratic).
-    uint256 public constant MAX_ATTESTATIONS = 16;
+    /// @inheritdoc IPoVGate
+    /// @dev Duplicate checks are quadratic. The registry refuses schemas that need more.
+    uint256 public constant MAX_ATTESTATIONS = PoVTypes.MAX_ATTESTATIONS;
 
     /// @inheritdoc IPoVGate
     uint8 public constant RECORD_VERSION = 1;
 
     /// @inheritdoc IPoVGate
     bytes32 public constant ATTESTATION_TYPEHASH = keccak256(
-        "Attestation(bytes32 appId,bytes32 subject,bytes32 schemaId,bytes32 povHash,bytes32 factHash,bytes32 role,uint64 issuedAt,uint64 expiresAt)"
+        "Attestation(bytes32 appId,bytes32 subject,bytes32 schemaId,bytes32 povHash,bytes32 factHash,bytes32 role,address consumer,uint64 issuedAt,uint64 expiresAt)"
     );
 
     /// @inheritdoc IPoVGate
@@ -67,11 +59,13 @@ contract PoVGate is IPoVGate, EIP712, Pausable {
     string private constant E_INSUFFICIENT_ATTESTATIONS = "E_INSUFFICIENT_ATTESTATIONS";
     string private constant E_SIG_INVALID = "E_SIG_INVALID";
     string private constant E_ATTESTOR_UNKNOWN = "E_ATTESTOR_UNKNOWN";
+    string private constant E_ATTESTOR_NOT_NETWORK_APPROVED = "E_ATTESTOR_NOT_NETWORK_APPROVED";
     string private constant E_ATTESTOR_NOT_ACTIVE = "E_ATTESTOR_NOT_ACTIVE";
     string private constant E_ROLE_NOT_ASSIGNED = "E_ROLE_NOT_ASSIGNED";
     string private constant E_NOT_YET_VALID = "E_NOT_YET_VALID";
     string private constant E_EXPIRED_ATTESTATION = "E_EXPIRED_ATTESTATION";
     string private constant E_STALE_ATTESTATION = "E_STALE_ATTESTATION";
+    string private constant E_SIGNED_WHILE_INACTIVE = "E_SIGNED_WHILE_INACTIVE";
     string private constant E_DUPLICATE_ATTESTOR = "E_DUPLICATE_ATTESTOR";
     string private constant E_SAME_ORG_DUPLICATE = "E_SAME_ORG_DUPLICATE";
     string private constant E_QUORUM_MISSING = "E_QUORUM_MISSING";
@@ -79,9 +73,9 @@ contract PoVGate is IPoVGate, EIP712, Pausable {
     string private constant E_FACT_ALREADY_CLAIMED = "E_FACT_ALREADY_CLAIMED";
 
     // ─── Immutables and storage ─────────────────────────────────────────────────
-    /// @notice Registry of applications, schemas and attestors.
+    /// @inheritdoc IPoVGate
     IPoVRegistry public immutable registry;
-    /// @notice One-Claim ledger of uniqueness keys.
+    /// @inheritdoc IPoVGate
     IOneClaimLedger public immutable ledger;
 
     /// @inheritdoc IPoVGate
@@ -113,6 +107,11 @@ contract PoVGate is IPoVGate, EIP712, Pausable {
     /// @dev Attestations of a record, in submission order, at indexes 0 … attestationCount-1.
     mapping(bytes32 recordId => mapping(uint256 index => StoredAttestation)) private _recordAttestations;
     mapping(bytes32 appId => mapping(bytes32 subject => bytes32 recordId)) private _recordOf;
+    /// @dev Attestation digests whose failure has been counted against their signer. A digest is
+    ///      one signed statement (claim, role, consumer, window), so each failing attestation
+    ///      raises its signer's fail counter once, however often it is submitted. Written on the
+    ///      failure path only.
+    mapping(bytes32 attestationDigest => bool) private _failCounted;
 
     /// @param registry_ The PoV registry; must be non-zero.
     /// @param ledger_ The One-Claim ledger; must be non-zero.
@@ -156,11 +155,13 @@ contract PoVGate is IPoVGate, EIP712, Pausable {
             return _fail(claim, PoVTypes.Outcome.FAIL_INCOMPLETE, E_INSUFFICIENT_ATTESTATIONS, key);
         }
 
-        // 3. each attestation, in array order
+        // 3. each attestation, in array order. Under a global schema every attestor must also be
+        //    approved by the network for the schema's fact type.
+        bytes32 sharedFactType = schema.globalFact ? schema.factType : bytes32(0);
         bytes32[] memory orgs = new bytes32[](n);
         for (uint256 i = 0; i < n; ++i) {
             (PoVTypes.Outcome outcome, string memory reason, bytes32 orgId) =
-                _checkAttestation(claim, attestations[i], schema.maxAgeSeconds);
+                _checkAttestation(claim, attestations[i], schema.maxAgeSeconds, sharedFactType);
             if (outcome != PoVTypes.Outcome.PASS) return _fail(claim, outcome, reason, key);
 
             // h, i: no attestor and no organisation twice in one claim
@@ -306,10 +307,11 @@ contract PoVGate is IPoVGate, EIP712, Pausable {
     function attestationDigest(
         PoVTypes.Claim calldata claim,
         bytes32 role,
+        address consumer,
         uint64 issuedAt,
         uint64 expiresAt
     ) external view returns (bytes32) {
-        return _attestationDigest(claim, role, issuedAt, expiresAt);
+        return _attestationDigest(claim, role, consumer, issuedAt, expiresAt);
     }
 
     /// @inheritdoc IPoVGate
@@ -344,28 +346,40 @@ contract PoVGate is IPoVGate, EIP712, Pausable {
 
     // ─── Internal ───────────────────────────────────────────────────────────────
 
-    /// @dev Checks 3a–3g for one attestation. Returns PASS and the attestor's organisation, or
-    ///      the failing outcome and reason. Bumps the attestor's fail counter for c–g only:
-    ///      there the signature was valid and the key is admitted, so the failure is its own.
+    /// @dev Checks 3a–3g2 for one attestation. Returns PASS and the attestor's organisation, or
+    ///      the failing outcome and reason. Counts a failure against the attestor for c–g2 only
+    ///      (there the signature was valid and the key is admitted, so the failure is its own),
+    ///      and only the first time this very attestation fails.
     function _checkAttestation(
         PoVTypes.Claim calldata claim,
         PoVTypes.Attestation calldata att,
-        uint32 maxAgeSeconds
+        uint32 maxAgeSeconds,
+        bytes32 sharedFactType
     ) private returns (PoVTypes.Outcome, string memory, bytes32 orgId) {
-        // a. signature over every claim field, the role and the validity window
-        (address recovered, ECDSA.RecoverError err, ) = ECDSA.tryRecover(
-            _attestationDigest(claim, att.role, att.issuedAt, att.expiresAt),
-            att.signature
-        );
+        // a. signature over every claim field, the role, the consumer (the caller) and the
+        //    validity window: an attestation made for another consumer does not recover.
+        bytes32 digest = _attestationDigest(claim, att.role, msg.sender, att.issuedAt, att.expiresAt);
+        (address recovered, ECDSA.RecoverError err, ) = ECDSA.tryRecover(digest, att.signature);
         if (err != ECDSA.RecoverError.NoError || recovered == address(0) || recovered != att.attestor) {
             return (PoVTypes.Outcome.FAIL_SIG, E_SIG_INVALID, bytes32(0));
         }
 
-        // b. admitted for this application (one registry call answers b, c and d)
-        (bytes32 attestorOrg, PoVTypes.AttestorStatus status, bool networkSuspended, bool holdsRole) =
-            registry.attestorContext(claim.appId, att.attestor, att.role);
+        // b. admitted for this application (one registry call answers b, b2, c, d and g2)
+        (
+            bytes32 attestorOrg,
+            PoVTypes.AttestorStatus status,
+            bool networkSuspended,
+            bool holdsRole,
+            bool networkApproved,
+            uint64 activeSince
+        ) = registry.attestorContext(claim.appId, att.attestor, att.role, sharedFactType);
         if (status == PoVTypes.AttestorStatus.NONE) {
             return (PoVTypes.Outcome.FAIL_SIG, E_ATTESTOR_UNKNOWN, bytes32(0));
+        }
+        // b2. shared fact: the key must be one the network approved for the fact type. Like b this
+        //     is about who the application admitted, not about the attestor: no failure counted.
+        if (!networkApproved) {
+            return (PoVTypes.Outcome.FAIL_SIG, E_ATTESTOR_NOT_NETWORK_APPROVED, bytes32(0));
         }
 
         PoVTypes.Outcome outcome = PoVTypes.Outcome.PASS;
@@ -385,10 +399,16 @@ contract PoVGate is IPoVGate, EIP712, Pausable {
         } else if (block.timestamp > uint256(att.issuedAt) + maxAgeSeconds) {
             // g.
             (outcome, reason) = (PoVTypes.Outcome.FAIL_STALE, E_STALE_ATTESTATION);
+        } else if (att.issuedAt < activeSince) {
+            // g2. signed before admission, or before the last suspension ended
+            (outcome, reason) = (PoVTypes.Outcome.FAIL_STALE, E_SIGNED_WHILE_INACTIVE);
         }
 
         if (outcome != PoVTypes.Outcome.PASS) {
-            registry.recordFail(claim.appId, att.attestor);
+            if (!_failCounted[digest]) {
+                _failCounted[digest] = true;
+                registry.recordFail(claim.appId, att.attestor);
+            }
             return (outcome, reason, bytes32(0));
         }
         return (PoVTypes.Outcome.PASS, "", attestorOrg);
@@ -490,6 +510,7 @@ contract PoVGate is IPoVGate, EIP712, Pausable {
     function _attestationDigest(
         PoVTypes.Claim calldata claim,
         bytes32 role,
+        address consumer,
         uint64 issuedAt,
         uint64 expiresAt
     ) private view returns (bytes32) {
@@ -503,6 +524,7 @@ contract PoVGate is IPoVGate, EIP712, Pausable {
                     claim.povHash,
                     claim.factHash,
                     role,
+                    consumer,
                     issuedAt,
                     expiresAt
                 )

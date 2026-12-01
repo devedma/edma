@@ -568,6 +568,12 @@ describe("PoVRegistry", function () {
       expect((await registry.getSchema(APP_A, S)).requiredRoles.length).to.equal(0);
 
       await registry.connect(admin).setFactTypeApplication(unregistered, APP_A, true);
+      // allowed, but the network has not registered this purpose for the fact type
+      await expect(registry.connect(ownerA).setSchema(APP_A, S, schema({ factType: unregistered, globalFact: true })))
+        .to.be.revertedWithCustomError(registry, "SchemaPurposeNotRegistered");
+      expect((await registry.getSchema(APP_A, S)).requiredRoles.length).to.equal(0);
+
+      await registry.connect(admin).registerFactPurpose(unregistered, PURPOSE_ON_BOARD);
       await expect(registry.connect(ownerA).setSchema(APP_A, S, schema({ factType: unregistered, globalFact: true })))
         .to.emit(registry, "SchemaSet").withArgs(APP_A, S, unregistered, PURPOSE_ON_BOARD, true);
       expect((await registry.getSchema(APP_A, S)).globalFact).to.equal(true);
@@ -697,6 +703,8 @@ describe("PoVRegistry", function () {
       await registry.connect(admin).registerApplication(APP_A, ownerA.address, "A");
       await registry.connect(admin).registerApplication(APP_B, ownerB.address, "B");
       await registry.connect(admin).setFactTypeApplication(FACT_BOL, APP_A, true);
+      await registry.connect(admin).registerFactPurpose(FACT_BOL, PURPOSE_ON_BOARD);
+      await registry.connect(admin).registerFactPurpose(FACT_X, PURPOSE_ON_BOARD);
 
       expect(await registry.isFactTypeAllowed(FACT_BOL, APP_A)).to.equal(true);
       expect(await registry.isFactTypeAllowed(FACT_BOL, APP_B)).to.equal(false);
@@ -1100,18 +1108,31 @@ describe("PoVRegistry", function () {
     it("attestorContext agrees with getAttestor and hasRole", async function () {
       const { registry, admin, ownerA, inspector, carrier, both, sameOrg, outsider, bInspector } =
         await loadFixture(deployWithApps);
+      const UNREGISTERED = id("UNREGISTERED_FACT");
       const check = async (appId, who, role) => {
-        const ctx = await registry.attestorContext(appId, who.address, role);
-        const info = await registry.getAttestor(appId, who.address);
-        expect(ctx.status).to.equal(info.status);
-        if (info.status === BigInt(AttestorStatus.NONE)) {
-          expect([ctx.orgId, ctx.networkSuspended, ctx.holdsRole]).to.deep.equal([ZERO32, false, false]);
-          return ctx;
+        let last;
+        // local schema (zero), the shared fact type, and a fact type nobody registered
+        for (const factType of [UNREGISTERED, FACT_BOL, ZERO32]) {
+          const ctx = await registry.attestorContext(appId, who.address, role, factType);
+          const info = await registry.getAttestor(appId, who.address);
+          expect(ctx.status).to.equal(info.status);
+          expect(ctx.activeSince_).to.equal(await registry.activeSince(appId, who.address));
+          if (info.status === BigInt(AttestorStatus.NONE)) {
+            expect([ctx.orgId, ctx.networkSuspended, ctx.holdsRole, ctx.networkApproved, ctx.activeSince_])
+              .to.deep.equal([ZERO32, false, false, false, 0n]);
+          } else {
+            expect(ctx.orgId).to.equal(info.orgId);
+            expect(ctx.networkSuspended).to.equal(info.networkSuspended);
+            expect(ctx.holdsRole).to.equal(await registry.hasRole(appId, who.address, role));
+            // a local schema needs no network approval; a shared fact type needs the admin's
+            expect(ctx.networkApproved).to.equal(
+              factType === ZERO32 ? true : await registry.isFactTypeAttestor(factType, who.address)
+            );
+            expect(ctx.activeSince_).to.be.greaterThanOrEqual(info.admittedAt);
+          }
+          last = ctx;
         }
-        expect(ctx.orgId).to.equal(info.orgId);
-        expect(ctx.networkSuspended).to.equal(info.networkSuspended);
-        expect(ctx.holdsRole).to.equal(await registry.hasRole(appId, who.address, role));
-        return ctx;
+        return last;
       };
       const all = async () => {
         for (const who of [inspector, carrier, both, sameOrg, outsider, bInspector]) {
@@ -1136,6 +1157,125 @@ describe("PoVRegistry", function () {
       expect((await check(APP_A, inspector, ROLE_INSPECTOR)).status).to.equal(BigInt(AttestorStatus.SUSPENDED));
       expect((await check(APP_A, carrier, ROLE_CARRIER)).networkSuspended).to.equal(true);
       expect((await check(APP_A, outsider, ROLE_CARRIER)).status).to.equal(BigInt(AttestorStatus.NONE));
+    });
+  });
+
+  describe("shared fact types: purposes and attestors (network admin)", function () {
+    const FACT_X = id("FACT_X");
+    const PURPOSE_X = id("PURPOSE_X");
+
+    it("registerFactPurpose: only the network admin, fact type registered, purpose non-zero; emits; permanent and idempotent", async function () {
+      const { registry, admin, ownerA, stranger } = await loadFixture(deployWithApps);
+      for (const s of [ownerA, stranger]) {
+        await expect(registry.connect(s).registerFactPurpose(FACT_BOL, PURPOSE_X))
+          .to.be.revertedWithCustomError(registry, "NotNetworkAdmin").withArgs(s.address);
+      }
+      await expect(registry.connect(admin).registerFactPurpose(FACT_X, PURPOSE_X))
+        .to.be.revertedWithCustomError(registry, "SchemaFactTypeNotRegistered");
+      await expect(registry.connect(admin).registerFactPurpose(FACT_BOL, ZERO32))
+        .to.be.revertedWithCustomError(registry, "ZeroValue");
+      expect(await registry.isFactPurposeRegistered(FACT_BOL, PURPOSE_X)).to.equal(false);
+
+      await expect(registry.connect(admin).registerFactPurpose(FACT_BOL, PURPOSE_X))
+        .to.emit(registry, "FactPurposeRegistered").withArgs(FACT_BOL, PURPOSE_X);
+      expect(await registry.isFactPurposeRegistered(FACT_BOL, PURPOSE_X)).to.equal(true);
+      // per fact type
+      expect(await registry.isFactPurposeRegistered(FACT_LOCAL, PURPOSE_X)).to.equal(false);
+      await expect(registry.connect(admin).registerFactPurpose(FACT_BOL, PURPOSE_X))
+        .to.emit(registry, "FactPurposeRegistered").withArgs(FACT_BOL, PURPOSE_X);
+      expect(await registry.isFactPurposeRegistered(FACT_BOL, PURPOSE_X)).to.equal(true);
+    });
+
+    it("setSchema with globalFact needs the (factType, purpose) pair; a purpose registered for one fact type does not serve another; local schemas need nothing", async function () {
+      const { registry, admin, ownerA } = await loadFixture(deployWithApps);
+      const S1 = id("schema.purpose.1");
+      await registry.connect(admin).registerFactType(FACT_X, true);
+      await registry.connect(admin).setFactTypeApplication(FACT_X, APP_A, true);
+      await registry.connect(admin).registerFactPurpose(FACT_X, PURPOSE_X);
+      // PURPOSE_X exists for FACT_X, not for BILL_OF_LADING; ON_BOARD the other way round
+      await expect(registry.connect(ownerA).setSchema(APP_A, S1, schema({ factType: FACT_BOL, globalFact: true, purpose: PURPOSE_X })))
+        .to.be.revertedWithCustomError(registry, "SchemaPurposeNotRegistered");
+      await expect(registry.connect(ownerA).setSchema(APP_A, S1, schema({ factType: FACT_X, globalFact: true })))
+        .to.be.revertedWithCustomError(registry, "SchemaPurposeNotRegistered");
+      await registry.connect(ownerA).setSchema(APP_A, id("schema.purpose.local"), schema({ factType: FACT_X, purpose: id("anything") }));
+      await expect(registry.connect(ownerA).setSchema(APP_A, S1, schema({ factType: FACT_X, globalFact: true, purpose: PURPOSE_X })))
+        .to.emit(registry, "SchemaSet").withArgs(APP_A, S1, FACT_X, PURPOSE_X, true);
+    });
+
+    it("setFactTypeAttestor: only the network admin, fact type registered, attestor non-zero; emits; can be withdrawn; follows the fact type's registration", async function () {
+      const { registry, admin, ownerA, stranger, outsider, inspector } = await loadFixture(deployWithApps);
+      for (const s of [ownerA, stranger]) {
+        await expect(registry.connect(s).setFactTypeAttestor(FACT_BOL, outsider.address, true))
+          .to.be.revertedWithCustomError(registry, "NotNetworkAdmin").withArgs(s.address);
+      }
+      await expect(registry.connect(admin).setFactTypeAttestor(FACT_X, outsider.address, true))
+        .to.be.revertedWithCustomError(registry, "SchemaFactTypeNotRegistered");
+      await expect(registry.connect(admin).setFactTypeAttestor(FACT_BOL, ethers.ZeroAddress, true))
+        .to.be.revertedWithCustomError(registry, "ZeroAddress");
+
+      expect(await registry.isFactTypeAttestor(FACT_BOL, outsider.address)).to.equal(false);
+      await expect(registry.connect(admin).setFactTypeAttestor(FACT_BOL, outsider.address, true))
+        .to.emit(registry, "FactTypeAttestorSet").withArgs(FACT_BOL, outsider.address, true);
+      expect(await registry.isFactTypeAttestor(FACT_BOL, outsider.address)).to.equal(true);
+      // approval is not admission: the key is still nobody's attestor
+      expect((await registry.getAttestor(APP_A, outsider.address)).status).to.equal(AttestorStatus.NONE);
+      await expect(registry.connect(admin).setFactTypeAttestor(FACT_BOL, outsider.address, false))
+        .to.emit(registry, "FactTypeAttestorSet").withArgs(FACT_BOL, outsider.address, false);
+      expect(await registry.isFactTypeAttestor(FACT_BOL, outsider.address)).to.equal(false);
+
+      // unregistering the fact type: the view says no; registering it again restores the approvals
+      expect(await registry.isFactTypeAttestor(FACT_BOL, inspector.address)).to.equal(true);
+      await registry.connect(admin).registerFactType(FACT_BOL, false);
+      expect(await registry.isFactTypeAttestor(FACT_BOL, inspector.address)).to.equal(false);
+      await registry.connect(admin).registerFactType(FACT_BOL, true);
+      expect(await registry.isFactTypeAttestor(FACT_BOL, inspector.address)).to.equal(true);
+    });
+  });
+
+  describe("interface completeness (IPoVRegistry, IPoVGate, IOneClaimLedger)", function () {
+    // What the implementations inherit from OpenZeppelin and the interfaces do not repeat.
+    const INHERITED = new Set([
+      "event Paused(address)", "event Unpaused(address)", "error EnforcedPause()", "error ExpectedPause()",
+      "function eip712Domain()", "event EIP712DomainChanged()", "error InvalidShortString()", "error StringTooLong(string)",
+    ]);
+    const signatures = (artifact) =>
+      new Set(
+        artifact.abi
+          .filter((x) => x.type !== "constructor")
+          .map((x) => `${x.type} ${x.name}(${x.inputs.map((i) => i.type).join(",")})`)
+      );
+
+    for (const [impl, iface] of [["PoVRegistry", "IPoVRegistry"], ["PoVGate", "IPoVGate"], ["OneClaimLedger", "IOneClaimLedger"]]) {
+      it(`${iface} declares every external function, event and custom error of ${impl}`, async function () {
+        const { artifacts } = require("hardhat");
+        const declared = signatures(await artifacts.readArtifact(iface));
+        const exposed = signatures(await artifacts.readArtifact(impl));
+        const missing = [...exposed].filter((x) => !declared.has(x) && !INHERITED.has(x));
+        expect(missing, `missing from ${iface}`).to.deep.equal([]);
+        // and nothing is declared that the implementation does not have
+        expect([...declared].filter((x) => !exposed.has(x)), `declared but absent in ${impl}`).to.deep.equal([]);
+      });
+    }
+
+    it("an error name means one signature across the registry and the gate", async function () {
+      const { artifacts } = require("hardhat");
+      const errors = async (name) =>
+        new Map((await artifacts.readArtifact(name)).abi.filter((x) => x.type === "error").map((x) => [x.name, x.inputs.map((i) => i.type).join(",")]));
+      const [reg, gate] = [await errors("IPoVRegistry"), await errors("IPoVGate")];
+      const shared = [...reg.keys()].filter((n) => gate.has(n));
+      expect(shared).to.include.members(["SchemaNotFound", "NotNetworkAdmin", "ZeroAddress"]);
+      for (const n of shared) expect(gate.get(n), n).to.equal(reg.get(n));
+      expect(reg.get("SchemaNotFound")).to.equal("bytes32,bytes32");
+      expect(reg.get("NotNetworkAdmin")).to.equal("address");
+    });
+
+    it("the registry's errors carry their arguments", async function () {
+      const { registry, ownerA, stranger } = await loadFixture(deployWithApps);
+      await expect(registry.connect(stranger).setGuardian(stranger.address))
+        .to.be.revertedWithCustomError(registry, "NotNetworkAdmin").withArgs(stranger.address);
+      const missing = id("schema.missing");
+      await expect(registry.connect(ownerA).deactivateSchema(APP_A, missing))
+        .to.be.revertedWithCustomError(registry, "SchemaNotFound").withArgs(APP_A, missing);
     });
   });
 });

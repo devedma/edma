@@ -27,27 +27,36 @@ import {ICrossDomainMessenger} from "./interfaces/ICrossDomainMessenger.sol";
 ///          what one L1 transaction can carry could therefore never be finalized — the reason
 ///          for MAX_GAS_LIMIT.
 contract PoVExporter is IPoVExporter {
-    /// @inheritdoc IPoVExporter
-    /// @dev Worst case measured for `PoVMirror.receiveRecord` (first receipt, all storage slots
-    ///      fresh) with the mock messenger: 278,195 gas including the CALL itself
-    ///      (test/export/PoVExport.test.js, "gas"; 255,695 before the record carried
-    ///      `attestorsHash` and a version). The real L1 messenger is behind a proxy, so
-    ///      the mirror's `xDomainMessageSender()` call costs several thousand gas more there.
-    ///      400,000 leaves ~44% headroom over the measured figure; the test fails if the
-    ///      measurement exceeds 300,000 or the headroom drops below 30%.
-    uint32 public constant MIN_RECORD_GAS_LIMIT = 400_000;
+    // How the three floors were measured (test/export/PoVExport.test.js, "gas"). The mock
+    // messenger uses the gas accounting of the real CrossDomainMessenger: the first delivery
+    // hands the messenger exactly `baseGas(message, minGasLimit)` = 200,000 + 16 per message byte
+    // + minGasLimit × 64/63 + 40,000 + 40,000 + 5,000 (the least the portal can supply), the
+    // messenger checks SafeCall.hasMinGas(minGasLimit, 45,000) and calls the mirror with all gas
+    // but RELAY_RESERVED_GAS (40,000). "Measured" is what that call consumed, the CALL included.
+    // Rule, enforced by the tests: floor ≥ 1.3 × (measured worst case + 5,000). The 5,000 covers
+    // the one thing the mock does not have: the real L1 messenger is behind a proxy, which makes
+    // the mirror's `xDomainMessageSender()` call a little dearer (everything it touches is
+    // already warm during a relay).
 
     /// @inheritdoc IPoVExporter
-    /// @dev Worst case measured for `PoVMirror.receiveStatus`: 29,003 gas (status arriving
-    ///      before the record, fresh slot).
+    /// @dev Worst case of `PoVMirror.receiveRecord`: the first record of a subject, all storage
+    ///      slots fresh — 300,725 gas (289,317 when it joins a record with the same `verifiedAt`,
+    ///      266,575 when it replaces an earlier one). 450,000 leaves 47% headroom over
+    ///      300,725 + 5,000. The test fails if the measurement exceeds 330,000.
+    uint32 public constant MIN_RECORD_GAS_LIMIT = 450_000;
+
+    /// @inheritdoc IPoVExporter
+    /// @dev Worst case of `PoVMirror.receiveStatus`: 29,304 gas (a status arriving before its
+    ///      record, fresh slot; 29,189 for a revocation inside a group of records with one
+    ///      `verifiedAt`, 24,174 for the revocation of a subject's only record). 100,000 leaves
+    ///      191% headroom over 29,304 + 5,000. The test fails if the measurement exceeds 50,000.
     uint32 public constant MIN_STATUS_GAS_LIMIT = 100_000;
 
     /// @inheritdoc IPoVExporter
-    /// @dev Worst case measured for `PoVMirror.receiveAttestors`: a record with 16 attestors
-    ///      (the gate's MAX_ATTESTATIONS), all 33 storage slots fresh — 756,622 gas including the
-    ///      CALL itself (test/export/PoVExport.test.js, "gas"; 123,574 for two attestors).
-    ///      1,200,000 leaves ~58% headroom; same rule as the record floor: the test fails if
-    ///      the measurement exceeds 900,000 or the headroom drops below 30%.
+    /// @dev Worst case of `PoVMirror.receiveAttestors`: a record with 16 attestors (the gate's
+    ///      MAX_ATTESTATIONS), all 33 storage slots fresh — 756,943 gas (123,811 for two
+    ///      attestors). 1,200,000 leaves 57% headroom over 756,943 + 5,000. The test fails if
+    ///      the measurement exceeds 900,000.
     uint32 public constant MIN_ATTESTORS_GAS_LIMIT = 1_200_000;
 
     /// @inheritdoc IPoVExporter
@@ -143,6 +152,13 @@ contract PoVExporter is IPoVExporter {
     /// @inheritdoc IPoVExporter
     function lastExportedStatus(bytes32 recordId) external view returns (PoVTypes.RecordStatus) {
         return _exports[recordId].lastStatus;
+    }
+
+    /// @inheritdoc IPoVExporter
+    function isStatusStale(bytes32 recordId) external view returns (bool) {
+        ExportState storage s = _exports[recordId];
+        if (s.count == 0) return false;
+        return _gate.getRecord(recordId).status != s.lastStatus;
     }
 
     /// @inheritdoc IPoVExporter

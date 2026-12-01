@@ -19,6 +19,35 @@ import {ICrossDomainMessenger} from "./interfaces/ICrossDomainMessenger.sol";
 ///      reverts outside a relay. On L1, `relayMessage` itself is reachable only from the
 ///      OptimismPortal with `l2Sender == L2CrossDomainMessenger`, or as a replay of a message
 ///      that already arrived that way — `L1CrossDomainMessenger._isOtherMessenger`.)
+///
+///      Deployment notes.
+///        - `messenger_` must be the rollup's L1CrossDomainMessenger PROXY, `exporter_` the
+///          PoVExporter on the L2 with chain id `l2ChainId_`, `l2Gate_` the gate that exporter
+///          reads. All four are immutable: a wrong value means a new mirror.
+///        - Same address on both chains. On the local devnet the mirror on L1 has the address the
+///          PoVRegistry has on L2, because one deployer key creates both with nonce 0 (a CREATE
+///          address depends only on deployer and nonce, not on the chain). This does NOT matter
+///          for security, and a deployment on public networks need not avoid it:
+///            · the mirror takes orders from no address as such. It accepts a call only from the
+///              L1 messenger while that relays a message whose L2 sender is the exporter; what
+///              code lives at the mirror's own address on L2 (or at the exporter's address on L1)
+///              is never consulted;
+///            · the mirror sends no message and signs nothing, so nothing of it can be replayed
+///              elsewhere; a message addressed to the mirror is executed by the L1 messenger of
+///              this rollup only, and the record hash it carries commits to L2_CHAIN_ID and
+///              L2_GATE (the gate's EIP-712 domain likewise names its chain id and the gate);
+///            · an L1→L2 message "from the mirror" would arrive on L2 from the mirror's ALIASED
+///              address (address + 0x1111…1111), not from the registry's address — and the mirror
+///              has no function that sends one;
+///            · the two contracts share no function selector that changes state, so a transaction
+///              meant for one and sent to the other chain reverts; neither accepts ETH.
+///          What remains is confusion for people: one address means two different contracts
+///          depending on the chain in explorers, address books and configuration files. Deploying
+///          the L1 side from another key, or from the same key at another nonce, avoids that; it
+///          is a convenience, not a requirement. The one rule that is a requirement: never reuse
+///          a deployer key in a way that lets somebody else decide what gets created at a given
+///          nonce on the other chain (keep the deployer an EOA whose key signs chain-specific,
+///          EIP-155 transactions only).
 contract PoVMirror is IPoVMirror {
     /// @inheritdoc IPoVMirror
     bytes32 public constant RECORD_TYPEHASH = keccak256(
@@ -70,7 +99,30 @@ contract PoVMirror is IPoVMirror {
 
     mapping(bytes32 recordId => Fields) private _fields;
     mapping(bytes32 recordId => Meta) private _meta;
-    mapping(bytes32 appId => mapping(bytes32 subject => bytes32 recordId)) private _recordOf;
+    /// @dev What `recordOf` needs to know about one (appId, subject): the "top group" — the
+    ///      mirrored records of the subject that share its highest `verifiedAt` — reduced to
+    ///      values that every message updates in constant gas and in a way that does not depend
+    ///      on the order of the messages:
+    ///        - `topAt`    the highest `verifiedAt` (only grows);
+    ///        - `count`    records in the top group (only grows while `topAt` stands);
+    ///        - `valid`    how many of them are VALID on the mirror (a member is counted when it
+    ///                     joins as VALID and discounted when its revocation is applied — once,
+    ///                     because REVOKED is final);
+    ///        - `lowest`   the numerically lowest record id in the group (a minimum);
+    ///        - `xorValid` XOR of the ids of the VALID members. Kept only while `count` > 1; when
+    ///                     exactly one member is VALID it is that member's id. XOR is used because
+    ///                     a member can be taken out again (on revocation) without knowing the
+    ///                     others, which a stored "best" pointer would not allow without a loop
+    ///                     over the subject's records.
+    struct SubjectTop {
+        uint64 topAt;
+        uint32 count;
+        uint32 valid;
+        bytes32 lowest;
+        bytes32 xorValid;
+    }
+
+    mapping(bytes32 appId => mapping(bytes32 subject => SubjectTop)) private _top;
     mapping(bytes32 uniquenessKey => bytes32 recordId) private _claimedBy;
     /// @dev Empty until `receiveAttestors`; a record always has at least one attestor.
     mapping(bytes32 recordId => Attestor[]) private _attestors;
@@ -128,22 +180,23 @@ contract PoVMirror is IPoVMirror {
         if (computed != recordHash) revert RecordHashMismatch(recordId, computed, recordHash);
 
         Meta storage meta = _meta[recordId];
-        bool first = meta.receivedAt == 0;
-        if (first) {
-            _storeFields(recordId, record, version, recordHash);
-            meta.receivedAt = uint64(block.timestamp);
-        } else {
+        if (meta.receivedAt != 0) {
             // The hash commits to every field, so equal hashes mean equal fields.
             bytes32 storedHash = _fields[recordId].recordHash;
             if (storedHash != recordHash) revert RecordFieldsMismatch(recordId, storedHash, recordHash);
+            _applyStatus(recordId, meta, record.status, nonce);
+            return;
         }
 
+        // First receipt. The status is settled first (a status message may have arrived before
+        // the fields), then the record joins its subject with the status it now has.
+        _storeFields(recordId, record, version, recordHash);
         PoVTypes.RecordStatus current = _applyStatus(recordId, meta, record.status, nonce);
-        if (first) {
-            emit RecordMirrored(
-                recordId, recordHash, record.appId, record.subject, record.schemaId, record.uniquenessKey, current, nonce
-            );
-        }
+        meta.receivedAt = uint64(block.timestamp);
+        _joinSubject(recordId, record.appId, record.subject, record.verifiedAt, current == PoVTypes.RecordStatus.VALID);
+        emit RecordMirrored(
+            recordId, recordHash, record.appId, record.subject, record.schemaId, record.uniquenessKey, current, nonce
+        );
     }
 
     /// @inheritdoc IPoVMirror
@@ -250,7 +303,11 @@ contract PoVMirror is IPoVMirror {
 
     /// @inheritdoc IPoVMirror
     function recordOf(bytes32 appId, bytes32 subject) external view returns (bytes32) {
-        return _recordOf[appId][subject];
+        SubjectTop storage top = _top[appId][subject];
+        // One record in the group: that one (`lowest`). Several: the single VALID one if exactly
+        // one is VALID, else the lowest id. Zero while the subject has no mirrored record.
+        if (top.count > 1 && top.valid == 1) return top.xorValid;
+        return top.lowest;
     }
 
     /// @inheritdoc IPoVMirror
@@ -299,21 +356,48 @@ contract PoVMirror is IPoVMirror {
             verifiedAt: record.verifiedAt,
             version: version
         });
+    }
 
-        // A subject can get a new record on L2 after the earlier one was revoked, and messages
-        // arrive in any order: keep the record verified last, not the one received last.
-        bytes32 current = _recordOf[record.appId][record.subject];
-        if (current == bytes32(0)) {
-            _recordOf[record.appId][record.subject] = recordId;
-        } else {
-            uint64 currentAt = _fields[current].verifiedAt;
-            if (
-                record.verifiedAt > currentAt
-                    || (record.verifiedAt == currentAt && _meta[current].status == PoVTypes.RecordStatus.REVOKED)
-            ) {
-                _recordOf[record.appId][record.subject] = recordId;
-            }
+    /// @dev A record whose fields were just stored joins its subject. See `SubjectTop` and
+    ///      `IPoVMirror.recordOf` for the rule this implements.
+    function _joinSubject(bytes32 recordId, bytes32 appId, bytes32 subject, uint64 verifiedAt, bool valid) private {
+        SubjectTop storage top = _top[appId][subject];
+        uint32 count = top.count;
+
+        if (count == 0 || verifiedAt > top.topAt) {
+            // First record of the subject, or one verified later than everything known: it is
+            // the whole top group. (`xorValid` may hold a stale value; it is not read while
+            // `count` is 1 and is rebuilt below when a second member joins.)
+            top.topAt = verifiedAt;
+            top.count = 1;
+            top.valid = valid ? 1 : 0;
+            top.lowest = recordId;
+            return;
         }
+        // Verified earlier than a record already known: on L2 it was revoked before that one
+        // could be verified, so it cannot be the subject's record.
+        if (verifiedAt < top.topAt) return;
+
+        // Same `verifiedAt` as the top group: it joins.
+        bytes32 xorValid = count == 1 ? (top.valid == 1 ? top.lowest : bytes32(0)) : top.xorValid;
+        if (valid) {
+            xorValid ^= recordId;
+            top.valid += 1;
+        }
+        top.xorValid = xorValid;
+        top.count = count + 1;
+        if (uint256(recordId) < uint256(top.lowest)) top.lowest = recordId;
+    }
+
+    /// @dev A mirrored record (fields known) went from VALID to REVOKED.
+    function _leaveValid(bytes32 recordId) private {
+        Fields storage f = _fields[recordId];
+        SubjectTop storage top = _top[f.appId][f.subject];
+        // Only members of the top group are counted; a record below it never joins later,
+        // because `topAt` only grows.
+        if (f.verifiedAt != top.topAt) return;
+        top.valid -= 1;
+        if (top.count > 1) top.xorValid ^= recordId;
     }
 
     /// @dev Status rule: VALID counts only if the message's nonce is newer than every nonce seen
@@ -336,6 +420,10 @@ contract PoVMirror is IPoVMirror {
         ) {
             meta.status = incoming;
             emit StatusMirrored(recordId, current, incoming, nonce);
+            // VALID → REVOKED of a record whose fields are known: its subject must hear of it.
+            // (NONE → anything happens before the record joined its subject, or in the call in
+            // which it joins, and `_joinSubject` reads the status after this function ran.)
+            if (current == PoVTypes.RecordStatus.VALID && meta.receivedAt != 0) _leaveValid(recordId);
             current = incoming;
         } else if (!fresh) {
             emit StaleStatusIgnored(recordId, nonce, last);

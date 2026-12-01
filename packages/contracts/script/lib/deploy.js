@@ -4,16 +4,24 @@
 //   deployAll(hre, options)             deploy and wire the whole set, verify, return the deployment
 //   verifyWiring(hre, deployment, opts) read every address and role back from chain; throws on mismatch
 //   optionsFromEnv(hre)                 the options of deployAll, from environment variables
+//   publicNetworkRefusals(facts)        the safety rails: why a deployment on a public network is refused
 const { ethers: E } = require("ethers");
 const {
   APP_NAME, APP_ID, FACT_TYPES, ROLES, PURPOSES, SCHEMA_IDS, SCHEMA_ROLES, MAX_AGE_SECONDS,
   ENERGY_APP_NAME, ENERGY_APP_ID, ENERGY_FACT_TYPES, ENERGY_PURPOSES, ENERGY_ROLES, ENERGY_SCHEMA_IDS, ENERGY_SCHEMAS,
+  TRADE_FACT_PURPOSES, ENERGY_FACT_PURPOSES, ENERGY_REGISTRIES, ENERGY_PROGRAMME_TYPES,
+  tradeFactTypesOfRole, energyFactTypesOfRole,
   devWallet, TRADE_DEMO_ATTESTORS, ENERGY_DEMO_ATTESTORS, LOCAL_CHAIN_IDS, L2_MESSENGER, id,
 } = require("./common");
 
-const MAINNET_CHAIN_ID = 7411;
 const DEFAULT_MAX_BUYBACK = E.parseUnits("50000", 6); // EDSD one buyback may take out
 const DEFAULT_BUYBACK_WINDOW = 7 * 24 * 3600;         // seconds a buyback has to be closed
+const DEFAULT_PERIOD_CAP = DEFAULT_MAX_BUYBACK;       // EDSD all buybacks opened in one period may take out
+const DEFAULT_PERIOD_LENGTH = 30 * 24 * 3600;         // seconds of that period
+// Least EDM (base units) the reserve accepts per whole EDSD. A market fact, so there is no
+// default on a public network; on local chains: 2 EDM per EDSD (EDM at no more than $0.50).
+const LOCAL_MIN_EDM_PER_EDSD = E.parseUnits("2", 18);
+const MILESTONE_FEE = { rateBps: 50, cumulativeCapBps: 150 }; // set by the FeeRouter constructor
 const MAX_UINT48 = (1n << 48n) - 1n;
 
 const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
@@ -25,15 +33,53 @@ function addressOption(value, what) {
 }
 
 /// The demo attestors of both applications with their addresses (public development keys).
+/// `factTypes` are the names of the shared fact types the network approves each one for.
 function demoAttestors() {
-  const resolve = (a, roles) => ({
+  const resolve = (a, roles, factTypesOfRole) => ({
     who: a.who, role: a.role, roleId: roles[a.role], address: devWallet(a.signerIndex).address,
-    signerIndex: a.signerIndex, organisation: a.org, orgId: id(a.org),
+    signerIndex: a.signerIndex, organisation: a.org, orgId: id(a.org), factTypes: factTypesOfRole(a.role),
   });
   return {
-    trade: TRADE_DEMO_ATTESTORS.map((a) => resolve(a, ROLES)),
-    energy: ENERGY_DEMO_ATTESTORS.map((a) => resolve(a, ENERGY_ROLES)),
+    trade: TRADE_DEMO_ATTESTORS.map((a) => resolve(a, ROLES, tradeFactTypesOfRole)),
+    energy: ENERGY_DEMO_ATTESTORS.map((a) => resolve(a, ENERGY_ROLES, energyFactTypesOfRole)),
   };
+}
+
+/// The safety rails. On a public network (any chain that is not the local devnet or the
+/// in-process Hardhat network) a deployment is refused for each of these; returns the reasons
+/// (empty: nothing to refuse). Pure: deployAll gathers the facts from the chain and calls it.
+///
+///   chainId, adminDelay (seconds), admin (the final admin), adminHasCode (code size > 0 there),
+///   allowEoaAdmin (ALLOW_EOA_ADMIN=1), demoAttestors, edmGiven, minEdmPerEdsdGiven
+function publicNetworkRefusals(f) {
+  if (LOCAL_CHAIN_IDS.includes(Number(f.chainId))) return [];
+  const why = [];
+  if (BigInt(f.adminDelay) === 0n) {
+    why.push(
+      "ADMIN_DELAY is 0: a handover of the default admin would take effect at once. Set ADMIN_DELAY to the " +
+        "number of seconds a handover must wait (for example 172800 for two days)"
+    );
+  }
+  if (!f.adminHasCode && !f.allowEoaAdmin) {
+    why.push(
+      `the admin ${f.admin} is an externally owned account (no code at that address on chain ${f.chainId}): ` +
+        "one key would control every contract. Set ADMIN_ADDRESS to the multisig, or set ALLOW_EOA_ADMIN=1 " +
+        "to accept a single-key admin explicitly"
+    );
+  }
+  if (f.demoAttestors) {
+    why.push(`the demo attestors are public development keys: refusing to admit them on chain ${f.chainId}`);
+  }
+  if (!f.edmGiven) {
+    why.push("EDM_ADDRESS is required: a mock EDM token (MockBridgedEDM) is never deployed on a public network");
+  }
+  if (!f.minEdmPerEdsdGiven) {
+    why.push(
+      "BURN_MIN_EDM_PER_EDSD is required: the least EDM the reserve accepts per EDSD is a market fact and has " +
+        "no default on a public network (without it every buyback reverts PriceBoundNotSet)"
+    );
+  }
+  return why;
 }
 
 function energySchema(name) {
@@ -73,6 +119,11 @@ function optionsFromEnv(hre, env = process.env) {
   }
   if (env.TREASURY_ADDRESS) options.treasury = addressOption(env.TREASURY_ADDRESS, "TREASURY_ADDRESS");
   if (env.GUARDIAN_ADDRESS) options.guardian = addressOption(env.GUARDIAN_ADDRESS, "GUARDIAN_ADDRESS");
+  if (env.ADMIN_ADDRESS) options.admin = addressOption(env.ADMIN_ADDRESS, "ADMIN_ADDRESS");
+  if (env.ALLOW_EOA_ADMIN !== undefined && env.ALLOW_EOA_ADMIN !== "") {
+    if (env.ALLOW_EOA_ADMIN !== "1") throw new Error(`ALLOW_EOA_ADMIN must be 1 (or unset), got: ${env.ALLOW_EOA_ADMIN}`);
+    options.allowEoaAdmin = true;
+  }
   if (env.OPERATOR_ADDRESS) options.operator = addressOption(env.OPERATOR_ADDRESS, "OPERATOR_ADDRESS");
   if (env.APP_OWNER_ADDRESS) options.appOwner = addressOption(env.APP_OWNER_ADDRESS, "APP_OWNER_ADDRESS");
   if (env.EDM_ADDRESS) options.edm = addressOption(env.EDM_ADDRESS, "EDM_ADDRESS");
@@ -92,6 +143,32 @@ function optionsFromEnv(hre, env = process.env) {
       throw new Error(`BURN_BUYBACK_WINDOW_SECONDS must be a number of seconds, got: ${env.BURN_BUYBACK_WINDOW_SECONDS}`);
     }
     options.buybackWindow = BigInt(env.BURN_BUYBACK_WINDOW_SECONDS);
+  }
+  if (env.BURN_PERIOD_CAP_EDSD) {
+    if (!/^\d+(\.\d{1,6})?$/.test(env.BURN_PERIOD_CAP_EDSD)) {
+      throw new Error(`BURN_PERIOD_CAP_EDSD must be an amount of EDSD (e.g. 200000), got: ${env.BURN_PERIOD_CAP_EDSD}`);
+    }
+    options.periodCap = E.parseUnits(env.BURN_PERIOD_CAP_EDSD, 6);
+  }
+  if (env.BURN_PERIOD_SECONDS) {
+    if (!/^\d+$/.test(env.BURN_PERIOD_SECONDS)) {
+      throw new Error(`BURN_PERIOD_SECONDS must be a number of seconds, got: ${env.BURN_PERIOD_SECONDS}`);
+    }
+    options.periodLength = BigInt(env.BURN_PERIOD_SECONDS);
+  }
+  if (env.BURN_MIN_EDM_PER_EDSD) {
+    if (!/^\d+(\.\d{1,18})?$/.test(env.BURN_MIN_EDM_PER_EDSD) || E.parseUnits(env.BURN_MIN_EDM_PER_EDSD, 18) === 0n) {
+      throw new Error(`BURN_MIN_EDM_PER_EDSD must be a positive amount of EDM per EDSD (e.g. 2.5), got: ${env.BURN_MIN_EDM_PER_EDSD}`);
+    }
+    options.minEdmPerEdsd = E.parseUnits(env.BURN_MIN_EDM_PER_EDSD, 18);
+  }
+  for (const [name, key] of [["ENERGY_REGISTRIES", "energyRegistries"], ["ENERGY_PROGRAMMES", "energyProgrammes"]]) {
+    if (env[name] === undefined || env[name] === "") continue;
+    const names = env[name].split(",").map((x) => x.trim());
+    if (names.some((x) => !/^[A-Z0-9][A-Z0-9-]{0,31}$/.test(x)) || new Set(names).size !== names.length) {
+      throw new Error(`${name} must be a comma-separated list of distinct names (A-Z, 0-9, -), got: ${env[name]}`);
+    }
+    options[key] = names;
   }
   if (env.EDMA_DEMO_ATTESTORS) {
     if (!["true", "false"].includes(env.EDMA_DEMO_ATTESTORS)) throw new Error("EDMA_DEMO_ATTESTORS must be true or false");
@@ -122,20 +199,39 @@ function optionsFromEnv(hre, env = process.env) {
   return options;
 }
 
-/// Deploy and wire everything. All transactions are sent by the first signer, which becomes the
-/// admin of every contract. Returns { deployment, checks }.
+/// Deploy and wire everything. All transactions are sent by the first signer (the deployer),
+/// which is the admin of every contract while it wires them. Returns { deployment, checks }.
+///
+/// On a public network (any chain other than 741 and 31337) the safety rails apply before
+/// anything is sent: see publicNetworkRefusals.
 ///
 /// options:
+///   admin                the final admin (a multisig). Default: the deployer stays admin. When it
+///                        is another address the deployer wires everything and then STARTS the
+///                        handover of every admin power: beginDefaultAdminTransfer on the five
+///                        AccessControlDefaultAdminRules contracts, transferNetworkAdmin on the
+///                        registry, transferApplication of both applications. The new admin must
+///                        accept each (after the admin delay); until then the deployer is admin.
+///   allowEoaAdmin        public networks only: accept a final admin without code (a single key)
 ///   treasury, guardian   addresses (default: signers #5 and #6; required when the network has fewer)
 ///   operator             operator of TradeSettlement, EnergyApplication and BurnReserve, and EDSD
 ///                        redeemer (default: the deployer)
-///   appOwner             when set and different from the deployer: both PoV applications are
-///                        configured by the deployer and then handed over with the two-step
-///                        transfer (transferApplication; the new owner must call acceptApplication)
-///   adminDelay           seconds, for every AccessControlDefaultAdminRules contract (default 0)
+///   appOwner             new owner of both PoV applications (default: `admin`). When it is not
+///                        the deployer the applications are configured by the deployer and then
+///                        handed over with the two-step transfer (the new owner must call
+///                        acceptApplication)
+///   adminDelay           seconds, for every AccessControlDefaultAdminRules contract (default 0;
+///                        0 is refused on a public network)
 ///   edm                  address of the EDM token on this chain; default: deploy MockBridgedEDM
-///                        (refused on mainnet)
-///   maxBuybackAmount, buybackWindow   BurnReserve bounds (default 50,000 EDSD, 7 days)
+///                        (refused on a public network)
+///   maxBuybackAmount, buybackWindow   BurnReserve bounds per buyback (default 50,000 EDSD, 7 days)
+///   periodCap, periodLength           BurnReserve bound per period (default 50,000 EDSD per 30 days)
+///   minEdmPerEdsd        least EDM base units per whole EDSD a buyback may be closed at (default
+///                        2 EDM on local chains; required on a public network)
+///   energyRegistries, energyProgrammes   names of the registries EnergyApplication accepts
+///                        serials of (id = keccak256("registry.<name>")) and of the energy
+///                        programmes a CLE may carry (id = keccak256("<name>")); default: the
+///                        lists in lib/common.js
 ///   l2Messenger          default: the OP Stack predeploy 0x42…07
 ///   l1                   { signer, messenger }: deploy PoVMirror with `signer` (connected to L1)
 ///                        and wire exporter ↔ mirror; without it the mirror stays unset
@@ -161,33 +257,55 @@ async function deployAll(hre, options = {}) {
   };
   const treasury = fallback(options.treasury, signers[5], "treasury", "TREASURY_ADDRESS");
   const guardian = fallback(options.guardian, signers[6], "guardian", "GUARDIAN_ADDRESS");
+  const finalAdmin = options.admin ? addressOption(options.admin, "admin") : admin;
+  const allowEoaAdmin = options.allowEoaAdmin === true;
   const operator = options.operator ? addressOption(options.operator, "operator") : admin;
-  const appOwner = options.appOwner ? addressOption(options.appOwner, "application owner") : admin;
+  const appOwner = options.appOwner ? addressOption(options.appOwner, "application owner") : finalAdmin;
   const adminDelay = BigInt(options.adminDelay ?? 0);
   if (adminDelay < 0n || adminDelay > MAX_UINT48) throw new Error(`admin delay out of range: ${adminDelay}`);
   const maxBuybackAmount = BigInt(options.maxBuybackAmount ?? DEFAULT_MAX_BUYBACK);
   const buybackWindow = BigInt(options.buybackWindow ?? DEFAULT_BUYBACK_WINDOW);
   const l2Messenger = options.l2Messenger ? addressOption(options.l2Messenger, "L2 messenger") : L2_MESSENGER;
+  const periodCap = BigInt(options.periodCap ?? (maxBuybackAmount > DEFAULT_PERIOD_CAP ? maxBuybackAmount : DEFAULT_PERIOD_CAP));
+  const periodLength = BigInt(options.periodLength ?? DEFAULT_PERIOD_LENGTH);
+  const minEdmPerEdsd = BigInt(options.minEdmPerEdsd ?? (isLocal ? LOCAL_MIN_EDM_PER_EDSD : 0n));
+  const namedIds = (given, defaults, idOf) =>
+    given ? Object.fromEntries(given.map((name) => [name, idOf(name)])) : { ...defaults };
+  const energyRegistries = namedIds(options.energyRegistries, ENERGY_REGISTRIES, (name) => id(`registry.${name}`));
+  const energyProgrammes = namedIds(options.energyProgrammes, ENERGY_PROGRAMME_TYPES, (name) => id(name));
   const withDemoAttestors = options.demoAttestors ?? isLocal;
-  if (withDemoAttestors && !isLocal) {
-    throw new Error(`the demo attestors are public development keys: refusing to admit them on chain ${chainId}`);
+
+  // The safety rails of a public network: checked before anything is sent.
+  const refusals = publicNetworkRefusals({
+    chainId, adminDelay, admin: finalAdmin, allowEoaAdmin,
+    adminHasCode: isLocal ? true : (await ethers.provider.getCode(finalAdmin)) !== "0x",
+    demoAttestors: withDemoAttestors, edmGiven: Boolean(options.edm), minEdmPerEdsdGiven: options.minEdmPerEdsd !== undefined,
+  });
+  if (refusals.length > 0) {
+    throw new Error(`deployment on chain ${chainId} REFUSED (${refusals.length}):\n  - ${refusals.join("\n  - ")}`);
   }
-  if (same(guardian, admin)) {
+  if (same(guardian, admin) || same(guardian, finalAdmin)) {
     throw new Error("the guardian must be a different account from the admin (it is the fast pause key)");
   }
-  if (!options.edm && chainId === MAINNET_CHAIN_ID) {
-    throw new Error("EDM_ADDRESS is required on mainnet: a mock EDM token is never deployed there");
+  if (maxBuybackAmount > periodCap) {
+    throw new Error(`the most one buyback may take out (${maxBuybackAmount}) is above the period cap (${periodCap})`);
   }
+  if (buybackWindow > periodLength) {
+    throw new Error(`the buyback window (${buybackWindow} s) is longer than the period (${periodLength} s)`);
+  }
+  if (minEdmPerEdsd <= 0n) throw new Error("the price bound (minEdmPerEdsd) must be positive");
 
   log("EDMA L2 — deployment");
   log("─".repeat(72));
   log(`  network       ${hre.network.name} (chain ${chainId})`);
-  log(`  deployer      ${admin}  (admin of every contract)`);
+  log(`  deployer      ${admin}  (admin of every contract${same(finalAdmin, admin) ? "" : " while it wires them"})`);
+  if (!same(finalAdmin, admin)) log(`  final admin   ${finalAdmin}  (every admin power is handed over to it; it must accept)`);
   log(`  balance       ${ethers.formatEther(await ethers.provider.getBalance(admin))} ETH`);
   log(`  operator      ${operator}`);
   log(`  guardian      ${guardian}  (pause only)`);
   log(`  treasury      ${treasury}`);
   log(`  admin delay   ${adminDelay} s`);
+  log(`  buybacks      at most ${E.formatUnits(maxBuybackAmount, 6)} EDSD each, ${E.formatUnits(periodCap, 6)} EDSD per ${periodLength} s, at least ${E.formatUnits(minEdmPerEdsd, 18)} EDM per EDSD`);
   log(`  EDM token     ${options.edm ? options.edm : "none given → a mock (MockBridgedEDM) is deployed"}`);
   log(`  L1 mirror     ${options.l1 ? `deploy through ${options.l1.rpcUrl || "the given L1 signer"}` : "not deployed (mirror left unset)"}`);
 
@@ -222,7 +340,7 @@ async function deployAll(hre, options = {}) {
   step("EDSD and FeeRouter");
   const edsd = await deploy("EDSD", [admin, adminDelay]);
   const edsdAddr = await edsd.getAddress();
-  const feeRouter = await deploy("FeeRouter", [admin]);
+  const feeRouter = await deploy("FeeRouter", [admin, adminDelay]);
 
   step("EDM token and BurnReserve");
   let edmAddr;
@@ -238,12 +356,23 @@ async function deployAll(hre, options = {}) {
     edmAddr = await edm.getAddress();
     edmIsMock = true;
   }
-  const burnReserve = await deploy("BurnReserve", [edsdAddr, edmAddr, admin, adminDelay, maxBuybackAmount, buybackWindow]);
+  const burnReserve = await deploy("BurnReserve", [
+    edsdAddr, edmAddr, admin, adminDelay, maxBuybackAmount, buybackWindow, periodCap, periodLength,
+  ]);
   const burnReserveAddr = await burnReserve.getAddress();
+  // Without a price bound no buyback can be opened (PriceBoundNotSet).
+  await send(
+    `BurnReserve.setMinEdmPerEdsd(${E.formatUnits(minEdmPerEdsd, 18)} EDM per EDSD)`,
+    burnReserve.setMinEdmPerEdsd(minEdmPerEdsd)
+  );
 
   // ── Trade application ─────────────────────────────────────────────────────
-  step("Trade application: fact type, application, fact-type permission");
+  step("Trade application: fact type and its purposes (network), application, fact-type permission");
   await send("registerFactType(BILL_OF_LADING)", registry.registerFactType(FACT_TYPES.BILL_OF_LADING, true));
+  // A schema on a shared fact type can only use a purpose the network has registered for it.
+  for (const p of TRADE_FACT_PURPOSES) {
+    await send(`registerFactPurpose(${p.factTypeName}, ${p.purposeName})`, registry.registerFactPurpose(p.factType, p.purpose));
+  }
   await send(`registerApplication("${APP_NAME}")`, registry.registerApplication(APP_ID, admin, APP_NAME));
   await send(
     "setFactTypeApplication(BILL_OF_LADING, trade app)",
@@ -279,9 +408,12 @@ async function deployAll(hre, options = {}) {
   }
 
   // ── Energy application ────────────────────────────────────────────────────
-  step("Energy application: fact types, application, fact-type permissions");
+  step("Energy application: fact types and their purposes (network), application, fact-type permissions");
   for (const [name, factType] of Object.entries(ENERGY_FACT_TYPES)) {
     await send(`registerFactType(${name})`, registry.registerFactType(factType, true));
+  }
+  for (const p of ENERGY_FACT_PURPOSES) {
+    await send(`registerFactPurpose(${p.factTypeName}, ${p.purposeName})`, registry.registerFactPurpose(p.factType, p.purpose));
   }
   await send(`registerApplication("${ENERGY_APP_NAME}")`, registry.registerApplication(ENERGY_APP_ID, admin, ENERGY_APP_NAME));
   for (const [name, factType] of Object.entries(ENERGY_FACT_TYPES)) {
@@ -312,19 +444,33 @@ async function deployAll(hre, options = {}) {
   await send("EnergyApplication.setMeterSchema", energyApp.setMeterSchema(ENERGY_SCHEMA_IDS.METER_WINDOW));
   await send("EnergyApplication.setCarbonSchema", energyApp.setCarbonSchema(ENERGY_SCHEMA_IDS.CARBON));
   await send("EnergyApplication.setSerialBindSchema", energyApp.setSerialBindSchema(ENERGY_SCHEMA_IDS.CLE_BIND));
+  for (const [name, registryId] of Object.entries(energyRegistries)) {
+    await send(`EnergyApplication.setRegistryAllowed(${name})`, energyApp.setRegistryAllowed(registryId, true));
+  }
+  for (const [name, programmeType] of Object.entries(energyProgrammes)) {
+    await send(`EnergyApplication.setEnergyProgramme(${name})`, energyApp.setEnergyProgramme(programmeType, true));
+  }
   await send("EnergyApplication.grantRole(OPERATOR_ROLE, operator)", energyApp.grantRole(await energyApp.OPERATOR_ROLE(), operator));
   await send("EnergyApplication.grantRole(PAUSER_ROLE, guardian)", energyApp.grantRole(await energyApp.PAUSER_ROLE(), guardian));
 
   // ── Demo attestors ────────────────────────────────────────────────────────
   const attestors = withDemoAttestors ? demoAttestors() : { trade: [], energy: [] };
   if (withDemoAttestors) {
-    step("Admit the demo attestors (public development keys; local chains only)");
+    step("Admit the demo attestors and approve them for their shared fact types (public development keys; local chains only)");
+    const factTypeIds = { ...FACT_TYPES, ...ENERGY_FACT_TYPES };
     for (const [appName, appId, list] of [["trade", APP_ID, attestors.trade], ["energy", ENERGY_APP_ID, attestors.energy]]) {
       for (const a of list) {
         await send(
           `admit ${a.who} ${a.address} as ${a.role} in the ${appName} application`,
           registry.admitAttestor(appId, a.address, a.orgId, [a.roleId])
         );
+        // Admission is the application's decision; for a shared fact type the network must agree.
+        for (const factTypeName of a.factTypes) {
+          await send(
+            `network approval: ${a.who} for ${factTypeName}`,
+            registry.setFactTypeAttestor(factTypeIds[factTypeName], a.address, true)
+          );
+        }
       }
     }
   }
@@ -365,6 +511,22 @@ async function deployAll(hre, options = {}) {
     log(`     ! ${appOwner} must call PoVRegistry.acceptApplication for each application; until then the deployer owns them`);
   }
 
+  // ── Hand the admin powers over (two-step everywhere) ──────────────────────
+  const adminHandover = !same(finalAdmin, admin);
+  if (adminHandover) {
+    step(`Start the handover of every admin power to ${finalAdmin}`);
+    for (const [name, contract] of [
+      ["EDSD", edsd], ["FeeRouter", feeRouter], ["TradeSettlement", settlement], ["BurnReserve", burnReserve], ["EnergyApplication", energyApp],
+    ]) {
+      await send(`${name}.beginDefaultAdminTransfer`, contract.beginDefaultAdminTransfer(finalAdmin));
+    }
+    await send("PoVRegistry.transferNetworkAdmin", registry.transferNetworkAdmin(finalAdmin));
+    log(`     ! ${finalAdmin} must call acceptDefaultAdminTransfer on EDSD, FeeRouter, TradeSettlement, BurnReserve and`);
+    log(`       EnergyApplication (not before ${adminDelay} s from now) and PoVRegistry.acceptNetworkAdmin;`);
+    log(`       until then the deployer ${admin} is the admin. EnergyLedger and EnergyCertificate keep the deployer`);
+    log("       as their (immutable) admin: its only power was to name the energy application, once, and is used up.");
+  }
+
   const contracts = {
     PoVRegistry: await registry.getAddress(),
     OneClaimLedger: await ledger.getAddress(),
@@ -381,7 +543,9 @@ async function deployAll(hre, options = {}) {
   };
 
   const block = await ethers.provider.getBlock("latest");
-  const publicAttestor = (a) => ({ role: a.role, roleId: a.roleId, address: a.address, organisation: a.organisation, orgId: a.orgId });
+  const publicAttestor = (a) => ({
+    role: a.role, roleId: a.roleId, address: a.address, organisation: a.organisation, orgId: a.orgId, factTypes: [...a.factTypes],
+  });
   const deployment = {
     chainId,
     network: hre.network.name,
@@ -389,25 +553,35 @@ async function deployAll(hre, options = {}) {
     deployedAt: new Date(Number(block.timestamp) * 1000).toISOString(),
     blockNumber: block.number,
     contracts,
-    accounts: { admin, operator, redeemer: operator, guardian, treasury, applicationOwner: admin, pendingApplicationOwner: handover ? appOwner : null },
+    accounts: {
+      admin, pendingAdmin: adminHandover ? finalAdmin : null, operator, redeemer: operator, guardian, treasury,
+      applicationOwner: admin, pendingApplicationOwner: handover ? appOwner : null,
+    },
     config: {
       adminDelay: Number(adminDelay),
       maxBuybackAmount: maxBuybackAmount.toString(),
       buybackWindow: Number(buybackWindow),
       demoAttestors: withDemoAttestors,
+      allowEoaAdmin,
     },
     // Access-control grants: contract → role name → holders. Read back by verifyWiring.
     roles: {
       EDSD: { DEFAULT_ADMIN_ROLE: [admin], CONTROLLER_ROLE: [settlementAddr], REDEEMER_ROLE: [operator], PAUSER_ROLE: [guardian] },
+      FeeRouter: { DEFAULT_ADMIN_ROLE: [admin] },
       TradeSettlement: { DEFAULT_ADMIN_ROLE: [admin], OPERATOR_ROLE: [operator], PAUSER_ROLE: [guardian] },
       BurnReserve: { DEFAULT_ADMIN_ROLE: [admin], OPERATOR_ROLE: [operator], PAUSER_ROLE: [guardian] },
       EnergyApplication: { DEFAULT_ADMIN_ROLE: [admin], OPERATOR_ROLE: [operator], PAUSER_ROLE: [guardian] },
     },
+    // The milestone fee as the FeeRouter constructor sets it (new orders take the terms in force
+    // when they are funded; a funded order keeps its own).
+    fees: { milestone: { ...MILESTONE_FEE } },
     trade: {
       appId: APP_ID,
       schemas: { ...SCHEMA_IDS },
       roles: { ...ROLES },
       factTypes: { ...FACT_TYPES },
+      purposes: { ...PURPOSES },
+      factPurposes: TRADE_FACT_PURPOSES.map((p) => ({ ...p })),
       treasury,
       burnReserve: burnReserveAddr,
       attestors: attestors.trade.map(publicAttestor),
@@ -418,6 +592,9 @@ async function deployAll(hre, options = {}) {
       roles: { ...ENERGY_ROLES },
       factTypes: { ...ENERGY_FACT_TYPES },
       purposes: { ...ENERGY_PURPOSES },
+      factPurposes: ENERGY_FACT_PURPOSES.map((p) => ({ ...p })),
+      registries: energyRegistries,
+      programmes: energyProgrammes,
       attestors: attestors.energy.map(publicAttestor),
     },
     burn: {
@@ -426,6 +603,9 @@ async function deployAll(hre, options = {}) {
       sink: await burnReserve.sink(),
       maxBuybackAmount: maxBuybackAmount.toString(),
       buybackWindow: Number(buybackWindow),
+      periodCap: periodCap.toString(),
+      periodLength: Number(periodLength),
+      minEdmPerEdsd: minEdmPerEdsd.toString(),
     },
     export: {
       exporter: exporterAddr,
@@ -506,19 +686,30 @@ async function verifyWiring(hre, deployment, options = {}) {
   await eq("OneClaimLedger.gate == PoVGate", () => ledger.gate(), c.PoVGate);
   await eq("PoVRegistry.gate == PoVGate", () => registry.gate(), c.PoVGate);
   await eq("PoVRegistry.networkAdmin == admin", () => registry.networkAdmin(), acc.admin);
+  await eq(
+    `PoVRegistry.pendingNetworkAdmin == ${acc.pendingAdmin || "none"}`,
+    () => registry.pendingNetworkAdmin(), acc.pendingAdmin || E.ZeroAddress
+  );
   await eq("PoVRegistry.guardian == guardian", () => registry.guardian(), acc.guardian);
   await isFalse("PoVGate is not paused", () => gate.paused());
-  check("guardian is not the admin", !same(acc.guardian, acc.admin));
+  check("guardian is not the admin", !same(acc.guardian, acc.admin) && !same(acc.guardian, acc.pendingAdmin || ""));
 
-  // Access control: every grant listed in the deployment, the admin and its delay, pause state.
-  const acContracts = { EDSD: edsd, TradeSettlement: settlement, BurnReserve: burnReserve, EnergyApplication: energyApp };
+  // Access control: every grant listed in the deployment, the default admin, its delay and its
+  // pending handover on all five AccessControlDefaultAdminRules contracts; on the four pausable
+  // ones the guardian's PAUSER_ROLE and the pause state. (FeeRouter cannot be paused.)
+  const acContracts = { EDSD: edsd, FeeRouter: feeRouter, TradeSettlement: settlement, BurnReserve: burnReserve, EnergyApplication: energyApp };
+  const requiredRoles = {
+    EDSD: ["DEFAULT_ADMIN_ROLE", "CONTROLLER_ROLE", "REDEEMER_ROLE", "PAUSER_ROLE"],
+    FeeRouter: ["DEFAULT_ADMIN_ROLE"],
+  };
   for (const [name, contract] of Object.entries(acContracts)) {
+    const pausable = name !== "FeeRouter";
     const grants = (deployment.roles || {})[name];
     if (!grants) {
       check(`${name} has its role grants in the deployment`, false, "no roles entry");
       continue;
     }
-    for (const required of name === "EDSD" ? ["DEFAULT_ADMIN_ROLE", "CONTROLLER_ROLE", "REDEEMER_ROLE", "PAUSER_ROLE"] : ["DEFAULT_ADMIN_ROLE", "OPERATOR_ROLE", "PAUSER_ROLE"]) {
+    for (const required of requiredRoles[name] || ["DEFAULT_ADMIN_ROLE", "OPERATOR_ROLE", "PAUSER_ROLE"]) {
       if (!Array.isArray(grants[required]) || grants[required].length === 0) {
         check(`${name}: the deployment lists a holder of ${required}`, false, "none listed");
       }
@@ -533,8 +724,15 @@ async function verifyWiring(hre, deployment, options = {}) {
       `${name}.defaultAdminDelay == ${deployment.config?.adminDelay} s`,
       () => contract.defaultAdminDelay(), (d) => Number(d) === Number(deployment.config?.adminDelay), deployment.config?.adminDelay
     );
+    await isTrue(`${name}: admin holds DEFAULT_ADMIN_ROLE`, async () => contract.hasRole(await contract.DEFAULT_ADMIN_ROLE(), acc.admin));
+    await read(
+      `${name}.pendingDefaultAdmin == ${acc.pendingAdmin || "none"}`,
+      () => contract.pendingDefaultAdmin(), (p) => same(p[0], acc.pendingAdmin || E.ZeroAddress), acc.pendingAdmin || E.ZeroAddress
+    );
     await isFalse(`${name}: guardian does not hold DEFAULT_ADMIN_ROLE`, async () => contract.hasRole(await contract.DEFAULT_ADMIN_ROLE(), acc.guardian));
+    if (!pausable) continue;
     await isTrue(`${name}: guardian holds PAUSER_ROLE`, async () => contract.hasRole(await contract.PAUSER_ROLE(), acc.guardian));
+    await isFalse(`${name}: admin does not hold PAUSER_ROLE`, async () => contract.hasRole(await contract.PAUSER_ROLE(), acc.admin));
     await isFalse(`${name} is not paused`, () => contract.paused());
   }
   await isTrue("EDSD: TradeSettlement has CONTROLLER_ROLE", async () => edsd.hasRole(await edsd.CONTROLLER_ROLE(), c.TradeSettlement));
@@ -544,11 +742,16 @@ async function verifyWiring(hre, deployment, options = {}) {
   }
 
   // Fees and the burn reserve
-  await eq("FeeRouter.admin == admin", () => feeRouter.admin(), acc.admin);
+  const fee = (deployment.fees || {}).milestone || {};
+  check("the deployment records the milestone fee terms", Number.isInteger(fee.rateBps) && Number.isInteger(fee.cumulativeCapBps), "no fees.milestone entry");
   await read(
-    "FeeRouter: milestone fee is 0.50% with a 1.50% cumulative cap",
-    async () => feeRouter.effectiveFee(E.ZeroHash, await feeRouter.FEE_MILESTONE()),
-    (f) => f.active && Number(f.rateBps) === 50 && Number(f.cumulativeCapBps) === 150, "50 / 150 bps, active"
+    `FeeRouter: milestone fee terms are ${fee.rateBps} bps with a ${fee.cumulativeCapBps} bps cumulative cap`,
+    async () => feeRouter.feeTerms(E.ZeroHash, await feeRouter.FEE_MILESTONE()),
+    (t) => Number(t.rateBps) === fee.rateBps && Number(t.cumulativeCapBps) === fee.cumulativeCapBps, `${fee.rateBps} / ${fee.cumulativeCapBps} bps`
+  );
+  await read(
+    "FeeRouter: the milestone fee code is active",
+    async () => feeRouter.effectiveFee(E.ZeroHash, await feeRouter.FEE_MILESTONE()), (f) => f.active === true, "active"
   );
   await eq("BurnReserve.edsd == EDSD", () => burnReserve.edsd(), c.EDSD);
   await eq("BurnReserve.edm == EDM", () => burnReserve.edm(), c.EDM);
@@ -557,6 +760,16 @@ async function verifyWiring(hre, deployment, options = {}) {
   await read("BurnReserve sink has code", async () => ethers.provider.getCode(await burnReserve.sink()), (code) => code !== "0x", "contract code");
   await read("BurnReserve.maxBuybackAmount", () => burnReserve.maxBuybackAmount(), (v) => v.toString() === String(deployment.burn?.maxBuybackAmount), deployment.burn?.maxBuybackAmount);
   await read("BurnReserve.buybackWindow", () => burnReserve.buybackWindow(), (v) => Number(v) === Number(deployment.burn?.buybackWindow), deployment.burn?.buybackWindow);
+  const burn = deployment.burn || {};
+  await read("BurnReserve.periodCap", () => burnReserve.periodCap(), (v) => v.toString() === String(burn.periodCap), burn.periodCap);
+  await read("BurnReserve.periodLength", () => burnReserve.periodLength(), (v) => Number(v) === Number(burn.periodLength), burn.periodLength);
+  await read("BurnReserve.minEdmPerEdsd (price bound)", () => burnReserve.minEdmPerEdsd(), (v) => v.toString() === String(burn.minEdmPerEdsd), burn.minEdmPerEdsd);
+  await read("BurnReserve: the price bound is set (buybacks can be opened)", () => burnReserve.minEdmPerEdsd(), (v) => v > 0n, "> 0");
+  await read(
+    "BurnReserve: one buyback ≤ the period cap, the window ≤ the period",
+    async () => [await burnReserve.maxBuybackAmount(), await burnReserve.periodCap(), await burnReserve.buybackWindow(), await burnReserve.periodLength()],
+    ([max, cap, window, period]) => max <= cap && window <= period, "max ≤ cap and window ≤ period"
+  );
   await read("EDM token has 18 decimals", () => erc20(c.EDM).decimals(), (d) => Number(d) === 18, 18);
   await read("EDSD has 6 decimals", () => edsd.decimals(), (d) => Number(d) === 6, 6);
 
@@ -569,6 +782,7 @@ async function verifyWiring(hre, deployment, options = {}) {
     await isTrue(`${name} is a registered fact type`, () => registry.isFactTypeRegistered(factType));
     await isTrue(`isFactTypeAllowed(${name}, trade app)`, () => registry.isFactTypeAllowed(factType, trade.appId));
   }
+  await factPurposes("trade", trade, Object.keys(SCHEMA_IDS).map(tradeSchema));
   await isTrue("isConsumer(trade app, TradeSettlement)", () => registry.isConsumer(trade.appId, c.TradeSettlement));
   await eq("TradeSettlement.gate == PoVGate", () => settlement.gate(), c.PoVGate);
   await eq("TradeSettlement.registry == PoVRegistry", () => settlement.registry(), c.PoVRegistry);
@@ -600,6 +814,7 @@ async function verifyWiring(hre, deployment, options = {}) {
     await isTrue(`${name} is a registered fact type`, () => registry.isFactTypeRegistered(factType));
     await isTrue(`isFactTypeAllowed(${name}, energy app)`, () => registry.isFactTypeAllowed(factType, energy.appId));
   }
+  await factPurposes("energy", energy, Object.keys(ENERGY_SCHEMA_IDS).map(energySchema));
   await isTrue("isConsumer(energy app, EnergyApplication)", () => registry.isConsumer(energy.appId, c.EnergyApplication));
   await isFalse("TradeSettlement is NOT a consumer of the energy app", () => registry.isConsumer(energy.appId, c.TradeSettlement));
   await isFalse("EnergyApplication is NOT a consumer of the trade app", () => registry.isConsumer(trade.appId, c.EnergyApplication));
@@ -609,9 +824,10 @@ async function verifyWiring(hre, deployment, options = {}) {
   await eq("EnergyApplication.certificate == EnergyCertificate", () => energyApp.certificate(), c.EnergyCertificate);
   await eq("EnergyApplication.appId == energy app", () => energyApp.appId(), energy.appId);
   await eq("EnergyLedger.application == EnergyApplication", () => energyLedger.application(), c.EnergyApplication);
-  await eq("EnergyLedger.admin == admin", () => energyLedger.admin(), acc.admin);
+  // Immutable and used up (its one power was to name the application): always the deployer.
+  await eq("EnergyLedger.admin == deployer", () => energyLedger.admin(), deployment.deployer);
   await eq("EnergyCertificate.application == EnergyApplication", () => energyCertificate.application(), c.EnergyApplication);
-  await eq("EnergyCertificate.admin == admin", () => energyCertificate.admin(), acc.admin);
+  await eq("EnergyCertificate.admin == deployer", () => energyCertificate.admin(), deployment.deployer);
   await eq("EnergyApplication.meterSchemaId", () => energyApp.meterSchemaId(), ENERGY_SCHEMA_IDS.METER_WINDOW);
   await eq("EnergyApplication.carbonSchemaId", () => energyApp.carbonSchemaId(), ENERGY_SCHEMA_IDS.CARBON);
   await eq("EnergyApplication.serialBindSchemaId", () => energyApp.serialBindSchemaId(), ENERGY_SCHEMA_IDS.CLE_BIND);
@@ -620,6 +836,16 @@ async function verifyWiring(hre, deployment, options = {}) {
   await eq("EnergyApplication.ETT_MINT_PURPOSE", () => energyApp.ETT_MINT_PURPOSE(), ENERGY_PURPOSES.ETT_MINT);
   await eq("EnergyApplication.GRO_ISSUE_PURPOSE", () => energyApp.GRO_ISSUE_PURPOSE(), ENERGY_PURPOSES.GRO_ISSUE);
   await eq("EnergyApplication.CLE_BIND_PURPOSE", () => energyApp.CLE_BIND_PURPOSE(), ENERGY_PURPOSES.CLE_BIND);
+  for (const [what, list, getter] of [
+    ["registries", energy.registries, (x) => energyApp.registryAllowed(x)],
+    ["programmes", energy.programmes, (x) => energyApp.energyProgrammeAllowed(x)],
+  ]) {
+    const entries = Object.entries(list || {});
+    check(`the deployment lists the allowed energy ${what}`, entries.length > 0, "none listed");
+    for (const [name, value] of entries) {
+      await isTrue(`EnergyApplication: ${what === "registries" ? "registry" : "energy programme"} ${name} is allowed`, () => getter(value));
+    }
+  }
   check("the deployment lists the three energy schemas", Object.keys(ENERGY_SCHEMA_IDS).every((n) => same((energy.schemas || {})[n], ENERGY_SCHEMA_IDS[n])));
   for (const name of Object.keys(ENERGY_SCHEMA_IDS)) {
     await read(
@@ -634,6 +860,16 @@ async function verifyWiring(hre, deployment, options = {}) {
       await isTrue(`${appName} attestor ${a.address} is active`, () => registry.isAttestorActive(app.appId, a.address));
       await isTrue(`${appName} attestor ${a.address} holds ${a.role}`, () => registry.hasRole(app.appId, a.address, a.roleId));
       await read(`${appName} attestor ${a.address} organisation`, () => registry.getAttestor(app.appId, a.address), (i) => same(i.orgId, a.orgId), a.orgId);
+      // Every schema is on a shared fact type: an attestor the network has not approved for it
+      // could sign nothing that counts.
+      const approvedFor = Array.isArray(a.factTypes) ? a.factTypes : [];
+      check(`${appName} attestor ${a.address}: the deployment lists its network approvals`, approvedFor.length > 0, "no factTypes listed");
+      for (const factTypeName of approvedFor) {
+        await isTrue(
+          `${appName} attestor ${a.address} is network-approved for ${factTypeName}`,
+          () => registry.isFactTypeAttestor((app.factTypes || {})[factTypeName], a.address)
+        );
+      }
     }
   }
   check(
@@ -672,6 +908,23 @@ async function verifyWiring(hre, deployment, options = {}) {
 
   return finish();
 
+  /// Every (fact type, purpose) pair the deployment lists is registered by the network, and the
+  /// list covers the pair of every schema of the application.
+  async function factPurposes(appName, app, schemas) {
+    const listed = Array.isArray(app.factPurposes) ? app.factPurposes : [];
+    check(`the deployment lists the fact purposes of the ${appName} application`, listed.length > 0, "none listed");
+    for (const p of listed) {
+      await isTrue(
+        `fact purpose (${p.factTypeName}, ${p.purposeName}) is registered by the network`,
+        () => registry.isFactPurposeRegistered(p.factType, p.purpose)
+      );
+    }
+    check(
+      `every ${appName} schema's (fact type, purpose) is among the listed fact purposes`,
+      schemas.every((s) => listed.some((p) => same(p.factType, s.factType) && same(p.purpose, s.purpose)))
+    );
+  }
+
   function finish() {
     const problems = checks.filter((x) => !x.ok);
     log(`     ${checks.length - problems.length} of ${checks.length} checks passed`);
@@ -686,6 +939,6 @@ async function verifyWiring(hre, deployment, options = {}) {
 }
 
 module.exports = {
-  deployAll, verifyWiring, optionsFromEnv, demoAttestors, tradeSchema, energySchema,
-  DEFAULT_MAX_BUYBACK, DEFAULT_BUYBACK_WINDOW,
+  deployAll, verifyWiring, optionsFromEnv, publicNetworkRefusals, demoAttestors, tradeSchema, energySchema,
+  DEFAULT_MAX_BUYBACK, DEFAULT_BUYBACK_WINDOW, DEFAULT_PERIOD_CAP, DEFAULT_PERIOD_LENGTH, LOCAL_MIN_EDM_PER_EDSD, MILESTONE_FEE,
 };

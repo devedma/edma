@@ -76,10 +76,15 @@ async function fullAudit(f, model) {
     const wk = `${e.deviceId}:${e.windowStart}:${e.windowEnd}`;
     expect(windows.has(wk), "window minted once").to.equal(false);
     windows.add(wk);
-    expect(e.producer).to.equal((await f.app.getDevice(e.deviceId)).producer);
+    const dev = await f.app.getDevice(e.deviceId);
+    expect(e.producer).to.equal(dev.producer);
+    // Every minted window lies inside its device's validity interval.
+    expect(e.windowStart >= dev.validFrom, "window starts at or after validFrom").to.equal(true);
+    if (dev.retired) expect(e.windowEnd <= dev.validUntil, "window ends at or before validUntil").to.equal(true);
     const rec = await f.gate.getRecord(e.recordId);
     expect(rec.consumer).to.equal(await f.app.getAddress());
-    expect(rec.subject).to.equal(await f.app.meterSubjectOf(e.deviceId, e.windowStart, e.windowEnd, e.kWh));
+    // The attestors signed the producer that received the units.
+    expect(rec.subject).to.equal(await f.app.meterSubjectOf(e.deviceId, e.producer, e.windowStart, e.windowEnd, e.kWh));
   }
   expect(sumUnits, "sum of entries == total minted").to.equal(await f.ledger.totalMinted());
   for (const [deviceId, list] of Object.entries(perDevice)) {
@@ -136,7 +141,7 @@ async function fullAudit(f, model) {
         records.add(c.bindRecordId);
         const rec = await f.gate.getRecord(c.bindRecordId);
         expect(rec.consumer).to.equal(await f.app.getAddress());
-        expect(rec.subject).to.equal(await f.app.bindSubjectOf(tokenId, c.registryId, c.serial));
+        expect(rec.subject).to.equal(await f.app.bindSubjectOf(tokenId, c.registryId, c.serial, c.programmeType));
       }
     } else {
       expect(c.family).to.equal(BigInt(Family.GRO));
@@ -294,7 +299,7 @@ describe("Energy stream — conservation under a seeded random sequence", functi
             await expect(call).to.be.revertedWithCustomError(f.app, "SerialAlreadyBound");
             count("bind refused: already bound");
           } else if (model.retired.has(tokenId)) {
-            await expect(call).to.be.revertedWithCustomError(f.app, "CertificateRetired");
+            await expect(call).to.be.revertedWithCustomError(f.app, "CertificateIsRetired");
             count("bind refused: retired");
           } else if (reuse) {
             await expect(call).to.be.revertedWithCustomError(f.app, "SerialAlreadyUsed");
@@ -303,7 +308,7 @@ describe("Energy stream — conservation under a seeded random sequence", functi
             await expect(call).to.emit(f.app, "SerialBindRejected");
             count("bind rejected: bad evidence");
           } else {
-            await expect(call).to.emit(f.app, "SerialBound");
+            await expect(call).to.emit(f.app, "CLESerialBound");
             model.bound.add(tokenId);
             model.serials.add(serialKey(b.registryId, b.serial));
             model.serialList.push({ registryId: b.registryId, serial: b.serial });

@@ -11,32 +11,67 @@
 //   export       PoVExporter on L2; PoVMirror on L1 when EDMA_L1_RPC_URL and EDMA_L1_MESSENGER
 //                are set (exporter ↔ mirror wired), otherwise the mirror stays unset
 //
-// The first signer deploys and is the admin of everything. The logic lives in
-// script/lib/deploy.js (deployAll, verifyWiring) so the tests run exactly the same code.
+// As the network admin it also registers the purposes of every shared fact type (before the
+// schemas that use them), sets the reserve's price bound, and allows the registries and energy
+// programmes of the energy application. The first signer deploys and is the admin of everything
+// while it wires; with ADMIN_ADDRESS it then starts the handover of every admin power. The logic
+// lives in script/lib/deploy.js (deployAll, verifyWiring) so the tests run exactly the same code.
 //
 // Usage (see scripts/docker-hardhat.sh):
 //   scripts/docker-hardhat.sh -- run script/Deploy.s.js                       # in-process check
 //   scripts/docker-hardhat.sh --devnet --out <dir> \
 //       --env EDMA_L1_RPC_URL=http://l1:8545 --env EDMA_L1_MESSENGER=<L1CrossDomainMessengerProxy> \
 //       -- run script/Deploy.s.js --network edma_devnet
+//   # public testnet (chain 7410; mainnet: edma_mainnet, chain 7411, EDMA_MAINNET_*). The
+//   # variables are taken from the caller's environment, so the key never appears on a command line:
+//   EDMA_TESTNET_RPC_URL=… EDMA_TESTNET_DEPLOYER_KEY=… ADMIN_ADDRESS=<multisig> ADMIN_DELAY=172800 \
+//   TREASURY_ADDRESS=… GUARDIAN_ADDRESS=… OPERATOR_ADDRESS=… EDM_ADDRESS=… BURN_MIN_EDM_PER_EDSD=… \
+//       scripts/docker-hardhat.sh --out <dir> -- run script/Deploy.s.js --network edma_testnet
+//
+// SAFETY RAILS. On any chain other than the local devnet (741) and the in-process Hardhat network
+// the deployment is refused, before anything is sent, when:
+//   · ADMIN_DELAY is 0 or unset;
+//   · the admin (ADMIN_ADDRESS, or the deployer without it) has no code, i.e. is a single key —
+//     unless ALLOW_EOA_ADMIN=1 is set explicitly;
+//   · the demo attestors would be admitted (EDMA_DEMO_ATTESTORS=true);
+//   · EDM_ADDRESS is not given (a mock EDM is never deployed there);
+//   · BURN_MIN_EDM_PER_EDSD is not given (a price bound has no default there).
 //
 // Environment (all optional on the devnet):
+//   ADMIN_ADDRESS                the final admin (a multisig). The deployer wires everything, then
+//                                starts the handover: beginDefaultAdminTransfer on EDSD, FeeRouter,
+//                                TradeSettlement, BurnReserve, EnergyApplication; transferNetworkAdmin
+//                                on PoVRegistry; transferApplication of both applications. The admin
+//                                must accept each. Default: the deployer stays admin.
+//   ALLOW_EOA_ADMIN              1: accept an admin without code on a public network
 //   TREASURY_ADDRESS             treasury half of the fees (default: signer #5)
 //   GUARDIAN_ADDRESS             pause-only key: registry guardian and PAUSER_ROLE on EDSD,
 //                                TradeSettlement, BurnReserve, EnergyApplication (default: signer #6)
 //   OPERATOR_ADDRESS             operator of TradeSettlement / EnergyApplication / BurnReserve and
 //                                EDSD redeemer (default: the deployer)
 //   APP_OWNER_ADDRESS            start the two-step transfer of both PoV applications to this account
-//   ADMIN_DELAY                  seconds a handover of any default admin must wait (default 0)
+//                                (default: ADMIN_ADDRESS)
+//   ADMIN_DELAY                  seconds a handover of any default admin must wait (default 0;
+//                                0 is refused on a public network)
 //   EDM_ADDRESS                  the EDM token on this chain; without it MockBridgedEDM is deployed
-//                                (never on mainnet)
+//                                (never on a public network)
 //   BURN_MAX_BUYBACK_EDSD        most EDSD one buyback may take out (default 50000)
 //   BURN_BUYBACK_WINDOW_SECONDS  time a buyback has to be closed (default 604800 = 7 days)
+//   BURN_PERIOD_CAP_EDSD         most EDSD all buybacks opened within one period may take out
+//                                (default 50000, or BURN_MAX_BUYBACK_EDSD when that is larger)
+//   BURN_PERIOD_SECONDS          length of that period (default 2592000 = 30 days)
+//   BURN_MIN_EDM_PER_EDSD        price bound: least EDM per EDSD a buyback may be closed at, e.g. 2.5
+//                                (default 2 on local chains; required on a public network)
+//   ENERGY_REGISTRIES            comma-separated names of the registries whose serials are accepted;
+//                                the id of NAME is keccak256("registry.NAME") (default I-REC,VERRA,GOLD-STANDARD)
+//   ENERGY_PROGRAMMES            comma-separated names of the energy programmes a CLE may carry;
+//                                the id of NAME is keccak256("NAME") (default REC,I-REC,GO)
 //   EDMA_L1_RPC_URL, EDMA_L1_MESSENGER   deploy PoVMirror on that L1 against that L1CrossDomainMessenger
 //   EDMA_L1_DEPLOYER_KEY         key for the L1 deployment (default: the first key of this network)
 //   EDMA_L2_MESSENGER            L2 messenger (default: the predeploy 0x4200…0007)
-//   EDMA_DEMO_ATTESTORS          true/false: admit the public demo attestor keys (default: true on
-//                                chain 741 only; refused elsewhere)
+//   EDMA_DEMO_ATTESTORS          true/false: admit the public demo attestor keys and approve them for
+//                                their shared fact types (default: true on local chains only;
+//                                refused elsewhere)
 //   EDMA_OUT_DIR                 write addresses.json there instead of
 //                                deployments/<network>/addresses.json
 // BURN_RESERVE_ADDRESS is no longer accepted (the reserve is a contract deployed here).

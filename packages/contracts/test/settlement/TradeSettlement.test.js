@@ -387,9 +387,9 @@ describe("TradeSettlement", function () {
       const f = await loadFixture(created);
       const tx = f.settlement.connect(f.operator).fundOrder(ORDER, PAYMENT);
       await expect(tx).to.emit(f.settlement, "OrderFunded").withArgs(ORDER, PO_TOTAL, PAYMENT);
-      await expect(tx).to.emit(f.edsd, "LockedMint").withArgs(subjectOf(ORDER, ON_BOARD), f.supplier.address, u(90000), PAYMENT);
-      await expect(tx).to.emit(f.edsd, "LockedMint").withArgs(subjectOf(ORDER, CUSTOMS), f.supplier.address, u(120000), PAYMENT);
-      await expect(tx).to.emit(f.edsd, "LockedMint").withArgs(subjectOf(ORDER, ARRIVAL_QA), f.supplier.address, u(90000), PAYMENT);
+      await expect(tx).to.emit(f.edsd, "LockedMint").withArgs(subjectOf(ORDER, ON_BOARD), f.supplier.address, u(90000), PAYMENT, f.settlement.target);
+      await expect(tx).to.emit(f.edsd, "LockedMint").withArgs(subjectOf(ORDER, CUSTOMS), f.supplier.address, u(120000), PAYMENT, f.settlement.target);
+      await expect(tx).to.emit(f.edsd, "LockedMint").withArgs(subjectOf(ORDER, ARRIVAL_QA), f.supplier.address, u(90000), PAYMENT, f.settlement.target);
 
       const o = await f.settlement.getOrder(ORDER);
       expect(o.status).to.equal(OrderStatus.FUNDED);
@@ -404,7 +404,7 @@ describe("TradeSettlement", function () {
       expect(await f.edsd.balanceOf(await f.settlement.getAddress())).to.equal(0n);
 
       for (const [mid, amount] of [[ON_BOARD, u(90000)], [CUSTOMS, u(120000)], [ARRIVAL_QA, u(90000)]]) {
-        const lock = await f.edsd.getLock(await f.settlement.subjectOf(ORDER, mid));
+        const lock = await f.edsd.getLock(f.settlement.target, await f.settlement.subjectOf(ORDER, mid));
         expect(lock.holder).to.equal(f.supplier.address);
         expect(lock.amount).to.equal(amount);
         expect(lock.state).to.equal(LockState.LOCKED);
@@ -517,7 +517,7 @@ describe("TradeSettlement", function () {
           .to.emit(s, "MilestoneSettled")
           .withArgs(ORDER, mid, receiptId, recordId, f.supplier.address, gross, fee, net);
         await expect(tx).to.emit(f.gate, "ClaimPassed");
-        await expect(tx).to.emit(f.edsd, "Released").withArgs(subjectOf(ORDER, mid), f.supplier.address, gross, fee, net);
+        await expect(tx).to.emit(f.edsd, "Released").withArgs(subjectOf(ORDER, mid), f.supplier.address, gross, fee, net, f.settlement.target);
         if (i === steps.length - 1) await expect(tx).to.emit(s, "OrderCompleted").withArgs(ORDER);
         else await expect(tx).to.not.emit(s, "OrderCompleted");
 
@@ -542,7 +542,7 @@ describe("TradeSettlement", function () {
         expect(m.recordId).to.equal(recordId);
         expect(m.receiptId).to.equal(receiptId);
         expect(m.amount).to.equal(gross);
-        expect((await f.edsd.getLock(subjectOf(ORDER, mid))).state).to.equal(LockState.RELEASED);
+        expect((await f.edsd.getLock(f.settlement.target, subjectOf(ORDER, mid))).state).to.equal(LockState.RELEASED);
 
         // The PoV record names this application, this subject, this schema and this consumer.
         const rec = await f.gate.getRecord(recordId);
@@ -647,8 +647,9 @@ describe("TradeSettlement", function () {
     });
 
     it("a corridor with a 0 bps override settles with no fee", async function () {
-      const f = await loadFixture(funded);
-      await f.feeRouter.connect(f.admin).setCorridorOverride(CORRIDOR, await f.feeRouter.FEE_MILESTONE(), 0, 0);
+      const f = await loadFixture(created);
+      await f.feeRouter.connect(f.admin).setCorridorOverride(CORRIDOR, await f.feeRouter.FEE_MILESTONE(), 0, 150);
+      await f.settlement.connect(f.operator).fundOrder(ORDER, PAYMENT);
       const { tx } = await settleOk(f, ORDER, ON_BOARD);
       await expect(tx).to.emit(f.settlement, "MilestoneSettled").withArgs(ORDER, ON_BOARD, anyValue, anyValue, f.supplier.address, u(90000), 0, u(90000));
       expect(await f.edsd.freeBalanceOf(f.supplier.address)).to.equal(u(90000));
@@ -657,9 +658,11 @@ describe("TradeSettlement", function () {
     });
 
     it("the cumulative cap is applied with the order's own feesCharged", async function () {
-      const f = await loadFixture(funded);
       // 10% in this corridor, at most 1.5% of the order: 4,500 on the first tranche, nothing after.
+      // (The terms are those in force when the order is FUNDED, so the override comes first.)
+      const f = await loadFixture(created);
       await f.feeRouter.connect(f.admin).setCorridorOverride(CORRIDOR, await f.feeRouter.FEE_MILESTONE(), 1000, 150);
+      await f.settlement.connect(f.operator).fundOrder(ORDER, PAYMENT);
       await settleOk(f, ORDER, ON_BOARD);
       expect((await f.settlement.getOrder(ORDER)).feesCharged).to.equal(u(4500));
       await settleOk(f, ORDER, CUSTOMS);
@@ -986,7 +989,7 @@ describe("TradeSettlement", function () {
         const g = await loadFixture(withReentrantToken);
         const target = order === "ORDER" ? ORDER : ORDER2;
         await g.token.arm(mode, target, milestone);
-        const ev = await evidenceFor(g, ORDER, ON_BOARD);
+        const ev = await evidenceFor(g, ORDER, ON_BOARD, { consumer: g.settlement });
         await expect(settleWith(g, ORDER, ON_BOARD, ev)).to.emit(g.settlement, "MilestoneSettled");
         expect(await g.token.reentryAttempted()).to.equal(true);
         expect(await g.token.reentrySucceeded()).to.equal(false);
@@ -1006,7 +1009,7 @@ describe("TradeSettlement", function () {
       // MilestoneNotPending: state is written before the external call. Shown through the
       // receipt, which is stored before release and readable from inside it.
       const g = await loadFixture(withReentrantToken);
-      const ev = await evidenceFor(g, ORDER, ON_BOARD);
+      const ev = await evidenceFor(g, ORDER, ON_BOARD, { consumer: g.settlement });
       await settleWith(g, ORDER, ON_BOARD, ev);
       const m = await g.settlement.getMilestone(ORDER, ON_BOARD);
       expect(m.status).to.equal(MilestoneStatus.SETTLED);
@@ -1100,7 +1103,7 @@ describe("TradeSettlement", function () {
       const f = await loadFixture(funded);
       const tx = f.settlement.connect(f.operator).cancelMilestone(ORDER, CUSTOMS, REFUND);
       await expect(tx).to.emit(f.settlement, "MilestoneCancelled").withArgs(ORDER, CUSTOMS, u(120000), REFUND);
-      await expect(tx).to.emit(f.edsd, "Reclaimed").withArgs(subjectOf(ORDER, CUSTOMS), f.supplier.address, u(120000), REFUND);
+      await expect(tx).to.emit(f.edsd, "Reclaimed").withArgs(subjectOf(ORDER, CUSTOMS), f.supplier.address, u(120000), REFUND, f.settlement.target);
       await expect(tx).to.not.emit(f.settlement, "OrderCompleted");
       await expect(tx).to.not.emit(f.settlement, "OrderCancelled");
 
@@ -1109,7 +1112,7 @@ describe("TradeSettlement", function () {
       expect(await f.edsd.totalReclaimed()).to.equal(u(120000));
       expect(await f.edsd.balanceOf(f.supplier.address)).to.equal(u(180000));
       expect(await f.edsd.lockedOf(f.supplier.address)).to.equal(u(180000));
-      expect((await f.edsd.getLock(subjectOf(ORDER, CUSTOMS))).state).to.equal(LockState.RECLAIMED);
+      expect((await f.edsd.getLock(f.settlement.target, subjectOf(ORDER, CUSTOMS))).state).to.equal(LockState.RECLAIMED);
 
       const m = await f.settlement.getMilestone(ORDER, CUSTOMS);
       expect(m.status).to.equal(MilestoneStatus.CANCELLED);
@@ -1218,7 +1221,7 @@ describe("TradeSettlement", function () {
       await expect(tx).to.emit(f.settlement, "OrderCancelled").withArgs(ORDER, REFUND);
       await expect(tx).to.emit(f.settlement, "MilestoneCancelled").withArgs(ORDER, CUSTOMS, u(120000), REFUND);
       await expect(tx).to.emit(f.settlement, "MilestoneCancelled").withArgs(ORDER, ARRIVAL_QA, u(90000), REFUND);
-      await expect(tx).to.emit(f.edsd, "Reclaimed").withArgs(subjectOf(ORDER, CUSTOMS), f.supplier.address, u(120000), REFUND);
+      await expect(tx).to.emit(f.edsd, "Reclaimed").withArgs(subjectOf(ORDER, CUSTOMS), f.supplier.address, u(120000), REFUND, f.settlement.target);
 
       const o = await f.settlement.getOrder(ORDER);
       expect(o.status).to.equal(OrderStatus.CANCELLED);
@@ -1245,7 +1248,7 @@ describe("TradeSettlement", function () {
       expect(await f.edsd.balanceOf(f.supplier.address)).to.equal(0n);
       for (const mid of [ON_BOARD, CUSTOMS, ARRIVAL_QA]) {
         expect((await f.settlement.getMilestone(ORDER, mid)).status).to.equal(MilestoneStatus.CANCELLED);
-        expect((await f.edsd.getLock(subjectOf(ORDER, mid))).state).to.equal(LockState.RECLAIMED);
+        expect((await f.edsd.getLock(f.settlement.target, subjectOf(ORDER, mid))).state).to.equal(LockState.RECLAIMED);
       }
     });
 
@@ -1417,7 +1420,9 @@ describe("TradeSettlement", function () {
       // subject again with different evidence: the gate's recordOf now points at a new record.
       await f.gate.connect(f.appOwner).revoke(ms.recordId, "x");
       await f.registry.connect(f.appOwner).setConsumer(TRADE_APP, f.stranger.address, true);
-      const again = await evidenceFor(f, ORDER, ON_BOARD, { povHash: id("other evidence"), factHash: id("other fact") });
+      const again = await evidenceFor(f, ORDER, ON_BOARD, {
+        povHash: id("other evidence"), factHash: id("other fact"), consumer: f.stranger,
+      });
       await f.gate.connect(f.stranger).verify(again.claim, again.attestations);
       const newRecord = await f.gate.recordOf(TRADE_APP, subjectOf(ORDER, ON_BOARD));
       expect(newRecord).to.not.equal(ms.recordId);
@@ -1442,7 +1447,7 @@ describe("TradeSettlement", function () {
       await expect(s.connect(f.admin).revokeRole(adminRole, f.admin.address))
         .to.be.revertedWithCustomError(s, "AccessControlEnforcedDefaultAdminRules");
       await expect(s.connect(f.admin).renounceRole(adminRole, f.admin.address))
-        .to.be.revertedWithCustomError(s, "AccessControlEnforcedDefaultAdminDelay");
+        .to.be.revertedWithCustomError(s, "DefaultAdminRequired");
       expect(await s.defaultAdmin()).to.equal(f.admin.address);
       expect(await s.hasRole(adminRole, f.stranger.address)).to.equal(false);
     });

@@ -11,8 +11,22 @@ const {
 const ZERO32 = ethers.ZeroHash;
 
 /// Upper bounds on the measured worst cases, as documented next to the floors in PoVExporter.
-const RECORD_GAS_BOUND = 300_000n;
+const RECORD_GAS_BOUND = 330_000n;
+const STATUS_GAS_BOUND = 50_000n;
 const ATTESTORS_GAS_BOUND = 900_000n;
+/// The mock messenger answers the mirror's `xDomainMessageSender()` call directly; the real L1
+/// messenger is behind a proxy (ResolvedDelegateProxy → AddressManager → implementation). In a
+/// relay all of those are already warm, so the difference is a few hundred gas of warm reads and
+/// call overhead; this allowance is added to every measurement before the headroom is checked.
+const PROXY_ALLOWANCE = 5_000n;
+
+/// The floor must keep at least 30% headroom over the measured worst case (plus the allowance).
+function expectHeadroom(used, floor) {
+  expect(((used + PROXY_ALLOWANCE) * 13n) / 10n, `headroom of floor ${floor} over ${used}`).to.be.lessThanOrEqual(floor);
+}
+function headroomPercent(used, floor) {
+  return Number(((floor - used - PROXY_ALLOWANCE) * 1000n) / (used + PROXY_ALLOWANCE)) / 10;
+}
 
 /// Assert that the mirror holds exactly the gate's record (all eleven fields).
 async function expectMirrorEqualsGate(f, recordId) {
@@ -589,9 +603,8 @@ describe("PoV export: PoVExporter (L2) → PoVMirror (L1)", function () {
     it("the messenger refuses to relay a successful message twice", async function () {
       const f = await loadFixture(validThenRevokedSent);
       await f.relay(0);
-      await expect(f.relay(0)).to.be.revertedWith(
-        "CrossDomainMessenger: message has already been relayed"
-      );
+      // Only a failed message can be replayed (CrossDomainMessenger.relayMessage).
+      await expect(f.relay(0)).to.be.revertedWith("CrossDomainMessenger: message cannot be replayed");
     });
 
     it("even if a message were delivered twice, nothing changes", async function () {
@@ -734,7 +747,7 @@ describe("PoV export: PoVExporter (L2) → PoVMirror (L1)", function () {
       });
     }
 
-    it("two records of one subject with the same verifiedAt: a revoked holder gives way, a valid one stays", async function () {
+    it("two records of one subject with the same verifiedAt: the VALID one is the subject's record", async function () {
       const f = await loadFixture(deployExport);
       const gateAddr = await f.gate.getAddress();
       const base = await gateRecord(f, await passClaim(f));
@@ -751,7 +764,7 @@ describe("PoV export: PoVExporter (L2) → PoVMirror (L1)", function () {
       await relayAsExporter(f, encodeRecordMessage(f.mirror, b, bHash, 1));
       expect(await f.mirror.recordOf(APP_A, s1)).to.equal(b.recordId);
 
-      // Holder VALID on L1 → it stays (the mirror cannot order the two; documented).
+      // One VALID and one REVOKED with the same verifiedAt → the VALID one, whichever came first.
       const s2 = id("tie.2");
       const [c, cHash] = make("c", s2);
       const [d, dHash] = make("d", s2);
@@ -761,19 +774,35 @@ describe("PoV export: PoVExporter (L2) → PoVMirror (L1)", function () {
     });
   });
 
+  // The floors are measured with the real messenger's gas accounting: the first delivery gives
+  // the messenger exactly `baseGas(message, minGasLimit)` — the least the portal can hand it
+  // (MockCrossDomainMessenger.relayWithBaseGas) — and the messenger gives the target everything
+  // but RELAY_RESERVED_GAS after checking SafeCall.hasMinGas. `lastRelayGasUsed` is what the
+  // mirror's call consumed (the CALL and everything inside it), `lastRelayGasGiven` what it got.
   describe("gas", function () {
-    it("receiveRecord (worst case: first receipt) stays well below the exporter's floor", async function () {
+    /// First delivery of message `index` with exactly baseGas; returns what the target used.
+    async function measure(f, index) {
+      const m = await f.l2Messenger.sentMessage(index);
+      await expect(f.l1Messenger.relayWithBaseGas(index, { gasLimit: RELAY_GAS }))
+        .to.emit(f.l1Messenger, "RelayedMessage").withArgs(index);
+      // With baseGas the target is given at least the minGasLimit of the message.
+      expect(await f.l1Messenger.lastRelayGasGiven()).to.be.greaterThanOrEqual(m.minGasLimit);
+      return f.l1Messenger.lastRelayGasUsed();
+    }
+
+    it("receiveRecord (worst case: first record of a subject) keeps 30% headroom below the exporter's floor", async function () {
       const f = await loadFixture(deployExport);
       const recordId = await passClaim(f);
       await f.exporter.exportRecord(recordId, f.MIN_RECORD_GAS);
-      await f.relay(0);
-      const used = await f.l1Messenger.lastRelayGasUsed();
-      console.log(`        receiveRecord, first receipt: ${used} gas (floor ${f.MIN_RECORD_GAS})`);
+      const used = await measure(f, 0);
+      console.log(
+        `        receiveRecord, first receipt: ${used} gas (floor ${f.MIN_RECORD_GAS}, headroom ${headroomPercent(used, f.MIN_RECORD_GAS)}%)`
+      );
+      await expectMirrorEqualsGate(f, recordId);
 
       expect(used).to.be.greaterThan(200_000n); // sanity: the measurement saw the storage writes
       expect(used).to.be.lessThan(RECORD_GAS_BOUND); // the bound documented in PoVExporter
-      // At least 30% headroom between the measurement and the floor.
-      expect((used * 13n) / 10n).to.be.lessThanOrEqual(f.MIN_RECORD_GAS);
+      expectHeadroom(used, f.MIN_RECORD_GAS);
     });
 
     it("receiveRecord for a subject that already has a mirrored record is not more expensive", async function () {
@@ -784,46 +813,81 @@ describe("PoV export: PoVExporter (L2) → PoVMirror (L1)", function () {
       const second = await passClaim(f, { factHash: id("fact.2") });
       await f.exporter.exportRecord(first, f.MIN_RECORD_GAS);
       await f.exporter.exportRecord(second, f.MIN_RECORD_GAS);
-      await f.relay(0);
-      const fresh = await f.l1Messenger.lastRelayGasUsed();
-      await f.relay(1);
-      const replacing = await f.l1Messenger.lastRelayGasUsed();
-      console.log(`        receiveRecord, subject already mirrored: ${replacing} gas`);
+      const fresh = await measure(f, 0);
+      const replacing = await measure(f, 1);
+      console.log(`        receiveRecord, subject already mirrored (later verifiedAt): ${replacing} gas`);
       expect(replacing).to.be.lessThanOrEqual(fresh);
+
+      // A record that joins another one with the same verifiedAt (crafted: same L2 block).
+      const gateAddr = await f.gate.getAddress();
+      const base = await gateRecord(f, second);
+      const twin = { ...base, recordId: id("twin"), uniquenessKey: id("twin key") };
+      await relayAsExporter(f, encodeRecordMessage(f.mirror, twin, offchainRecordHash(f.chainId, gateAddr, twin), 1));
+      const joining = await f.l1Messenger.lastRelayGasUsed();
+      console.log(`        receiveRecord, subject already mirrored (same verifiedAt): ${joining} gas`);
+      expect(joining).to.be.lessThanOrEqual(fresh);
     });
 
-    it("receiveStatus stays well below the exporter's status floor", async function () {
+    it("receiveStatus (worst cases: before the record; revocation inside a same-block group) keeps 30% headroom below the status floor", async function () {
       const f = await loadFixture(deployExport);
       const recordId = await passClaim(f);
       await f.exporter.exportRecord(recordId, f.MIN_RECORD_GAS);
       await revoke(f, recordId);
       await f.exporter.exportStatus(recordId, f.MIN_STATUS_GAS);
 
-      // Worst case for a status message: it arrives first and writes a fresh slot.
-      await f.relay(1);
-      const first = await f.l1Messenger.lastRelayGasUsed();
-      console.log(`        receiveStatus, before the record: ${first} gas (floor ${f.MIN_STATUS_GAS})`);
-      expect(first).to.be.lessThan(50_000n);
-      expect(first * 2n).to.be.lessThanOrEqual(f.MIN_STATUS_GAS);
+      // A status message that arrives first writes a fresh slot.
+      const first = await measure(f, 1);
+      // A revocation of a mirrored record that shares its verifiedAt with another record of the
+      // subject updates the subject's bookkeeping too (crafted: two VALID records, one L2 block).
+      const gateAddr = await f.gate.getAddress();
+      const base = await gateRecord(f, recordId);
+      const make = (n) => {
+        const rec = { ...base, recordId: id(`g ${n}`), subject: id("gas.subject"), uniquenessKey: id(`g key ${n}`), status: RecordStatus.VALID };
+        return [rec, offchainRecordHash(f.chainId, gateAddr, rec)];
+      };
+      const [a, aHash] = make("a");
+      const [b, bHash] = make("b");
+      await relayAsExporter(f, encodeRecordMessage(f.mirror, a, aHash, 1));
+      await relayAsExporter(f, encodeRecordMessage(f.mirror, b, bHash, 1));
+      await relayAsExporter(f, encodeStatusMessage(f.mirror, a.recordId, RecordStatus.REVOKED, 2));
+      const grouped = await f.l1Messenger.lastRelayGasUsed();
+      expect(await f.mirror.recordOf(APP_A, id("gas.subject"))).to.equal(b.recordId);
+      // … and the plain case: revocation of the only record of a subject.
+      await f.relay(0);
+      const [c, cHash] = (() => {
+        const rec = { ...base, recordId: id("g c"), subject: id("gas.subject.2"), uniquenessKey: id("g key c"), status: RecordStatus.VALID };
+        return [rec, offchainRecordHash(f.chainId, gateAddr, rec)];
+      })();
+      await relayAsExporter(f, encodeRecordMessage(f.mirror, c, cHash, 1));
+      await relayAsExporter(f, encodeStatusMessage(f.mirror, c.recordId, RecordStatus.REVOKED, 2));
+      const single = await f.l1Messenger.lastRelayGasUsed();
+
+      const worst = [first, grouped, single].reduce((x, y) => (x > y ? x : y));
+      console.log(
+        `        receiveStatus: before the record ${first}, revocation in a same-block group ${grouped}, ` +
+          `revocation of a single record ${single} gas (floor ${f.MIN_STATUS_GAS}, headroom ${headroomPercent(worst, f.MIN_STATUS_GAS)}%)`
+      );
+      expect(worst).to.be.lessThan(STATUS_GAS_BOUND);
+      expectHeadroom(worst, f.MIN_STATUS_GAS);
     });
 
-    it("receiveAttestors (worst case: 16 attestors, all slots fresh) stays well below the exporter's attestors floor", async function () {
+    it("receiveAttestors (worst case: 16 attestors, all slots fresh) keeps 30% headroom below the exporter's attestors floor", async function () {
       const f = await loadFixture(deployExport);
       const { recordId, attestors, roles } = await passClaimWithAttestors(f, 16);
       await f.exporter.exportRecord(recordId, f.MIN_RECORD_GAS);
       await f.exporter.exportAttestors(recordId, f.MIN_ATTESTORS_GAS);
       await f.relay(0);
-      await f.relay(1);
-      const used = await f.l1Messenger.lastRelayGasUsed();
-      console.log(`        receiveAttestors, 16 attestors: ${used} gas (floor ${f.MIN_ATTESTORS_GAS})`);
+      const used = await measure(f, 1);
+      console.log(
+        `        receiveAttestors, 16 attestors: ${used} gas (floor ${f.MIN_ATTESTORS_GAS}, headroom ${headroomPercent(used, f.MIN_ATTESTORS_GAS)}%)`
+      );
       expect((await f.mirror.getRecordAttestors(recordId))[0].length).to.equal(16);
       expect([...(await f.mirror.getRecordAttestors(recordId))[0]]).to.deep.equal(attestors);
       expect([...(await f.mirror.getRecordAttestors(recordId))[1]]).to.deep.equal(roles);
 
       expect(used).to.be.greaterThan(700_000n); // sanity: 33 fresh storage slots were written
       expect(used).to.be.lessThan(ATTESTORS_GAS_BOUND); // the bound documented in PoVExporter
-      // At least 30% headroom between the measurement and the floor (same rule as the record floor).
-      expect((used * 13n) / 10n).to.be.lessThanOrEqual(f.MIN_ATTESTORS_GAS);
+      expectHeadroom(used, f.MIN_ATTESTORS_GAS);
       // … and the floor is itself within what the exporter accepts.
       expect(f.MIN_ATTESTORS_GAS).to.be.lessThan(f.MAX_GAS);
     });
@@ -839,12 +903,31 @@ describe("PoV export: PoVExporter (L2) → PoVMirror (L1)", function () {
         await f.exporter.exportRecord(recordId, f.MIN_RECORD_GAS);
         await f.exporter.exportAttestors(recordId, f.MIN_ATTESTORS_GAS);
         await f.relay(index++);
-        await f.relay(index++);
-        used.push(await f.l1Messenger.lastRelayGasUsed());
+        used.push(await measure(f, index++));
       }
       console.log(`        receiveAttestors, 2 / 8 / 16 attestors: ${used.join(" / ")} gas`);
       expect(used[0]).to.be.lessThan(used[1]);
       expect(used[1]).to.be.lessThan(used[2]);
+    });
+
+    it("the gas the portal must supply for each kind of message (baseGas at the floor) fits one L1 transaction", async function () {
+      const f = await loadFixture(deployExport);
+      const { recordId } = await passClaimWithAttestors(f, 16);
+      await f.exporter.exportRecord(recordId, f.MIN_RECORD_GAS);
+      await f.exporter.exportStatus(recordId, f.MIN_STATUS_GAS);
+      await f.exporter.exportAttestors(recordId, f.MIN_ATTESTORS_GAS);
+      const base = [];
+      for (const index of [0, 1, 2]) {
+        const m = await f.l2Messenger.sentMessage(index);
+        // Same formula as CrossDomainMessenger.baseGas.
+        const expected = 200_000n + BigInt(ethers.getBytes(m.message).length) * 16n + (m.minGasLimit * 64n) / 63n + 40_000n + 40_000n + 5_000n;
+        expect(await f.l1Messenger.baseGas(m.message, m.minGasLimit)).to.equal(expected);
+        base.push(expected);
+      }
+      console.log(`        baseGas at the floors — record / status / attestors: ${base.join(" / ")}`);
+      // And at the exporter's ceiling: far below a 30M L1 block, so the withdrawal can be finalized.
+      const mAtt = await f.l2Messenger.sentMessage(2);
+      expect(await f.l1Messenger.baseGas(mAtt.message, f.MAX_GAS)).to.be.lessThan(3_000_000n);
     });
 
     it("a relay that gives the mirror exactly the floor succeeds", async function () {
@@ -1045,7 +1128,7 @@ describe("PoV export: PoVExporter (L2) → PoVMirror (L1)", function () {
       const f = await loadFixture(mirrored);
       await f.relay(1);
       await expect(f.l1Messenger.relayMessage(1, { gasLimit: RELAY_GAS }))
-        .to.be.revertedWith("CrossDomainMessenger: message has already been relayed");
+        .to.be.revertedWith("CrossDomainMessenger: message cannot be replayed");
       // delivered again anyway, and exported again by somebody else
       const again = f.l1Messenger.forceRelay(1, { gasLimit: RELAY_GAS });
       await expect(again).to.not.emit(f.mirror, "AttestorsMirrored");

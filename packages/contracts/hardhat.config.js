@@ -45,6 +45,19 @@ module.exports = {
       chainId: 900,
       accounts: DEVNET_ACCOUNTS,
     },
+    // Public EDMA networks. RPC URL and deployer key come from the environment only; without the
+    // key the network has no account and any transaction fails ("no signer configured").
+    // script/Deploy.s.js applies its safety rails on these (see its header).
+    edma_testnet: {
+      url: process.env.EDMA_TESTNET_RPC_URL || "",
+      accounts: process.env.EDMA_TESTNET_DEPLOYER_KEY ? [process.env.EDMA_TESTNET_DEPLOYER_KEY] : [],
+      chainId: 7410,
+    },
+    edma_mainnet: {
+      url: process.env.EDMA_MAINNET_RPC_URL || "",
+      accounts: process.env.EDMA_MAINNET_DEPLOYER_KEY ? [process.env.EDMA_MAINNET_DEPLOYER_KEY] : [],
+      chainId: 7411,
+    },
     sepolia: {
       url: process.env.SEPOLIA_RPC_URL || "",
       accounts: process.env.DEPLOYER_PRIVATE_KEY ? [process.env.DEPLOYER_PRIVATE_KEY] : [],

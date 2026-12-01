@@ -7,16 +7,22 @@ pragma solidity 0.8.24;
 ///         meaning to `appId`, `subject` and `schemaId`.
 ///         Spec: docs/EDMA_L2_Specification.md §2.
 library PoVTypes {
+    /// @notice Upper bound on the attestations of one claim (the gate refuses more), and therefore
+    ///         on a schema's `minAttestations` and on the number of its required roles.
+    uint256 internal constant MAX_ATTESTATIONS = 16;
+
     /// @notice Verdict of the gate. The first eight values keep the order used in the
     ///         protocol documents. FAIL_PENDING_FUNDS is reserved for applications; the
     ///         gate itself never returns it.
     enum Outcome {
         PASS,
         FAIL_INCOMPLETE,     // schema missing/inactive, too few attestations, required role missing
-        FAIL_SIG,            // bad signature, signer not admitted for this application, role not held
+        FAIL_SIG,            // bad signature (or one made for another consumer), signer not admitted for
+                             // this application or not network-approved for a shared fact type, role not held
         FAIL_CONFLICT,       // same attestor twice, or two attestors of the same organisation
         FAIL_DUPLICATE,      // the fact (uniqueness key) or the subject already has a valid record
-        FAIL_STALE,          // attestation expired, not yet valid, or older than the schema allows
+        FAIL_STALE,          // attestation expired, not yet valid, older than the schema allows, or
+                             // issued before the attestor (last) became active
         FAIL_PENDING_FUNDS,  // application-level
         FAIL_REVOKED         // attestor suspended or revoked (by the application or network-wide)
     }
@@ -36,8 +42,12 @@ library PoVTypes {
 
     /// @notice One attestor's statement. `signature` is EIP-712 over
     ///         Attestation(bytes32 appId,bytes32 subject,bytes32 schemaId,bytes32 povHash,
-    ///                     bytes32 factHash,bytes32 role,uint64 issuedAt,uint64 expiresAt)
+    ///                     bytes32 factHash,bytes32 role,address consumer,uint64 issuedAt,
+    ///                     uint64 expiresAt)
     ///         in the gate's domain (name "EDMA PoV", version "1", chainId, gate address).
+    ///         `consumer` is not a field of this struct: it is the contract that calls
+    ///         `IPoVGate.verify` (msg.sender there), so a signature counts for exactly one
+    ///         consumer. There is no wildcard.
     struct Attestation {
         address attestor;
         bytes32 role;
@@ -48,14 +58,16 @@ library PoVTypes {
 
     /// @notice Rules a claim must meet. Owned by an application.
     struct Schema {
-        bytes32[] requiredRoles;  // each must be covered by a distinct attestation
-        uint32 minAttestations;   // >= requiredRoles.length
+        bytes32[] requiredRoles;  // each must be covered by a distinct attestation; 1 to 16, non-zero, distinct
+        uint32 minAttestations;   // >= requiredRoles.length and <= 16
         uint32 maxAgeSeconds;     // an attestation is stale when block.timestamp > issuedAt + maxAgeSeconds
         bytes32 factType;         // kind of fact, e.g. keccak256("BILL_OF_LADING")
         bytes32 purpose;          // what the fact is used for, e.g. keccak256("ON_BOARD"):
                                   // a fact can back one valid record per purpose
-        bool globalFact;          // true: uniqueness is shared by all applications (factType must be
-                                  // registered network-wide); false: uniqueness is local to the application
+        bool globalFact;          // true: uniqueness is shared by all applications (factType and
+                                  // (factType, purpose) must be registered network-wide, and every
+                                  // attestor must be network-approved for factType);
+                                  // false: uniqueness is local to the application
         bool active;
     }
 

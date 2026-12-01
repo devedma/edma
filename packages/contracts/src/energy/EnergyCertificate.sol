@@ -4,38 +4,20 @@ pragma solidity 0.8.24;
 import {ERC721} from "@openzeppelin/contracts/token/ERC721/ERC721.sol";
 
 import {IEnergyCertificate} from "../interfaces/IEnergyCertificate.sol";
+import {EnergySerial} from "./EnergySerial.sol";
 
 /// @title EnergyCertificate — CLE and GRO certificates (spec §8, B-4, B-5, B-8)
 /// @notice See IEnergyCertificate. A plain ERC-721 with three additions: only the energy
 ///         application mints (and binds a registry serial to a CLE); a (registry, serial) pair
-///         can be used once, network-wide and across both families; and a certificate can be
-///         retired, after which it can never move again.
+///         can be used once, network-wide and across both families, and only in its canonical
+///         spelling (EnergySerial); and a certificate can be retired, after which it can never
+///         move again.
 ///
-///         Trust: the admin's only power is to name the energy application, once.
+///         Trust: the admin's only power is to name the energy application, once. The admin is
+///         an immutable address, not a role: it cannot be renounced, transferred or lost.
 /// @dev Not upgradeable. Makes no external calls (minting uses `_mint`, not `_safeMint`), so it
 ///      has no reentrancy surface. There is no burn: a retired certificate stays on record.
 contract EnergyCertificate is ERC721, IEnergyCertificate {
-    // ─── Errors ─────────────────────────────────────────────────────────────────
-    error ZeroAddress();
-    error NotAdmin(address caller);
-    error NotApplication(address caller);
-    error ApplicationAlreadySet();
-    error InvalidFamily();
-    error ZeroQuantity();
-    error ZeroReference();
-    error RegistryReferenceIncomplete();
-    error RegistryReferenceRequired();
-    error RegistryReferenceNotAllowed();
-    error ZeroRecordId();
-    error NotCLE(uint256 tokenId);
-    error SerialAlreadyBound(uint256 tokenId);
-    error SerialTooLong(uint256 length, uint256 max);
-    error SerialAlreadyUsed(bytes32 registryId, string serial, uint256 tokenId);
-    error InvalidProvenance();
-    error CertificateRetiredAlready(uint256 tokenId);
-    error CertificateIsRetired(uint256 tokenId);
-    error ValueOutOfRange();
-
     // ─── Storage layout ─────────────────────────────────────────────────────────
     /// @dev A Certificate as stored. The first two slots hold everything a plain CLE needs
     ///      besides its programme type; `retiredBy` and `retirementRef` are written only at
@@ -109,6 +91,7 @@ contract EnergyCertificate is ERC721, IEnergyCertificate {
         bool hasRegistry = p.registryId != bytes32(0);
         if (hasRegistry != (serialLength != 0)) revert RegistryReferenceIncomplete();
         if (serialLength > MAX_SERIAL_LENGTH) revert SerialTooLong(serialLength, MAX_SERIAL_LENGTH);
+        if (hasRegistry && !EnergySerial.isCanonical(bytes(p.serial))) revert SerialNotCanonical();
 
         if (p.family == Family.CLE) {
             if (p.sourceConsumptionId == 0 || p.recordId != bytes32(0)) revert InvalidProvenance();
@@ -180,6 +163,7 @@ contract EnergyCertificate is ERC721, IEnergyCertificate {
         uint256 serialLength = bytes(serial).length;
         if (registryId == bytes32(0) || serialLength == 0) revert RegistryReferenceIncomplete();
         if (serialLength > MAX_SERIAL_LENGTH) revert SerialTooLong(serialLength, MAX_SERIAL_LENGTH);
+        if (!EnergySerial.isCanonical(bytes(serial))) revert SerialNotCanonical();
 
         bytes32 key = serialKey(registryId, serial);
         uint256 holder = _tokenOfSerial[key];
@@ -254,6 +238,11 @@ contract EnergyCertificate is ERC721, IEnergyCertificate {
     /// @inheritdoc IEnergyCertificate
     function tokenOfSerial(bytes32 registryId, string calldata serial) external view returns (uint256) {
         return _tokenOfSerial[serialKey(registryId, serial)];
+    }
+
+    /// @inheritdoc IEnergyCertificate
+    function isCanonicalSerial(string calldata serial) external pure returns (bool) {
+        return EnergySerial.isCanonical(bytes(serial));
     }
 
     /// @inheritdoc IEnergyCertificate

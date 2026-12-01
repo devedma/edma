@@ -21,7 +21,18 @@ import {
   toMeterWindow,
 } from "./convert";
 import { describeOutcome, findEvent, isRevert } from "./decode";
-import { bindSubjectOf, carbonSubjectOf, meterFactOf, meterSubjectOf, serialKeyOf } from "./evidence";
+import {
+  assertCanonicalSerial,
+  bindSubjectOf,
+  canonicalSerial,
+  carbonSubjectOf,
+  meterFactOf,
+  meterSubjectOf,
+  serialKeyOf,
+} from "./evidence";
+import { simulateVerifyAs } from "./gate";
+import { RoleAdmin } from "./roles";
+import { AttestorSigner, isSignedFor } from "./signer";
 import {
   Outcome,
   type Attestation,
@@ -33,6 +44,7 @@ import {
   type CertificateFamily,
   type Claim,
   type Device,
+  type DeviceInput,
   type Hex,
   type LedgerConsumption,
   type LedgerEntry,
@@ -41,6 +53,7 @@ import {
   type MeterWindowResult,
   type MintCLEResult,
   type SerialBindingInput,
+  type SimulatedVerdict,
   type TxResult,
 } from "./types";
 
@@ -62,6 +75,10 @@ export interface EnergyConstants {
   ettPerCle: bigint;
   maxClePerCall: bigint;
   maxWindowSeconds: bigint;
+  /** how far in the future a device's validFrom may lie at registration, seconds (1 day) */
+  maxValidFromLead: bigint;
+  /** longest serial the certificate contract stores, bytes (128) */
+  maxSerialLength: bigint;
   wattSecondsPerKWh: bigint;
   meterWindowFactType: Hex;
   ettMintPurpose: Hex;
@@ -86,13 +103,47 @@ export interface EttBalance {
   consumed: bigint;
 }
 
+/** Options of the calls that take a registry serial. */
+export interface SerialOptions {
+  /**
+   * Send the serial exactly as given, without the client-side check that it is canonical. The
+   * chain then decides (it reverts `SerialNotCanonical`, `EmptySerial` or `SerialTooLong`).
+   * Default false: a serial the chain would refuse is refused here, before anything is sent.
+   */
+  skipSerialCheck?: boolean;
+}
+
+/** What `EnergyClient.simulateMeterWindow` returns. */
+export interface SimulatedMeterWindow extends SimulatedVerdict {
+  minted: boolean;
+  /** the ledger entry the window would get; 0 when not minted */
+  entryId: bigint;
+  /** the hint the simulation was made with */
+  prevEntryId: bigint;
+}
+
+/** What `EnergyClient.simulateBindSerial` returns. */
+export interface SimulatedBindSerial extends SimulatedVerdict {
+  bound: boolean;
+}
+
+/** What `EnergyClient.simulateCarbonClaim` returns. */
+export interface SimulatedCarbonClaim extends SimulatedVerdict {
+  issued: boolean;
+  /** the token the GRO certificate would get; 0 when not issued */
+  tokenId: bigint;
+}
+
 export class EnergyClient extends ContractClient {
+  /** Roles of EnergyApplication: DEFAULT_ADMIN_ROLE, OPERATOR_ROLE, PAUSER_ROLE. */
+  readonly roles: RoleAdmin;
   readonly addresses: EnergyAddresses;
   readonly ledger: ethers.Contract;
   readonly certificate: ethers.Contract;
   readonly gate: ethers.Contract;
 
   private cachedAppId?: Hex;
+  private cachedMaxSerialLength?: number;
 
   constructor(addresses: EnergyAddresses, runner: Runner) {
     super("EnergyApplication", addresses.application, runner);
@@ -108,6 +159,7 @@ export class EnergyClient extends ContractClient {
     this.book[this.addresses.gate] = "PoVGate";
     this.book[this.addresses.ledger] = "EnergyLedger";
     this.book[this.addresses.certificate] = "EnergyCertificate";
+    this.roles = new RoleAdmin("EnergyApplication", this.address, runner);
   }
 
   /** Build a client from the EnergyApplication address alone; gate, ledger and certificate are read from it. */
@@ -144,6 +196,7 @@ export class EnergyClient extends ContractClient {
       ettPerCle,
       maxClePerCall,
       maxWindowSeconds,
+      maxValidFromLead,
       wattSecondsPerKWh,
       meterWindowFactType,
       ettMintPurpose,
@@ -157,6 +210,7 @@ export class EnergyClient extends ContractClient {
         "ETT_PER_CLE",
         "MAX_CLE_PER_CALL",
         "MAX_WINDOW_SECONDS",
+        "MAX_VALID_FROM_LEAD",
         "WATT_SECONDS_PER_KWH",
         "METER_WINDOW_FACT_TYPE",
         "ETT_MINT_PURPOSE",
@@ -166,11 +220,14 @@ export class EnergyClient extends ContractClient {
         "CLE_MINT_REASON",
       ].map((m) => this.view(m))
     );
+    const maxSerialLength = await this.maxSerialLength();
     return {
       kWhPerEtt,
       ettPerCle,
       maxClePerCall,
       maxWindowSeconds,
+      maxValidFromLead,
+      maxSerialLength: BigInt(maxSerialLength),
       wattSecondsPerKWh,
       meterWindowFactType,
       ettMintPurpose,
@@ -179,6 +236,70 @@ export class EnergyClient extends ContractClient {
       cleBindPurpose,
       cleMintReason,
     };
+  }
+
+  /** Longest serial the certificate contract stores, in bytes (read from the chain once). */
+  async maxSerialLength(): Promise<number> {
+    if (this.cachedMaxSerialLength === undefined) {
+      this.cachedMaxSerialLength = Number(await this.readCertificate("MAX_SERIAL_LENGTH"));
+    }
+    return this.cachedMaxSerialLength;
+  }
+
+  /** Whether serials of this registry id are accepted by `submitCarbonClaim` and `bindSerial`. */
+  async registryAllowed(registryId: Hex): Promise<boolean> {
+    return this.view("registryAllowed", registryId);
+  }
+
+  /**
+   * Whether a CLE may be labelled with this programme type in `mintCLE`. The zero hash
+   * ("unlabelled") is always accepted by `mintCLE` and reads false here.
+   */
+  async energyProgrammeAllowed(programmeType: Hex): Promise<boolean> {
+    return this.view("energyProgrammeAllowed", programmeType);
+  }
+
+  /** The device that carries, or last carried, this metadata hash (device file); zero hash if none. */
+  async deviceOfMetadata(metadataHash: Hex): Promise<Hex> {
+    return this.view("deviceOfMetadata", metadataHash);
+  }
+
+  /**
+   * The consumer every attestation for an energy claim must be signed for: this
+   * EnergyApplication contract (it is the one that calls `PoVGate.verify`).
+   */
+  get consumer(): Hex {
+    return this.address;
+  }
+
+  /**
+   * An attestation signer for claims of THIS EnergyApplication: bound to the gate, the runner's
+   * chain and this contract as consumer.
+   */
+  async attestorSigner(signer: ethers.Signer): Promise<AttestorSigner> {
+    return new AttestorSigner(signer, await this.chainId(), this.addresses.gate, this.address);
+  }
+
+  /**
+   * For each attestation, whether its signature recovers to its `attestor` for this claim AND
+   * this EnergyApplication as consumer (the gate's check 3a, done locally).
+   */
+  async checkSignatures(claim: Claim, attestations: readonly Attestation[]): Promise<boolean[]> {
+    const chainId = await this.chainId();
+    return attestations.map((a) => isSignedFor(chainId, this.addresses.gate, claim, this.address, a));
+  }
+
+  /**
+   * A registry serial in the one spelling the chain accepts, bounded by the certificate
+   * contract's own length limit. See `canonicalSerial` of evidence.ts for the rule.
+   */
+  async canonicalSerial(raw: string): Promise<string> {
+    return canonicalSerial(raw, await this.maxSerialLength());
+  }
+
+  /** `EnergyCertificate.isCanonicalSerial` as the chain computes it (it ignores the length limit). */
+  async isCanonicalSerialOnChain(serial: string): Promise<boolean> {
+    return this.readCertificate("isCanonicalSerial", serial);
   }
 
   /** Device data; `producer` is the zero address for an unknown device. */
@@ -325,38 +446,67 @@ export class EnergyClient extends ContractClient {
   // ─── Claims (what the attestors sign) ───────────────────────────────────────
 
   /**
-   * The PoV claim the application builds for a meter window. The reading is in the subject (the
-   * attestors sign it) but not in the fact hash (a minted window cannot be claimed again with
-   * another reading). Throws when no meter schema is configured.
+   * The PoV claim the application builds for a meter window. The reading and the producer the
+   * device is registered to (read from the chain) are in the subject, so the attestors sign who
+   * receives the units and how many; neither is in the fact hash (a minted window cannot be
+   * claimed again with another reading). Throws for an unknown device and when no meter schema
+   * is configured.
    */
-  async meterClaimFor(window: MeterWindowInput, povHash: Hex): Promise<Claim> {
-    const [appId, schemaId] = await Promise.all([this.appId(), this.view("meterSchemaId")]);
+  async meterClaimFor(window: MeterWindowInput, povHash: Hex, at: { blockTag?: number } = {}): Promise<Claim> {
+    const [appId, schemaId, device] = await Promise.all([
+      this.appId(),
+      this.view("meterSchemaId", at),
+      this.view("getDevice", window.deviceId, at),
+    ]);
     if (schemaId === ethers.ZeroHash) throw new Error("EnergyApplication has no meter schema configured");
+    if (device.producer === ethers.ZeroAddress) throw new Error(`device ${window.deviceId} is not registered`);
     return {
       appId,
-      subject: meterSubjectOf(window.deviceId, window.windowStart, window.windowEnd, window.kWh),
+      subject: meterSubjectOf(window.deviceId, device.producer, window.windowStart, window.windowEnd, window.kWh),
       schemaId,
       povHash,
       factHash: meterFactOf(window.deviceId, window.windowStart, window.windowEnd),
     };
   }
 
-  /** The PoV claim the application builds for a serial binding. Throws when no binding schema is configured. */
-  async bindClaimFor(binding: SerialBindingInput, povHash: Hex): Promise<Claim> {
-    const [appId, schemaId] = await Promise.all([this.appId(), this.view("serialBindSchemaId")]);
+  /**
+   * The PoV claim the application builds for a serial binding. The programme type the
+   * certificate is labelled with (read from the certificate contract, never supplied by the
+   * submitter) is in the subject, so the registry attestor confirms the label. Throws when the
+   * serial is not canonical, the token does not exist (the certificate contract's revert) or no
+   * binding schema is configured.
+   */
+  async bindClaimFor(
+    binding: SerialBindingInput,
+    povHash: Hex,
+    options: SerialOptions & { blockTag?: number } = {}
+  ): Promise<Claim> {
+    if (!options.skipSerialCheck) assertCanonicalSerial(binding.serial, await this.maxSerialLength());
+    const at = options.blockTag === undefined ? {} : { blockTag: options.blockTag };
+    const [appId, schemaId] = await Promise.all([this.appId(), this.view("serialBindSchemaId", at)]);
     if (schemaId === ethers.ZeroHash) throw new Error("EnergyApplication has no serial-binding schema configured");
+    const certificate = await this.readCertificate("getCertificate", binding.tokenId, at);
     return {
       appId,
-      subject: bindSubjectOf(binding.tokenId, binding.registryId, binding.serial),
+      subject: bindSubjectOf(binding.tokenId, binding.registryId, binding.serial, certificate.programmeType),
       schemaId,
       povHash,
       factHash: serialKeyOf(binding.registryId, binding.serial),
     };
   }
 
-  /** The PoV claim the application builds for a carbon claim. Throws when no carbon schema is configured. */
-  async carbonClaimFor(claim: CarbonClaimInput, povHash: Hex): Promise<Claim> {
-    const [appId, schemaId] = await Promise.all([this.appId(), this.view("carbonSchemaId")]);
+  /**
+   * The PoV claim the application builds for a carbon claim. Throws when the serial is not
+   * canonical or no carbon schema is configured.
+   */
+  async carbonClaimFor(
+    claim: CarbonClaimInput,
+    povHash: Hex,
+    options: SerialOptions & { blockTag?: number } = {}
+  ): Promise<Claim> {
+    if (!options.skipSerialCheck) assertCanonicalSerial(claim.serial, await this.maxSerialLength());
+    const at = options.blockTag === undefined ? {} : { blockTag: options.blockTag };
+    const [appId, schemaId] = await Promise.all([this.appId(), this.view("carbonSchemaId", at)]);
     if (schemaId === ethers.ZeroHash) throw new Error("EnergyApplication has no carbon schema configured");
     return {
       appId,
@@ -395,20 +545,62 @@ export class EnergyClient extends ContractClient {
   }
 
   /**
-   * OPERATOR_ROLE: register a device and bind it, for good, to the producer that will receive
-   * its ETT. `maxPowerWatts` is the plausibility bound (0 = none).
+   * Default admin: put a registry id on, or take it off, the list of registries whose serials
+   * are accepted by `submitCarbonClaim` and `bindSerial` (else they revert `RegistryNotAllowed`).
+   * One registry must have ONE id. Certificates that already carry a serial keep it.
    */
-  async registerDevice(deviceId: Hex, producer: Hex, metadataHash: Hex, maxPowerWatts = 0): Promise<TxResult> {
-    return this.send("registerDevice", deviceId, producer, metadataHash, maxPowerWatts);
+  async setRegistryAllowed(registryId: Hex, allowed: boolean): Promise<TxResult> {
+    return this.send("setRegistryAllowed", registryId, allowed);
   }
 
-  /** OPERATOR_ROLE: activate or deactivate a device (an inactive device cannot mint). */
-  async setDeviceActive(deviceId: Hex, active: boolean): Promise<TxResult> {
-    return this.send("setDeviceActive", deviceId, active);
+  /**
+   * Default admin: put a programme type on, or take it off, the list of ENERGY programmes a CLE
+   * may be labelled with in `mintCLE` (else a non-zero label reverts `ProgrammeNotAllowed`).
+   * Energy-attribute programmes only (REC, GO, I-REC…), never a carbon programme.
+   */
+  async setEnergyProgramme(programmeType: Hex, allowed: boolean): Promise<TxResult> {
+    return this.send("setEnergyProgramme", programmeType, allowed);
   }
 
-  /** OPERATOR_ROLE: change a device's maximum power (0 = no bound), for windows submitted from now on. */
-  async setDeviceMaxPower(deviceId: Hex, maxPowerWatts: number): Promise<TxResult> {
+  /**
+   * OPERATOR_ROLE: register a device, bind it for good to the producer that will receive its
+   * ETT and state when it was commissioned.
+   *   - `metadataHash` (the device file) is non-zero and must not belong to a device in service;
+   *     registering the hash last carried by a RETIRED device is a hand-over from that device.
+   *   - `maxPowerWatts` is non-zero: the plausibility bound of every window.
+   *   - `validFrom` is non-zero and at most one day ahead of the chain; no window may start before it.
+   *   - `replaces` (optional) names the retired device this one succeeds: it must be retired,
+   *     have no successor yet, and `validFrom` must be >= its `validUntil`.
+   * The `DeviceRegistered` event carries the predecessor that was recorded.
+   */
+  async registerDevice(device: DeviceInput): Promise<TxResult> {
+    return this.send(
+      "registerDevice",
+      device.deviceId,
+      device.producer,
+      device.metadataHash,
+      device.maxPowerWatts,
+      device.validFrom,
+      device.replaces ?? ethers.ZeroHash
+    );
+  }
+
+  /**
+   * OPERATOR_ROLE: take a device out of service FOR GOOD: no window ending after `validUntil`
+   * will ever be minted for it (windows inside its validity interval can still be submitted).
+   * `validUntil` must lie between max(validFrom, end of the latest minted window) and
+   * max(block time, validFrom). There is no way back and no temporary switch-off: to pause a
+   * device, retire it and register its successor with `replaces`.
+   */
+  async retireDevice(deviceId: Hex, validUntil: number): Promise<TxResult> {
+    return this.send("retireDevice", deviceId, validUntil);
+  }
+
+  /**
+   * OPERATOR_ROLE: change a device's maximum power (non-zero), for windows submitted from now
+   * on. Reverts for a retired device.
+   */
+  async setDeviceMaxPower(deviceId: Hex, maxPowerWatts: bigint | number): Promise<TxResult> {
     return this.send("setDeviceMaxPower", deviceId, maxPowerWatts);
   }
 
@@ -423,9 +615,11 @@ export class EnergyClient extends ContractClient {
    * with `InvalidWindowHint` and is sent once more with a fresh hint.
    *
    * A rejected claim does not revert: the result has `minted: false` with the outcome, its E_*
-   * reason and an explanation. Caller errors revert (an `EdmaRevertError`): unknown or inactive
-   * device, a window that is empty, too long, not ended or overlapping a minted one, a reading
-   * that is zero, not a multiple of 10 or above the device's capacity, a paused contract or gate.
+   * reason and an explanation. The exact window of an existing entry is answered by the
+   * application itself (FAIL_DUPLICATE, E_WINDOW_ALREADY_MINTED; the gate is not asked). Caller
+   * errors revert (an `EdmaRevertError`): unknown device, a window that is empty, too long, not
+   * ended, outside the device's validity interval or overlapping a minted one, a reading that
+   * is zero, not a multiple of 10 or above the device's capacity, a paused contract or gate.
    */
   async submitMeterWindow(
     window: MeterWindowInput,
@@ -470,14 +664,24 @@ export class EnergyClient extends ContractClient {
     };
   }
 
-  /** What `submitMeterWindow` would return right now, without sending a transaction. */
+  /**
+   * What `submitMeterWindow` would return right now, without sending a transaction — the
+   * outcome AND its E_* reason. The reason is derived at the same block the way the contract
+   * derives it: the exact window of an existing ledger entry → E_WINDOW_ALREADY_MINTED (the
+   * application answers itself); otherwise the claim the application would build is sent to
+   * `PoVGate.verify` in an `eth_call` made AS the EnergyApplication contract, which returns the
+   * gate's full result. Caller errors revert exactly as the submission would.
+   */
   async simulateMeterWindow(
     window: MeterWindowInput,
     povHash: Hex,
     attestations: Attestation[],
-    options: { prevEntryId?: bigint } = {}
-  ): Promise<{ minted: boolean; outcome: Outcome; outcomeName: string; entryId: bigint; prevEntryId: bigint }> {
-    const prevEntryId = options.prevEntryId ?? (await this.findWindowHint(window.deviceId, window.windowStart));
+    options: { prevEntryId?: bigint; blockTag?: number } = {}
+  ): Promise<SimulatedMeterWindow> {
+    const blockNumber = options.blockTag ?? (await this.currentBlock());
+    const at = { blockTag: blockNumber };
+    const prevEntryId =
+      options.prevEntryId ?? ((await this.view("findWindowHint", window.deviceId, window.windowStart, at)) as bigint);
     const r = await this.view(
       "submitMeterWindow",
       window.deviceId,
@@ -486,10 +690,42 @@ export class EnergyClient extends ContractClient {
       window.kWh,
       prevEntryId,
       povHash,
-      attestations
+      attestations,
+      at
     );
+    if (r.minted) {
+      return {
+        ...describeOutcome(Outcome.PASS, "PASS"),
+        reasonFrom: "gate",
+        blockNumber,
+        minted: true,
+        entryId: r.entryId,
+        prevEntryId,
+      };
+    }
     const outcome = Number(r.outcome) as Outcome;
-    return { minted: r.minted, outcome, outcomeName: Outcome[outcome], entryId: r.entryId, prevEntryId };
+    const existing: bigint = await this.readLedger(
+      "entryOfWindow",
+      window.deviceId,
+      window.windowStart,
+      window.windowEnd,
+      at
+    );
+    let verdict: { reason: string; reasonFrom: "application" | "gate" };
+    if (outcome === Outcome.FAIL_DUPLICATE && existing !== 0n) {
+      verdict = { reason: "E_WINDOW_ALREADY_MINTED", reasonFrom: "application" };
+    } else {
+      const claim = await this.meterClaimFor(window, povHash, at);
+      verdict = await this.gateReason("simulateMeterWindow", claim, attestations, outcome, blockNumber);
+    }
+    return {
+      ...describeOutcome(outcome, verdict.reason),
+      reasonFrom: verdict.reasonFrom,
+      blockNumber,
+      minted: false,
+      entryId: 0n,
+      prevEntryId,
+    };
   }
 
   // ─── Producer: CLE certificates ─────────────────────────────────────────────
@@ -497,7 +733,8 @@ export class EnergyClient extends ContractClient {
   /**
    * Convert the caller's own ETT into CLE certificates: consumes exactly `100 × count` units and
    * mints `count` certificates (1 MWh each) to the caller. The programme type is a label
-   * declared by the producer; it is not attested.
+   * declared by the producer: the zero hash (unlabelled) or an ENERGY programme on the admin's
+   * allow-list (else `ProgrammeNotAllowed`). It becomes attested when a serial is bound.
    */
   async mintCLE(count: bigint | number, programmeType: Hex = ethers.ZeroHash): Promise<MintCLEResult> {
     const tx = await this.send("mintCLE", count, programmeType);
@@ -518,49 +755,81 @@ export class EnergyClient extends ContractClient {
   /**
    * Verify that a registry serial belongs to an existing CLE certificate and, on PASS, attach
    * it — ONE transaction. Anyone may submit. A rejected claim does not revert (`bound: false`
-   * with the outcome and its reason); caller errors do.
+   * with the outcome and its reason; attestations made for another programme type than the
+   * certificate's label give FAIL_SIG); caller errors do.
+   *
+   * The serial must be canonical (`canonicalSerial`): a serial the chain would refuse is
+   * refused HERE, with a `SerialNotCanonicalError`, before anything is sent, unless
+   * `skipSerialCheck` is set (then the chain reverts `SerialNotCanonical`).
    */
-  async bindSerial(binding: SerialBindingInput, povHash: Hex, attestations: Attestation[]): Promise<BindSerialResult> {
+  async bindSerial(
+    binding: SerialBindingInput,
+    povHash: Hex,
+    attestations: Attestation[],
+    options: SerialOptions = {}
+  ): Promise<BindSerialResult> {
+    if (!options.skipSerialCheck) assertCanonicalSerial(binding.serial, await this.maxSerialLength());
     const tx = await this.send("bindSerial", binding.tokenId, binding.registryId, binding.serial, povHash, attestations);
-    const bound = findEvent(tx.events, "SerialBound", "EnergyApplication");
+    const bound = findEvent(tx.events, "CLESerialBound", "EnergyApplication");
     if (bound) {
-      return { ...tx, ...describeOutcome(Outcome.PASS, "PASS"), bound: true, recordId: bound.args.recordId as Hex };
+      return {
+        ...tx,
+        ...describeOutcome(Outcome.PASS, "PASS"),
+        bound: true,
+        recordId: bound.args.recordId as Hex,
+        programmeType: bound.args.programmeType as Hex,
+      };
     }
     const rejected = findEvent(tx.events, "SerialBindRejected", "EnergyApplication");
     if (!rejected) {
-      throw new Error(`bindSerial: transaction ${tx.txHash} has neither SerialBound nor SerialBindRejected`);
+      throw new Error(`bindSerial: transaction ${tx.txHash} has neither CLESerialBound nor SerialBindRejected`);
     }
     return {
       ...tx,
       ...describeOutcome(rejected.args.outcome as bigint, rejected.args.reason as string),
       bound: false,
       recordId: ethers.ZeroHash,
+      programmeType: ethers.ZeroHash,
     };
+  }
+
+  /** What `bindSerial` would return right now, without sending a transaction, with the E_* reason. */
+  async simulateBindSerial(
+    binding: SerialBindingInput,
+    povHash: Hex,
+    attestations: Attestation[],
+    options: SerialOptions & { blockTag?: number } = {}
+  ): Promise<SimulatedBindSerial> {
+    if (!options.skipSerialCheck) assertCanonicalSerial(binding.serial, await this.maxSerialLength());
+    const blockNumber = options.blockTag ?? (await this.currentBlock());
+    const at = { blockTag: blockNumber };
+    const r = await this.view("bindSerial", binding.tokenId, binding.registryId, binding.serial, povHash, attestations, at);
+    if (r.bound) {
+      return { ...describeOutcome(Outcome.PASS, "PASS"), reasonFrom: "gate", blockNumber, bound: true };
+    }
+    const outcome = Number(r.outcome) as Outcome;
+    const claim = await this.bindClaimFor(binding, povHash, { skipSerialCheck: true, blockTag: blockNumber });
+    const verdict = await this.gateReason("simulateBindSerial", claim, attestations, outcome, blockNumber);
+    return { ...describeOutcome(outcome, verdict.reason), reasonFrom: verdict.reasonFrom, blockNumber, bound: false };
   }
 
   // ─── Anyone: carbon claims ──────────────────────────────────────────────────
 
   /**
    * Verify a carbon claim and, on PASS, mint ONE GRO certificate carrying `tCO2Amount` whole
-   * tonnes to the beneficiary — ONE transaction. A rejected claim does not revert.
+   * tonnes to the beneficiary — ONE transaction. A rejected claim does not revert. The registry
+   * id must be on the admin's allow-list (`RegistryNotAllowed`) and the serial canonical: as in
+   * `bindSerial`, a non-canonical serial is refused here before anything is sent unless
+   * `skipSerialCheck` is set.
    */
   async submitCarbonClaim(
     claim: CarbonClaimInput,
     povHash: Hex,
-    attestations: Attestation[]
+    attestations: Attestation[],
+    options: SerialOptions = {}
   ): Promise<CarbonClaimResult> {
-    const tx = await this.send(
-      "submitCarbonClaim",
-      claim.beneficiary,
-      claim.tCO2Amount,
-      claim.programmeType,
-      claim.registryId,
-      claim.serial,
-      claim.projectId,
-      claim.vintage,
-      povHash,
-      attestations
-    );
+    if (!options.skipSerialCheck) assertCanonicalSerial(claim.serial, await this.maxSerialLength());
+    const tx = await this.send("submitCarbonClaim", ...this.carbonArgs(claim), povHash, attestations);
     const issued = findEvent(tx.events, "CarbonCertificateIssued", "EnergyApplication");
     if (issued) {
       return {
@@ -581,6 +850,38 @@ export class EnergyClient extends ContractClient {
       issued: false,
       tokenId: 0n,
       recordId: ethers.ZeroHash,
+    };
+  }
+
+  /** What `submitCarbonClaim` would return right now, without sending a transaction, with the E_* reason. */
+  async simulateCarbonClaim(
+    claim: CarbonClaimInput,
+    povHash: Hex,
+    attestations: Attestation[],
+    options: SerialOptions & { blockTag?: number } = {}
+  ): Promise<SimulatedCarbonClaim> {
+    if (!options.skipSerialCheck) assertCanonicalSerial(claim.serial, await this.maxSerialLength());
+    const blockNumber = options.blockTag ?? (await this.currentBlock());
+    const at = { blockTag: blockNumber };
+    const r = await this.view("submitCarbonClaim", ...this.carbonArgs(claim), povHash, attestations, at);
+    if (r.issued) {
+      return {
+        ...describeOutcome(Outcome.PASS, "PASS"),
+        reasonFrom: "gate",
+        blockNumber,
+        issued: true,
+        tokenId: r.tokenId,
+      };
+    }
+    const outcome = Number(r.outcome) as Outcome;
+    const povClaim = await this.carbonClaimFor(claim, povHash, { skipSerialCheck: true, blockTag: blockNumber });
+    const verdict = await this.gateReason("simulateCarbonClaim", povClaim, attestations, outcome, blockNumber);
+    return {
+      ...describeOutcome(outcome, verdict.reason),
+      reasonFrom: verdict.reasonFrom,
+      blockNumber,
+      issued: false,
+      tokenId: 0n,
     };
   }
 
@@ -614,6 +915,45 @@ export class EnergyClient extends ContractClient {
       povHash,
       attestations
     );
+  }
+
+  private carbonArgs(claim: CarbonClaimInput): unknown[] {
+    return [
+      claim.beneficiary,
+      claim.tCO2Amount,
+      claim.programmeType,
+      claim.registryId,
+      claim.serial,
+      claim.projectId,
+      claim.vintage,
+    ];
+  }
+
+  private async currentBlock(): Promise<number> {
+    const provider = this.runner.provider;
+    if (!provider) throw new Error("the runner has no provider");
+    return provider.getBlockNumber();
+  }
+
+  /**
+   * The gate's reason for a rejection the application reported: `PoVGate.verify` simulated as
+   * this application, at `blockNumber`. The two outcomes must agree.
+   */
+  private async gateReason(
+    where: string,
+    claim: Claim,
+    attestations: Attestation[],
+    outcome: Outcome,
+    blockNumber: number
+  ): Promise<{ reason: string; reasonFrom: "gate" }> {
+    const verdict = await simulateVerifyAs(this.gate, this.address, claim, attestations, blockNumber);
+    if (verdict.outcome !== outcome) {
+      throw new Error(
+        `${where}: the application answered ${Outcome[outcome]} but the gate answered ${verdict.outcomeName} ` +
+          `[${verdict.reason}] at block ${blockNumber}`
+      );
+    }
+    return { reason: verdict.reason, reasonFrom: "gate" };
   }
 
   private readLedger(method: string, ...args: unknown[]): Promise<any> {

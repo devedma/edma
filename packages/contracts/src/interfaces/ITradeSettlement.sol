@@ -22,10 +22,26 @@ import {PoVTypes} from "../libraries/PoVTypes.sol";
 ///           I-3      a milestone can settle only when its order is FUNDED (every milestone locked).
 ///           A-8      a milestone settles at most once.
 ///
-///         Administration and emergency pause (decision D-17). The default admin is a single
-///         account (a multisig) that changes hands in two steps with a delay (OpenZeppelin
-///         AccessControlDefaultAdminRules). PAUSER_ROLE can `pause`; only the default admin can
-///         `unpause`. While paused `createOrder`, `fundOrder` and `settle` revert with
+///         Fees (spec §9). The fee terms of an order are fixed when it is funded: `fundOrder`
+///         copies the rate and the cumulative cap in force for the order's corridor, and the
+///         per-tranche cap of every milestone, from the fee router into the order
+///         (`feeTermsOf`, `trancheFeeCapOf`, event `OrderFeeTermsFixed`). Every later `settle`
+///         of that order computes its fee from the copy. A change of the fee router's
+///         configuration affects only orders funded after it.
+///
+///         Roles (OpenZeppelin AccessControl; `hasRole`, `grantRole`, `revokeRole`,
+///         `renounceRole`, `getRoleAdmin`):
+///           DEFAULT_ADMIN_ROLE  one account (a multisig). Grants and revokes the two roles below
+///                               with immediate effect, sets the treasury and the burn reserve,
+///                               unpauses. Handed over in two steps with a delay
+///                               (AccessControlDefaultAdminRules); it can NOT be renounced or
+///                               handed to the zero address (`DefaultAdminRequired`).
+///           OPERATOR_ROLE       `createOrder`, `fundOrder`, `setFrozen`, `cancelMilestone`,
+///                               `cancelOrder`. Cannot release a tranche.
+///           PAUSER_ROLE         `pause` (not `unpause`).
+///         `settle` needs no role.
+///
+///         Emergency pause (decision D-17). While paused `createOrder`, `fundOrder` and `settle` revert with
 ///         `EnforcedPause`; `cancelMilestone`, `cancelOrder` and `setFrozen` keep working so the
 ///         operator can unwind during an incident.
 interface ITradeSettlement {
@@ -77,6 +93,9 @@ interface ITradeSettlement {
 
     event OrderCreated(bytes32 indexed orderId, address indexed supplier, bytes32 corridorId, uint256 totalValue, uint16 milestoneCount);
     event OrderFunded(bytes32 indexed orderId, uint256 totalValue, bytes32 paymentRef);
+    /// @notice Emitted by `fundOrder` right after OrderFunded: the fee terms every settlement of
+    ///         this order will use, whatever the fee router says later.
+    event OrderFeeTermsFixed(bytes32 indexed orderId, uint16 rateBps, uint16 cumulativeCapBps);
     event MilestoneSettled(
         bytes32 indexed orderId,
         bytes32 indexed milestoneId,
@@ -95,9 +114,43 @@ interface ITradeSettlement {
     event TreasurySet(address indexed treasury);
     event BurnReserveSet(address indexed burnReserve);
 
+    error ZeroAddress();
+    error ZeroAppId();
+    error ZeroOrderId();
+    error ZeroMilestoneId();
+    error ZeroTotalValue();
+    /// @dev An order total must fit in 160 bits (about 1.4e42 EDSD), so that a milestone's
+    ///      amounts can be stored packed.
+    error TotalValueTooLarge(uint256 totalValue);
+    error ZeroWeight(bytes32 milestoneId);
+    error ZeroTranche(bytes32 milestoneId);
+    error ZeroReference();
+    /// @dev A fee recipient cannot be the EDSD contract.
+    error InvalidRecipient(address account);
+    /// @dev `createOrder`: the supplier is the current treasury or burn reserve.
+    error SupplierIsFeeRecipient(address supplier);
+    error OrderExists(bytes32 orderId);
+    error OrderNotFound(bytes32 orderId);
+    error MilestoneNotFound(bytes32 orderId, bytes32 milestoneId);
+    error InvalidMilestoneCount(uint256 count);
+    error DuplicateMilestone(bytes32 milestoneId);
+    error WeightsNotHundredPercent(uint256 sumBps);
+    error SchemaNotActive(bytes32 schemaId);
+    error OrderNotCreated(bytes32 orderId, OrderStatus status);
+    error OrderNotFunded(bytes32 orderId, OrderStatus status);
+    error OrderNotOpen(bytes32 orderId, OrderStatus status);
+    error OrderIsCancelled(bytes32 orderId);
+    error MilestoneNotPending(bytes32 orderId, bytes32 milestoneId, MilestoneStatus status);
+    /// @dev Defensive: the fee router returned a fee above the tranche or shares that do not add up.
+    error InvalidFeeQuote(uint256 fee, uint256 treasuryShare, uint256 burnShare, uint256 tranche);
+    /// @dev Defensive: EDSD reported a net amount different from tranche − fee.
+    error ReleaseMismatch(uint256 expectedNet, uint256 actualNet);
+    /// @dev Defensive: the gate returned PASS with a zero record id.
+    error GatePassWithoutRecord();
+
     // ─── Operator ───────────────────────────────────────────────────────────────
     /// @notice Create an order with its full schedule. Reverts unless: orderId unused and non-zero,
-    ///         supplier non-zero, 0 < totalValue <= type(uint160).max, 1..32 milestones, milestone ids non-zero and
+    ///         supplier non-zero and neither the current treasury nor the current burn reserve, 0 < totalValue <= type(uint160).max, 1..32 milestones, milestone ids non-zero and
     ///         distinct, every weight > 0, weights sum to exactly 10000, every schema active in the
     ///         registry for this application. Tranche amounts are fixed here:
     ///         amount_i = totalValue * weight_i / 10000, with the LAST milestone taking the
@@ -111,8 +164,11 @@ interface ITradeSettlement {
     ) external;
 
     /// @notice Record that the buyer's funds arrived: mint every milestone's tranche as locked
-    ///         EDSD in the supplier's wallet (lock id = subjectOf(orderId, milestoneId)).
-    ///         Order must be CREATED; `paymentRef` non-zero. Order becomes FUNDED.
+    ///         EDSD in the supplier's wallet (lock id = subjectOf(orderId, milestoneId), held under
+    ///         this contract as EDSD controller), and fix the order's fee terms: the rate and the
+    ///         cumulative cap the fee router has now for the order's corridor, and each
+    ///         milestone's per-tranche cap. Order must be CREATED; `paymentRef` non-zero. Order
+    ///         becomes FUNDED. Emits OrderFunded and OrderFeeTermsFixed.
     function fundOrder(bytes32 orderId, bytes32 paymentRef) external;
 
     /// @notice Freeze or unfreeze a PENDING milestone (e.g. upstream evidence was revoked).
@@ -127,7 +183,15 @@ interface ITradeSettlement {
     function cancelOrder(bytes32 orderId, bytes32 refundRef) external;
 
     // ─── Admin ──────────────────────────────────────────────────────────────────
+    /// @notice Default admin: set the recipient of the treasury half of every fee. Reverts for
+    ///         the zero address (ZeroAddress) and for the EDSD contract (InvalidRecipient).
+    /// @dev It takes effect for every later settlement, of old and new orders alike. It must not
+    ///      be the supplier of an open order: EDSD refuses a fee paid to the lock's holder, so
+    ///      `settle` of that supplier's milestones reverts (EDSD error FeeRecipientIsHolder) until
+    ///      the admin sets another address. `cancelMilestone` and `cancelOrder` are not affected.
     function setTreasury(address treasury) external;
+
+    /// @notice Default admin: set the recipient of the burn half of every fee. Same rules as `setTreasury`.
     function setBurnReserve(address burnReserve) external;
 
     /// @notice Stop `createOrder`, `fundOrder` and `settle`. PAUSER_ROLE only.
@@ -145,10 +209,19 @@ interface ITradeSettlement {
     ///        - the order is not FUNDED          → FAIL_PENDING_FUNDS, "E_ORDER_NOT_FUNDED"
     ///        - the milestone is frozen          → FAIL_REVOKED,       "E_MILESTONE_FROZEN"
     ///        - the gate does not return PASS    → the gate's outcome and reason
-    ///      On PASS, in this order: quote the fee (FeeRouter, fee code FEE_MILESTONE, base = tranche,
-    ///      orderTotal, feesCharged); release the lock in EDSD with fees to treasury and burn
-    ///      reserve; update order/milestone state; store the receipt; emit MilestoneSettled; if no
-    ///      milestone is left PENDING and at least one settled, mark the order COMPLETED.
+    ///      On PASS, in this order:
+    ///        1. compute the fee from the terms fixed at funding (FeeRouter.computeFee: base =
+    ///           tranche, the order's rate, the milestone's per-tranche cap, the order's cumulative
+    ///           cap, orderTotal, feesCharged); revert InvalidFeeQuote if it does not add up;
+    ///        2. write ALL state of this contract: milestone SETTLED with its record, receipt id,
+    ///           fee, treasury share and time; the receipt pointer; the order's feesCharged and
+    ///           counters; order COMPLETED if no milestone is left PENDING;
+    ///        3. only then ask EDSD to release the lock, with the two fee shares going to the
+    ///           treasury and the burn reserve; revert ReleaseMismatch if the net differs;
+    ///        4. emit MilestoneSettled, and OrderCompleted if the order completed.
+    ///      The call is atomic: a revert in step 3 undoes steps 1-2 and the gate's record.
+    ///      No receipt is stored: `getReceipt` rebuilds it from the milestone, the order and the
+    ///      gate's record, none of which can change after the settlement.
     function settle(
         bytes32 orderId,
         bytes32 milestoneId,
@@ -158,6 +231,12 @@ interface ITradeSettlement {
     ) external returns (bool settled, PoVTypes.Outcome outcome, bytes32 receiptId);
 
     // ─── Views ──────────────────────────────────────────────────────────────────
+    function OPERATOR_ROLE() external view returns (bytes32);
+    function PAUSER_ROLE() external view returns (bytes32);
+    /// @notice Most milestones an order can have (32).
+    function MAX_MILESTONES() external view returns (uint256);
+    /// @notice The PoV registry behind the gate; used to check schemas when an order is created.
+    function registry() external view returns (address);
     function appId() external view returns (bytes32);
     function gate() external view returns (address);
     function edsd() external view returns (address);
@@ -169,6 +248,15 @@ interface ITradeSettlement {
     function getOrder(bytes32 orderId) external view returns (Order memory);
     function getMilestone(bytes32 orderId, bytes32 milestoneId) external view returns (Milestone memory);
     function getMilestoneIds(bytes32 orderId) external view returns (bytes32[] memory);
+    /// @notice The fee terms of an order. `fixed_` is false, and both figures zero, until the
+    ///         order is funded; from then on they never change.
+    /// @return fixed_           true once `fundOrder` has copied the terms
+    /// @return rateBps          fee rate on each tranche, in basis points
+    /// @return cumulativeCapBps most the order pays in total, in basis points of its total value
+    function feeTermsOf(bytes32 orderId) external view returns (bool fixed_, uint16 rateBps, uint16 cumulativeCapBps);
+    /// @notice The most the fee of one milestone can be (EDSD, 6 decimals), fixed at funding;
+    ///         zero until the order is funded and for an unknown milestone.
+    function trancheFeeCapOf(bytes32 orderId, bytes32 milestoneId) external view returns (uint256);
     /// @notice The receipt of a settled milestone; all zero for an unknown id. `povHash` is read
     ///         from the PoV record that released the milestone.
     function getReceipt(bytes32 receiptId) external view returns (Receipt memory);

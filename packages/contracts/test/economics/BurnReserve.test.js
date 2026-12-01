@@ -18,6 +18,10 @@ const MAX_BUYBACK = u(1_000_000); // most EDSD one buyback may take in these tes
 const WINDOW = 7 * DAY; // time a buyback has to be closed or cancelled
 const MIN_WINDOW = HOUR;
 const MAX_WINDOW = 90 * DAY;
+// Limits that never bind in this file (they have their own: BurnReserveLimits.test.js).
+const PERIOD_CAP = ethers.MaxUint256;
+const PERIOD = 90 * DAY;
+const MIN_EDM_PER_EDSD = 1n; // 1 wei of EDM per whole EDSD
 const REF = id("buyback:2026-12");
 const PURCHASE = id("fills:2026-12");
 const REASON = id("off-ramp rejected");
@@ -58,8 +62,14 @@ describe("BurnReserve", function () {
       admin.address,
       ADMIN_DELAY,
       MAX_BUYBACK,
-      WINDOW
+      WINDOW,
+      PERIOD_CAP,
+      PERIOD
     );
+    // The price bound must be set before anything can be opened. Most of this file is about the
+    // mechanics, so it uses the weakest bound there is; the bound itself is tested in
+    // BurnReserveLimits.test.js.
+    await reserve.connect(admin).setMinEdmPerEdsd(MIN_EDM_PER_EDSD);
     const sink = await ethers.getContractAt("EdmSink", await reserve.sink());
     const OPERATOR_ROLE = await reserve.OPERATOR_ROLE();
     const PAUSER_ROLE = await reserve.PAUSER_ROLE();
@@ -157,7 +167,12 @@ describe("BurnReserve", function () {
         openIds.push(i);
         expect(b.resolvedAt).to.equal(0n);
       } else if (Number(b.state) === State.CLOSED) {
-        sClosed += b.edsdAmount;
+        sClosed += b.edsdCovered;
+        sCancelled += b.edsdAmount - b.edsdCovered; // the part returned by the close that reached the cap
+        expect(b.edsdCovered <= b.edsdAmount).to.equal(true);
+        if (b.edmBurned === b.edmBought) expect(b.edsdCovered).to.equal(b.edsdAmount);
+        else expect(b.edsdCovered).to.equal((b.edsdAmount * b.edmBurned) / b.edmBought);
+        expect(b.edmBought >= (await r.minEdmFor(b.edsdAmount)), label + " price bound").to.equal(true);
         sBurned += b.edmBurned;
         expect(b.edmBurned <= b.edmBought).to.equal(true);
         expect(b.priceE18).to.equal((b.edsdAmount * 10n ** 30n) / b.edmBought);
@@ -165,11 +180,12 @@ describe("BurnReserve", function () {
         expect(Number(b.state)).to.equal(State.CANCELLED);
         sCancelled += b.edsdAmount;
         expect(b.edmBurned).to.equal(0n);
+        expect(b.edsdCovered).to.equal(0n);
       }
     }
     expect(outstanding, label + " Σ open").to.equal(sOpen);
     expect(covered, label + " Σ closed").to.equal(sClosed);
-    expect(returned, label + " Σ cancelled").to.equal(sCancelled);
+    expect(returned, label + " Σ cancelled + returned by the capped close").to.equal(sCancelled);
     expect(burned, label + " Σ burned").to.equal(sBurned + stray);
     expect(overdue, label + " Σ overdue").to.equal(sOverdue);
     expect(overdue <= outstanding, label + " overdue is part of outstanding").to.equal(true);
@@ -224,19 +240,19 @@ describe("BurnReserve", function () {
       const edsd = await f.edsd.getAddress();
       const edm = await f.edm.getAddress();
       const Z = ethers.ZeroAddress;
-      await expect(F.deploy(Z, edm, f.admin.address, 0, MAX_BUYBACK, WINDOW)).to.be.revertedWithCustomError(F, "ZeroAddress");
-      await expect(F.deploy(edsd, Z, f.admin.address, 0, MAX_BUYBACK, WINDOW)).to.be.revertedWithCustomError(F, "ZeroAddress");
-      await expect(F.deploy(edsd, edm, Z, 0, MAX_BUYBACK, WINDOW)).to.be.revertedWithCustomError(F, "AccessControlInvalidDefaultAdmin");
-      await expect(F.deploy(edsd, edsd, f.admin.address, 0, MAX_BUYBACK, WINDOW)).to.be.revertedWithCustomError(F, "InvalidRecipient");
-      await expect(F.deploy(f.stranger.address, edm, f.admin.address, 0, MAX_BUYBACK, WINDOW))
+      await expect(F.deploy(Z, edm, f.admin.address, 0, MAX_BUYBACK, WINDOW, PERIOD_CAP, PERIOD)).to.be.revertedWithCustomError(F, "ZeroAddress");
+      await expect(F.deploy(edsd, Z, f.admin.address, 0, MAX_BUYBACK, WINDOW, PERIOD_CAP, PERIOD)).to.be.revertedWithCustomError(F, "ZeroAddress");
+      await expect(F.deploy(edsd, edm, Z, 0, MAX_BUYBACK, WINDOW, PERIOD_CAP, PERIOD)).to.be.revertedWithCustomError(F, "AccessControlInvalidDefaultAdmin");
+      await expect(F.deploy(edsd, edsd, f.admin.address, 0, MAX_BUYBACK, WINDOW, PERIOD_CAP, PERIOD)).to.be.revertedWithCustomError(F, "InvalidRecipient");
+      await expect(F.deploy(f.stranger.address, edm, f.admin.address, 0, MAX_BUYBACK, WINDOW, PERIOD_CAP, PERIOD))
         .to.be.revertedWithCustomError(F, "NotAContract").withArgs(f.stranger.address);
-      await expect(F.deploy(edsd, f.stranger.address, f.admin.address, 0, MAX_BUYBACK, WINDOW))
+      await expect(F.deploy(edsd, f.stranger.address, f.admin.address, 0, MAX_BUYBACK, WINDOW, PERIOD_CAP, PERIOD))
         .to.be.revertedWithCustomError(F, "NotAContract").withArgs(f.stranger.address);
       // tokens swapped: EDM where EDSD belongs
-      await expect(F.deploy(edm, edsd, f.admin.address, 0, MAX_BUYBACK, WINDOW))
+      await expect(F.deploy(edm, edsd, f.admin.address, 0, MAX_BUYBACK, WINDOW, PERIOD_CAP, PERIOD))
         .to.be.revertedWithCustomError(F, "WrongDecimals").withArgs(edm, 6, 18);
       const edm6 = await (await ethers.getContractFactory("MockOddEDM")).deploy(6);
-      await expect(F.deploy(edsd, await edm6.getAddress(), f.admin.address, 0, MAX_BUYBACK, WINDOW))
+      await expect(F.deploy(edsd, await edm6.getAddress(), f.admin.address, 0, MAX_BUYBACK, WINDOW, PERIOD_CAP, PERIOD))
         .to.be.revertedWithCustomError(F, "WrongDecimals").withArgs(await edm6.getAddress(), 18, 6);
     });
 
@@ -246,16 +262,16 @@ describe("BurnReserve", function () {
       const edsd = await f.edsd.getAddress();
       const edm = await f.edm.getAddress();
       const a = f.admin.address;
-      await expect(F.deploy(edsd, edm, a, 0, 0, WINDOW)).to.be.revertedWithCustomError(F, "ZeroAmount");
+      await expect(F.deploy(edsd, edm, a, 0, 0, WINDOW, PERIOD_CAP, PERIOD)).to.be.revertedWithCustomError(F, "ZeroAmount");
       for (const w of [0, 1, MIN_WINDOW - 1, MAX_WINDOW + 1, 365 * DAY]) {
-        await expect(F.deploy(edsd, edm, a, 0, MAX_BUYBACK, w))
+        await expect(F.deploy(edsd, edm, a, 0, MAX_BUYBACK, w, PERIOD_CAP, PERIOD))
           .to.be.revertedWithCustomError(F, "InvalidBuybackWindow").withArgs(w, MIN_WINDOW, MAX_WINDOW);
       }
       // The two ends of the range, and the smallest bound, deploy.
-      const low = await F.deploy(edsd, edm, a, 0, 1, MIN_WINDOW);
+      const low = await F.deploy(edsd, edm, a, 0, 1, MIN_WINDOW, PERIOD_CAP, PERIOD);
       expect(await low.maxBuybackAmount()).to.equal(1n);
       expect(await low.buybackWindow()).to.equal(BigInt(MIN_WINDOW));
-      const high = await F.deploy(edsd, edm, a, 0, MAX, MAX_WINDOW);
+      const high = await F.deploy(edsd, edm, a, 0, MAX, MAX_WINDOW, PERIOD_CAP, PERIOD);
       expect(await high.maxBuybackAmount()).to.equal(MAX);
       expect(await high.buybackWindow()).to.equal(BigInt(MAX_WINDOW));
     });
@@ -375,8 +391,10 @@ describe("BurnReserve", function () {
       const t = await h.deployFixture();
       const edm = await (await ethers.getContractFactory("MockBridgedEDM")).deploy(t.recipient.address);
       const reserve = await (await ethers.getContractFactory("BurnReserve")).deploy(
-        await t.edsd.getAddress(), await edm.getAddress(), t.admin.address, ADMIN_DELAY, MAX_BUYBACK, WINDOW
+        await t.edsd.getAddress(), await edm.getAddress(), t.admin.address, ADMIN_DELAY, MAX_BUYBACK, WINDOW,
+        PERIOD_CAP, PERIOD
       );
+      await reserve.connect(t.admin).setMinEdmPerEdsd(MIN_EDM_PER_EDSD);
       const reserveAddr = await reserve.getAddress();
       await t.settlement.connect(t.admin).setBurnReserve(reserveAddr);
       expect(await t.settlement.burnReserve()).to.equal(reserveAddr);
@@ -651,7 +669,11 @@ describe("BurnReserve", function () {
       await close(f, 1, BURN_CAP - e(1));
       const before = await f.edm.balanceOf(f.operator.address);
       const supply = await f.edm.totalSupply();
-      await expect(close(f, 2, e(5))).to.emit(f.reserve, "SupplyFloorReached").withArgs(2n, e(1), e(4), BURN_CAP);
+      // Only 1 of the 5 EDM fits: 20 of the 100 EDSD are covered, the operator returns the other 80.
+      await f.edsd.connect(f.offRamp).transfer(f.operator.address, u(80));
+      const tx = close(f, 2, e(5));
+      await expect(tx).to.emit(f.reserve, "SupplyFloorReached").withArgs(2n, e(1), e(4), BURN_CAP);
+      await expect(tx).to.emit(f.reserve, "BuybackRemainderReturned").withArgs(2n, f.operator.address, u(80));
       expect(await f.edm.balanceOf(f.operator.address)).to.equal(before - e(1));
       expect(await f.edm.totalSupply()).to.equal(supply - e(1));
       expect(await f.reserve.totalEdmDestroyedInSupply()).to.equal(BURN_CAP);
@@ -834,18 +856,22 @@ describe("BurnReserve", function () {
       await checkIdentities(f);
     });
 
-    it("a close that crosses the cap burns only the remainder and leaves the rest with the operator", async function () {
+    it("a close that crosses the cap burns only the remainder, covers the EDSD pro rata and takes the rest of the EDSD back", async function () {
       const f = await loadFixture(nearCap);
       await open(f, u(1000));
       await open(f, u(500));
       await close(f, 1, BURN_CAP - e(1));
 
+      // 1 of the 5 EDM fits under the cap: 100 of the 500 EDSD are covered, 400 must come back.
+      await f.edsd.connect(f.offRamp).transfer(f.operator.address, u(400));
       const before = await f.edm.balanceOf(f.operator.address);
       expect(await f.reserve.connect(f.operator).closeBuyback.staticCall(2, e(5), PURCHASE)).to.equal(e(1));
       const tx = await close(f, 2, e(5));
       // price is the purchase price: 500 EDSD for the 5 EDM bought = 100 per EDM
       await expect(tx).to.emit(f.reserve, "BuybackClosed")
-        .withArgs(2n, f.operator.address, u(500), e(5), e(1), e(100), PURCHASE, false, false);
+        .withArgs(2n, f.operator.address, u(100), e(5), e(1), e(100), PURCHASE, false, false);
+      await expect(tx).to.emit(f.reserve, "BuybackRemainderReturned").withArgs(2n, f.operator.address, u(400));
+      await expect(tx).to.changeTokenBalances(f.edsd, [f.operator, f.reserve], [-u(400), u(400)]);
       await expect(tx).to.emit(f.reserve, "SupplyFloorReached").withArgs(2n, e(1), e(4), BURN_CAP);
       expect(await f.edm.balanceOf(f.operator.address)).to.equal(before - e(1));
       expect(await f.edm.balanceOf(await f.reserve.getAddress())).to.equal(0n);
@@ -855,9 +881,13 @@ describe("BurnReserve", function () {
       expect(b.edmBought).to.equal(e(5));
       expect(b.edmBurned).to.equal(e(1));
       expect(b.priceE18).to.equal(e(100));
+      expect(b.edsdAmount).to.equal(u(500));
+      expect(b.edsdCovered).to.equal(u(100));
       expect(await f.reserve.totalEdmBurned()).to.equal(BURN_CAP);
       expect(await f.reserve.burnedBalance()).to.equal(BURN_CAP);
-      expect(await f.reserve.totalEdsdCovered()).to.equal(u(1500));
+      expect(await f.reserve.totalEdsdCovered()).to.equal(u(1100));
+      expect(await f.reserve.totalEdsdReturned()).to.equal(u(400));
+      expect(await f.reserve.edsdOutstanding()).to.equal(0n);
       await checkIdentities(f);
     });
 
@@ -867,6 +897,7 @@ describe("BurnReserve", function () {
       await open(f, u(500));
       await close(f, 1, BURN_CAP - e(1));
       await f.edm.connect(f.operator).approve(await f.reserve.getAddress(), e(1));
+      await f.edsd.connect(f.offRamp).transfer(f.operator.address, u(400)); // the uncovered EDSD comes back
       await close(f, 2, e(5));
       expect(await f.reserve.totalEdmBurned()).to.equal(BURN_CAP);
     });
@@ -1448,7 +1479,7 @@ describe("BurnReserve", function () {
         "acceptDefaultAdminTransfer", "beginDefaultAdminTransfer", "burnStray", "cancelBuyback",
         "cancelDefaultAdminTransfer", "changeDefaultAdminDelay", "closeBuyback", "grantRole", "openBuyback",
         "pause", "renounceRole", "revokeRole", "rollbackDefaultAdminDelay", "setBuybackWindow",
-        "setMaxBuybackAmount", "sweepAfterCap", "unpause",
+        "setMaxBuybackAmount", "setMinEdmPerEdsd", "setPeriodLimit", "sweepAfterCap", "unpause",
       ]);
     });
   });
@@ -1496,7 +1527,7 @@ describe("BurnReserve", function () {
       await expect(r.impliedPrice(2n ** 160n, 1n)).to.be.reverted;
     });
 
-    it("a 1-unit buyback closed with the whole cap, and a huge buyback closed with 1 wei, both record a non-zero price", async function () {
+    it("a 1-unit buyback closed with the whole cap, and a huge buyback closed with the least EDM the bound allows, both record a non-zero price", async function () {
       const f = await loadFixture(deployBridged);
       await f.mintEdm(f.operator, BURN_CAP);
       const HUGE = 10n ** 30n; // 1e24 EDSD
@@ -1505,13 +1536,17 @@ describe("BurnReserve", function () {
       await open(f, HUGE);
       await open(f, 1n);
 
-      await close(f, 1, 1n);
-      expect((await f.reserve.getBuyback(1)).priceE18).to.equal(HUGE * 10n ** 30n);
-      expect(await f.reserve.totalEdmBurned()).to.equal(1n);
+      // The weakest bound there is (1 wei of EDM per whole EDSD) still asks 1e24 wei for 1e24 EDSD.
+      const least = HUGE / 10n ** 6n;
+      expect(await f.reserve.minEdmFor(HUGE)).to.equal(least);
+      await expect(close(f, 1, 1n)).to.be.revertedWithCustomError(f.reserve, "PriceAboveBound").withArgs(1n, least);
+      await close(f, 1, least);
+      expect((await f.reserve.getBuyback(1)).priceE18).to.equal(10n ** 36n); // 1e18 EDSD per EDM
+      expect(await f.reserve.totalEdmBurned()).to.equal(least);
 
-      await close(f, 2, BURN_CAP - 1n); // exactly reaches the cap
-      expect((await f.reserve.getBuyback(2)).priceE18).to.equal(price(1n, BURN_CAP - 1n));
-      expect((await f.reserve.getBuyback(2)).priceE18).to.equal(2500n);
+      await close(f, 2, BURN_CAP - least); // exactly reaches the cap
+      expect((await f.reserve.getBuyback(2)).priceE18).to.equal(price(1n, BURN_CAP - least));
+      expect((await f.reserve.getBuyback(2)).priceE18).to.equal(2506n);
       expect(await f.reserve.burnCapReached()).to.equal(true);
       await checkIdentities(f);
     });
@@ -1546,13 +1581,13 @@ describe("BurnReserve", function () {
       const cancelled = await r.queryFilter(r.filters.BuybackCancelled());
       const sum = (xs, k) => xs.reduce((a, x) => a + x.args[k], 0n);
       expect(sum(opened, "edsdAmount")).to.equal(await r.totalEdsdWithdrawn());
-      expect(sum(closed, "edsdAmount")).to.equal(await r.totalEdsdCovered());
+      expect(sum(closed, "edsdCovered")).to.equal(await r.totalEdsdCovered());
       expect(sum(cancelled, "edsdAmount")).to.equal(await r.totalEdsdReturned());
       const stray = await r.queryFilter(r.filters.StrayBurned());
       expect(sum(closed, "edmBurned") + sum(stray, "edmBurned")).to.equal(await r.totalEdmBurned());
       expect(sum(stray, "edmBurned")).to.equal(await r.totalEdmBurnedStray());
       for (const ev of opened) expect((await r.getBuyback(ev.args.id)).dueAt).to.equal(ev.args.dueAt);
-      expect(sum(opened, "edsdAmount") - sum(closed, "edsdAmount") - sum(cancelled, "edsdAmount"))
+      expect(sum(opened, "edsdAmount") - sum(closed, "edsdCovered") - sum(cancelled, "edsdAmount"))
         .to.equal(await r.edsdOutstanding());
       // average price actually paid: 4,500 EDSD for 17,000 EDM
       expect(await r.impliedPrice(await r.totalEdsdCovered(), (await r.totalEdmBurned()) - (await r.totalEdmBurnedStray())))

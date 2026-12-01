@@ -10,6 +10,7 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IBurnReserve} from "../interfaces/IBurnReserve.sol";
+import {PermanentAdmin} from "../settlement/PermanentAdmin.sol";
 
 /// @title EdmSink — where bridged EDM goes to die
 /// @notice A bridged token (OP Stack `OptimismMintableERC20`) can be burned only by the bridge,
@@ -49,27 +50,63 @@ contract EdmSink {
 ///    both dropped by exactly the amount. If the tokens are still here untouched, they go to
 ///    the sink. Any other outcome reverts.
 ///  - Cap. `totalEdmBurned` never exceeds BURN_CAP. The close that reaches it burns only what
-///    still fits and pulls only that. Afterwards nothing can be opened or closed; buybacks
+///    still fits and pulls only that EDM; it covers the buyback's EDSD in the same proportion
+///    (edsdAmount x edmBurned / edmBought, rounded down) and pulls the uncovered EDSD back from
+///    the caller in the same call. Afterwards nothing can be opened or closed; buybacks
 ///    still OPEN at that moment can only be cancelled (their EDSD returned), and the admin can
 ///    move the reserve's EDSD to the treasury.
 ///  - Stray EDM. EDM sent to the reserve directly (not through a close) is not pulled by any
 ///    close and would sit here for ever. `burnStray`, callable by anyone, destroys it by the
 ///    same path as a close and counts it separately (`totalEdmBurnedStray`). It covers no EDSD.
-///  - Trust. The operator is trusted with the EDSD between open and close: nothing on-chain
-///    forces it to come back with EDM, or checks the price. What the contract guarantees is
-///    that every unit taken out is visible as outstanding until it is covered or returned;
-///    that at most MAX_OPEN_BUYBACKS buybacks are outstanding at once; that no single buyback
-///    exceeds `maxBuybackAmount`; and that a buyback not closed or cancelled by its deadline
-///    (`dueAt`) blocks every further withdrawal until it is. So what the operator can hold at
-///    any moment is at most MAX_OPEN_BUYBACKS x maxBuybackAmount, and it cannot keep taking
-///    while something is late.
+///  - Trust: what a compromised operator can do, and no more. Nothing on-chain can force an
+///    operator to come back, and there is no price oracle; the contract bounds the damage with
+///    four limits set by the admin (see IBurnReserve L-1 … L-6):
+///      periodCap / periodLength  EDSD that all opens together may take out in any span of
+///                                `periodLength` seconds. Counted when a buyback is OPENED and
+///                                never given back by closing or cancelling it, so EDSD cannot be
+///                                cycled through cancel-and-reopen to keep it out for ever.
+///      maxBuybackAmount          one buyback; never above periodCap.
+///      buybackWindow             deadline of a buyback; never above periodLength. Once a
+///                                buyback is overdue nothing more can be opened.
+///      minEdmPerEdsd             the price bound: a close must declare, and burn, at least this
+///                                much EDM per EDSD taken, else it reverts. Until the admin sets
+///                                it no buyback can be opened.
+///    Every EDSD that leaves therefore ends in exactly one of three ways:
+///      (1) covered by a close that burned EDM at no worse than the bound price in force at
+///          the close;
+///      (2) returned in full by a cancel (or, for the one close that reaches BURN_CAP, the part
+///          of the EDSD whose EDM no longer fits under the cap is returned in the same call);
+///      (3) still outstanding, i.e. kept by the operator.
+///    Worst case, with the limits unchanged:
+///      - by trading at a bad price: in any `periodLength` seconds the operator takes out at
+///        most `periodCap` EDSD and must burn at least periodCap x minEdmPerEdsd EDM for it.
+///        Its gain per period is at most periodCap x (1 − bound price / market price): the gap
+///        between the admin's bound and the market, never the whole amount;
+///      - by not coming back: `edsdOutstanding()` never exceeds `periodCap` (every OPEN buyback
+///        that is not overdue was opened within the last buybackWindow <= periodLength seconds,
+///        and once one is overdue nothing more opens). So it can walk away with at most
+///        `periodCap`, once; after that the reserve stays closed for withdrawals until an
+///        operator returns that EDSD with `cancelBuyback` or covers it with `closeBuyback`.
+///    The admin (not the operator) can change the limits, including the bound for buybacks
+///    already open; the admin is trusted and must be a multisig.
+///  - EDSD paused. `openBuyback`, `cancelBuyback` and `sweepAfterCap` move EDSD and revert while
+///    the EDSD token is paused; `closeBuyback` (except the close that reaches the cap and has
+///    EDSD to return) and `burnStray` move only EDM and keep working. The deadline clock does
+///    NOT stop during an EDSD pause: a buyback can become overdue while it cannot be cancelled.
+///    That is accepted, and harmless to the operator, because being overdue has exactly two
+///    effects: it blocks `openBuyback`, which the EDSD pause blocks anyway, and it sets the
+///    `late` flag of the eventual close or cancel event. There is no penalty attached, and the
+///    buyback can be resolved normally as soon as EDSD is unpaused. (Stopping the clock would
+///    need the history of EDSD's pauses, which EDSD does not keep; a monitor that sees `late`
+///    should compare the buyback's `dueAt` with the EDSD `Paused` / `Unpaused` events.)
 ///  - Pause. PAUSER_ROLE can stop `openBuyback` (no EDSD leaves); closing, cancelling, burning
 ///    stray EDM and sweeping stay available, so a pause never traps money outside. Only the
 ///    admin unpauses.
-///  - Not upgradeable. The admin (two-step handover, OpenZeppelin
-///    AccessControlDefaultAdminRules) grants and revokes OPERATOR_ROLE and PAUSER_ROLE, sets
-///    the two bounds, unpauses and sweeps after the cap.
-contract BurnReserve is IBurnReserve, AccessControlDefaultAdminRules, Pausable, ReentrancyGuard {
+///  - Not upgradeable. The admin (two-step handover with a delay, OpenZeppelin
+///    AccessControlDefaultAdminRules; it cannot be renounced or handed to the zero address)
+///    grants and revokes OPERATOR_ROLE and PAUSER_ROLE with immediate effect, sets the limits,
+///    unpauses and sweeps after the cap. The deployment must hold it in a multisig.
+contract BurnReserve is IBurnReserve, PermanentAdmin, Pausable, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
     /// @notice May open, close and cancel buybacks.
@@ -87,6 +124,16 @@ contract BurnReserve is IBurnReserve, AccessControlDefaultAdminRules, Pausable, 
     uint64 public constant MIN_BUYBACK_WINDOW = 1 hours;
     uint64 public constant MAX_BUYBACK_WINDOW = 90 days;
 
+    /// @notice Shortest and longest period the admin can give the period cap.
+    uint64 public constant MIN_PERIOD = 1 hours;
+    uint64 public constant MAX_PERIOD = 365 days;
+
+    /// @notice Buybacks that can be opened within one period (bounds the cost of counting them).
+    uint256 public constant MAX_BUYBACKS_PER_PERIOD = 64;
+
+    /// @notice One whole EDSD in base units: the unit `minEdmPerEdsd` is expressed per.
+    uint256 public constant EDSD_UNIT = 1e6;
+
     /// @notice Scale of every price in this contract: a price is EDSD per 1 whole EDM, as a
     ///         fixed-point number with 18 decimals. 1 EDM bought for 0.25 EDSD → 0.25e18.
     uint256 public constant PRICE_SCALE = 1e18;
@@ -97,12 +144,12 @@ contract BurnReserve is IBurnReserve, AccessControlDefaultAdminRules, Pausable, 
     ///      PRICE_FACTOR = PRICE_SCALE × 10^(EDM_DECIMALS − EDSD_DECIMALS).
     uint256 private constant PRICE_FACTOR = 1e30;
 
-    /// @notice The settlement dollar the reserve accumulates (6 decimals).
+    /// @inheritdoc IBurnReserve
     IERC20 public immutable edsd;
-    /// @notice The EDM token on this chain (18 decimals).
+    /// @inheritdoc IBurnReserve
     IERC20 public immutable edm;
-    /// @notice The sink deployed by this contract for EDM that cannot be burned in supply.
-    EdmSink public immutable sink;
+    /// @inheritdoc IBurnReserve
+    address public immutable sink;
 
     uint256 private _totalWithdrawn;
     uint256 private _totalCovered;
@@ -116,6 +163,12 @@ contract BurnReserve is IBurnReserve, AccessControlDefaultAdminRules, Pausable, 
     uint256 public maxBuybackAmount;
     /// @inheritdoc IBurnReserve
     uint64 public buybackWindow;
+    /// @inheritdoc IBurnReserve
+    uint64 public periodLength;
+    /// @inheritdoc IBurnReserve
+    uint256 public periodCap;
+    /// @inheritdoc IBurnReserve
+    uint256 public minEdmPerEdsd;
 
     uint256 private _buybackCount;
     mapping(uint256 id => Buyback) private _buybacks;
@@ -127,16 +180,24 @@ contract BurnReserve is IBurnReserve, AccessControlDefaultAdminRules, Pausable, 
     /// @param edm_       the EDM token on this chain (must be a contract with 18 decimals)
     /// @param admin      receives DEFAULT_ADMIN_ROLE (grants OPERATOR_ROLE, sweeps after the cap)
     /// @param adminDelay seconds a handover of the admin role must wait before it can be accepted
-    /// @param maxBuybackAmount_ most EDSD (6 decimals) one buyback may take out; not zero
+    /// @param maxBuybackAmount_ most EDSD (6 decimals) one buyback may take out; not zero, at
+    ///                          most `periodCap_`
     /// @param buybackWindow_    seconds a buyback has to be closed or cancelled;
-    ///                          MIN_BUYBACK_WINDOW..MAX_BUYBACK_WINDOW
+    ///                          MIN_BUYBACK_WINDOW..MAX_BUYBACK_WINDOW, at most `periodLength_`
+    /// @param periodCap_        most EDSD (6 decimals) all buybacks opened within any
+    ///                          `periodLength_` seconds may take out together; not zero
+    /// @param periodLength_     length of that period in seconds; MIN_PERIOD..MAX_PERIOD
+    /// @dev The price bound (`minEdmPerEdsd`) is NOT set here: it starts at zero, and until the
+    ///      admin calls `setMinEdmPerEdsd` no buyback can be opened.
     constructor(
         address edsd_,
         address edm_,
         address admin,
         uint48 adminDelay,
         uint256 maxBuybackAmount_,
-        uint64 buybackWindow_
+        uint64 buybackWindow_,
+        uint256 periodCap_,
+        uint64 periodLength_
     ) AccessControlDefaultAdminRules(adminDelay, admin) {
         // (a zero `admin` is rejected by AccessControlDefaultAdminRules)
         if (edsd_ == address(0) || edm_ == address(0)) revert ZeroAddress();
@@ -145,7 +206,8 @@ contract BurnReserve is IBurnReserve, AccessControlDefaultAdminRules, Pausable, 
         _checkToken(edm_, EDM_DECIMALS);
         edsd = IERC20(edsd_);
         edm = IERC20(edm_);
-        sink = new EdmSink(IERC20(edm_));
+        sink = address(new EdmSink(IERC20(edm_)));
+        _setPeriodLimit(periodCap_, periodLength_);
         _setMaxBuybackAmount(maxBuybackAmount_);
         _setBuybackWindow(buybackWindow_);
     }
@@ -165,11 +227,18 @@ contract BurnReserve is IBurnReserve, AccessControlDefaultAdminRules, Pausable, 
         if (to == address(this) || to == address(edsd)) revert InvalidRecipient(to);
         if (ref == bytes32(0)) revert ZeroReference();
         if (_totalEdmBurned == BURN_CAP) revert BurnCapReached();
+        // No price bound, no buyback: a close could not be held to any price.
+        if (minEdmPerEdsd == 0) revert PriceBoundNotSet();
         if (edsdAmount > maxBuybackAmount) revert BuybackTooLarge(edsdAmount, maxBuybackAmount);
         // Nothing more leaves while any buyback is past its deadline.
         uint256 overdueId = _firstOverdue();
         if (overdueId != 0) revert BuybackOverdue(overdueId);
         if (_openIds.length >= MAX_OPEN_BUYBACKS) revert TooManyOpenBuybacks(MAX_OPEN_BUYBACKS);
+        // The period cap counts every buyback OPENED in the last `periodLength` seconds, whatever
+        // became of it since: closing or cancelling one gives nothing back.
+        (uint256 used, uint256 opened) = _periodUsage();
+        if (opened >= MAX_BUYBACKS_PER_PERIOD) revert TooManyBuybacksInPeriod(MAX_BUYBACKS_PER_PERIOD);
+        if (used + edsdAmount > periodCap) revert PeriodCapExceeded(used, edsdAmount, periodCap);
         uint256 available = edsd.balanceOf(address(this));
         if (edsdAmount > available) revert InsufficientReserve(available, edsdAmount);
 
@@ -204,10 +273,24 @@ contract BurnReserve is IBurnReserve, AccessControlDefaultAdminRules, Pausable, 
         uint256 capacity = BURN_CAP - _totalEdmBurned;
         if (capacity == 0) revert BurnCapReached();
 
-        edmBurned = edmAmount > capacity ? capacity : edmAmount;
         uint256 edsdAmount = b.edsdAmount;
-        // The price is the purchase price: all the EDSD for all the EDM bought, even if the
-        // cap lets only part of that EDM burn.
+        // The price bound: at least `minEdmPerEdsd` EDM for every EDSD taken out (rounded up).
+        uint256 minEdm = minEdmFor(edsdAmount);
+        if (edmAmount < minEdm) revert PriceAboveBound(edmAmount, minEdm);
+
+        // Normally everything declared is burned and all the EDSD is covered. The one close that
+        // reaches the cap burns only what still fits; the EDSD is then covered in the same
+        // proportion and the rest must come back with this call, so that no EDSD is ever covered
+        // by EDM that was not burned.
+        edmBurned = edmAmount;
+        uint256 edsdCovered = edsdAmount;
+        uint256 edsdBack;
+        if (edmAmount > capacity) {
+            edmBurned = capacity;
+            edsdCovered = Math.mulDiv(edsdAmount, capacity, edmAmount);
+            edsdBack = edsdAmount - edsdCovered;
+        }
+        // The price is the purchase price: all the EDSD for all the EDM bought.
         uint256 priceE18 = impliedPrice(edsdAmount, edmAmount);
         bool late = block.timestamp > b.dueAt;
 
@@ -215,10 +298,12 @@ contract BurnReserve is IBurnReserve, AccessControlDefaultAdminRules, Pausable, 
         b.resolvedAt = uint64(block.timestamp);
         b.edmBought = edmAmount;
         b.edmBurned = edmBurned;
+        b.edsdCovered = edsdCovered;
         b.priceE18 = priceE18;
         b.resolveRef = purchaseRef;
         _removeOpen(id);
-        _totalCovered += edsdAmount;
+        _totalCovered += edsdCovered;
+        _totalReturned += edsdBack;
         _totalEdmBurned += edmBurned;
 
         // Pull exactly what is burned, then destroy it. EDM that was already sitting here
@@ -231,10 +316,14 @@ contract BurnReserve is IBurnReserve, AccessControlDefaultAdminRules, Pausable, 
         if (!destroyedInSupply) _totalEdmSunk += edmBurned;
 
         emit BuybackClosed(
-            id, msg.sender, edsdAmount, edmAmount, edmBurned, priceE18, purchaseRef, destroyedInSupply, late
+            id, msg.sender, edsdCovered, edmAmount, edmBurned, priceE18, purchaseRef, destroyedInSupply, late
         );
         if (_totalEdmBurned == BURN_CAP) {
             emit SupplyFloorReached(id, edmBurned, edmAmount - edmBurned, BURN_CAP);
+        }
+        if (edsdBack != 0) {
+            emit BuybackRemainderReturned(id, msg.sender, edsdBack);
+            _pullEdsd(edsdBack);
         }
     }
 
@@ -253,10 +342,7 @@ contract BurnReserve is IBurnReserve, AccessControlDefaultAdminRules, Pausable, 
 
         emit BuybackCancelled(id, msg.sender, edsdAmount, reason, late);
 
-        uint256 before = edsd.balanceOf(address(this));
-        edsd.safeTransferFrom(msg.sender, address(this), edsdAmount);
-        uint256 got = edsd.balanceOf(address(this)) - before;
-        if (got != edsdAmount) revert TransferMismatch(address(edsd), edsdAmount, got);
+        _pullEdsd(edsdAmount);
     }
 
     // ─── Anyone ─────────────────────────────────────────────────────────────────
@@ -305,6 +391,18 @@ contract BurnReserve is IBurnReserve, AccessControlDefaultAdminRules, Pausable, 
     /// @inheritdoc IBurnReserve
     function setBuybackWindow(uint64 newWindow) external onlyRole(DEFAULT_ADMIN_ROLE) {
         _setBuybackWindow(newWindow);
+    }
+
+    /// @inheritdoc IBurnReserve
+    function setPeriodLimit(uint256 newCap, uint64 newLength) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        _setPeriodLimit(newCap, newLength);
+    }
+
+    /// @inheritdoc IBurnReserve
+    function setMinEdmPerEdsd(uint256 newMin) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        if (newMin == 0) revert ZeroAmount();
+        emit MinEdmPerEdsdSet(minEdmPerEdsd, newMin);
+        minEdmPerEdsd = newMin;
     }
 
     /// @inheritdoc IBurnReserve
@@ -360,6 +458,23 @@ contract BurnReserve is IBurnReserve, AccessControlDefaultAdminRules, Pausable, 
     }
 
     /// @inheritdoc IBurnReserve
+    function withdrawnInPeriod() external view returns (uint256 used) {
+        (used,) = _periodUsage();
+    }
+
+    /// @inheritdoc IBurnReserve
+    function periodAllowance() external view returns (uint256) {
+        (uint256 used, uint256 opened) = _periodUsage();
+        if (opened >= MAX_BUYBACKS_PER_PERIOD || used >= periodCap) return 0;
+        return periodCap - used;
+    }
+
+    /// @inheritdoc IBurnReserve
+    function minEdmFor(uint256 edsdAmount) public view returns (uint256) {
+        return Math.mulDiv(edsdAmount, minEdmPerEdsd, EDSD_UNIT, Math.Rounding.Ceil);
+    }
+
+    /// @inheritdoc IBurnReserve
     function totalEdmBurned() external view returns (uint256) {
         return _totalEdmBurned;
     }
@@ -391,7 +506,7 @@ contract BurnReserve is IBurnReserve, AccessControlDefaultAdminRules, Pausable, 
 
     /// @inheritdoc IBurnReserve
     function burnedBalance() external view returns (uint256) {
-        return edm.balanceOf(address(sink));
+        return edm.balanceOf(sink);
     }
 
     /// @inheritdoc IBurnReserve
@@ -475,8 +590,45 @@ contract BurnReserve is IBurnReserve, AccessControlDefaultAdminRules, Pausable, 
         delete _openIndexPlusOne[id];
     }
 
+    /// @dev EDSD opened in the last `periodLength` seconds (openedAt + periodLength >= now) and
+    ///      how many buybacks that is. Ids are issued in time order, so the scan runs backwards
+    ///      from the latest and stops at the first one that is too old. It also stops after
+    ///      MAX_BUYBACKS_PER_PERIOD entries (then `opened` equals that constant and `used` is a
+    ///      lower bound; `openBuyback` reverts in that case whatever the sum).
+    function _periodUsage() private view returns (uint256 used, uint256 opened) {
+        uint256 period = periodLength;
+        for (uint256 id = _buybackCount; id != 0 && opened < MAX_BUYBACKS_PER_PERIOD; --id) {
+            Buyback storage b = _buybacks[id];
+            if (uint256(b.openedAt) + period < block.timestamp) break;
+            used += b.edsdAmount;
+            ++opened;
+        }
+    }
+
+    /// @dev Take `amount` EDSD from the caller; the balance must grow by exactly that.
+    function _pullEdsd(uint256 amount) private {
+        uint256 before = edsd.balanceOf(address(this));
+        edsd.safeTransferFrom(msg.sender, address(this), amount);
+        uint256 got = edsd.balanceOf(address(this)) - before;
+        if (got != amount) revert TransferMismatch(address(edsd), amount, got);
+    }
+
+    function _setPeriodLimit(uint256 newCap, uint64 newLength) private {
+        if (newCap == 0) revert ZeroAmount();
+        if (newLength < MIN_PERIOD || newLength > MAX_PERIOD) {
+            revert InvalidPeriod(newLength, MIN_PERIOD, MAX_PERIOD);
+        }
+        // Keep the two relations: one buyback <= the period cap, deadline <= the period.
+        if (maxBuybackAmount > newCap) revert MaxBuybackAbovePeriodCap(maxBuybackAmount, newCap);
+        if (buybackWindow > newLength) revert WindowLongerThanPeriod(buybackWindow, newLength);
+        emit PeriodLimitSet(periodCap, periodLength, newCap, newLength);
+        periodCap = newCap;
+        periodLength = newLength;
+    }
+
     function _setMaxBuybackAmount(uint256 newMax) private {
         if (newMax == 0) revert ZeroAmount();
+        if (newMax > periodCap) revert MaxBuybackAbovePeriodCap(newMax, periodCap);
         emit MaxBuybackAmountSet(maxBuybackAmount, newMax);
         maxBuybackAmount = newMax;
     }
@@ -485,6 +637,7 @@ contract BurnReserve is IBurnReserve, AccessControlDefaultAdminRules, Pausable, 
         if (newWindow < MIN_BUYBACK_WINDOW || newWindow > MAX_BUYBACK_WINDOW) {
             revert InvalidBuybackWindow(newWindow, MIN_BUYBACK_WINDOW, MAX_BUYBACK_WINDOW);
         }
+        if (newWindow > periodLength) revert WindowLongerThanPeriod(newWindow, periodLength);
         emit BuybackWindowSet(buybackWindow, newWindow);
         buybackWindow = newWindow;
     }
@@ -514,7 +667,7 @@ contract BurnReserve is IBurnReserve, AccessControlDefaultAdminRules, Pausable, 
             return true;
         }
         if (balanceAfter != balanceBefore) revert BurnInconsistent();
-        edm.safeTransfer(address(sink), amount);
+        edm.safeTransfer(sink, amount);
         return false;
     }
 }

@@ -97,7 +97,7 @@ describe("PoVGate", function () {
       const domain = await domainOf(f.gate);
       expect(await f.gate.DOMAIN_SEPARATOR()).to.equal(ethers.TypedDataEncoder.hashDomain(domain));
       expect(await f.gate.ATTESTATION_TYPEHASH()).to.equal(
-        ethers.id("Attestation(bytes32 appId,bytes32 subject,bytes32 schemaId,bytes32 povHash,bytes32 factHash,bytes32 role,uint64 issuedAt,uint64 expiresAt)")
+        ethers.id("Attestation(bytes32 appId,bytes32 subject,bytes32 schemaId,bytes32 povHash,bytes32 factHash,bytes32 role,address consumer,uint64 issuedAt,uint64 expiresAt)")
       );
       // written out here on purpose: this string is the cross-network format, version 1
       expect(await f.gate.RECORD_TYPEHASH()).to.equal(
@@ -250,7 +250,8 @@ describe("PoVGate", function () {
       const mock = await (await ethers.getContractFactory("PoVConsumerMock")).deploy(await f.gate.getAddress());
       await f.registry.connect(f.ownerA).setConsumer(APP_A, await mock.getAddress(), true);
       const claim = makeClaim();
-      const atts = await standardAttestations(f, claim);
+      // signed for the consumer contract: it is the one that calls the gate
+      const atts = await standardAttestations(f, claim, { consumer: mock });
 
       // anyone may submit through the consumer
       await expect(mock.connect(f.stranger).submit(claim, atts)).to.emit(mock, "Verified");
@@ -526,9 +527,10 @@ describe("PoVGate", function () {
       await expectFail(f, claim, atts, Outcome.FAIL_REVOKED, "E_ATTESTOR_NOT_ACTIVE");
       expect(await counters(f.registry, APP_A, f.carrier)).to.deep.equal({ pass: 0n, fail: 1n, reversal: 0n });
       expect((await counters(f.registry, APP_A, f.inspector)).fail).to.equal(0n);
-      // reinstated → passes
+      // reinstated → what it signs from now on passes (what it signed while suspended does not:
+      // check 3g2 below)
       await f.registry.connect(f.ownerA).setAttestorStatus(APP_A, f.carrier.address, AttestorStatus.ACTIVE, "ok");
-      await expectPass(f, claim, atts);
+      await expectPass(f, claim, await standardAttestations(f, claim));
     });
 
     it("3c. attestor revoked by the application → FAIL_REVOKED / E_ATTESTOR_NOT_ACTIVE", async function () {
@@ -547,7 +549,7 @@ describe("PoVGate", function () {
       await expectFail(f, claim, atts, Outcome.FAIL_REVOKED, "E_ATTESTOR_NOT_ACTIVE");
       expect((await counters(f.registry, APP_A, f.inspector)).fail).to.equal(1n);
       await f.registry.connect(f.admin).setNetworkSuspended(f.inspector.address, false, "cleared");
-      await expectPass(f, claim, atts);
+      await expectPass(f, claim, await standardAttestations(f, claim));
     });
 
     it("3d. attestor signs as a role it does not hold → FAIL_SIG / E_ROLE_NOT_ASSIGNED (+1 fail)", async function () {
@@ -883,21 +885,49 @@ describe("PoVGate", function () {
       const f = await loadFixture(mirrored);
       const claim = makeClaim();
       const atts = await standardAttestations(f, claim);
-      const digest = await f.gate.attestationDigest(claim, ROLE_CARRIER, atts[1].issuedAt, atts[1].expiresAt);
+      const digest = await f.gate.attestationDigest(claim, ROLE_CARRIER, f.consumer.address, atts[1].issuedAt, atts[1].expiresAt);
       const signature = await f.carrier.signMessage(ethers.getBytes(digest));
       await expectFail(f, claim, [atts[0], { ...atts[1], signature }], Outcome.FAIL_SIG, "E_SIG_INVALID");
     });
 
-    it("neutrality: the same signed claim gives the same verdict through a different consumer", async function () {
+    it("consumer binding: a claim signed for one consumer is FAIL_SIG / E_SIG_INVALID through another consumer of the same application", async function () {
       const f = await loadFixture(mirrored);
       await f.registry.connect(f.ownerA).setConsumer(APP_A, f.stranger.address, true);
       const claim = makeClaim();
-      const atts = await standardAttestations(f, claim);
-      const viaConsumer = await f.gate.connect(f.consumer).verify.staticCall(claim, atts);
-      const viaOther = await f.gate.connect(f.stranger).verify.staticCall(claim, atts);
-      expect(viaOther.outcome).to.equal(viaConsumer.outcome);
-      expect(viaOther.uniquenessKey).to.equal(viaConsumer.uniquenessKey);
-      expect(viaOther.recordId).to.equal(viaConsumer.recordId);
+      const atts = await standardAttestations(f, claim); // signed for f.consumer
+      await expectFail(f, claim, atts, Outcome.FAIL_SIG, "E_SIG_INVALID", f.stranger);
+      // a bad signature is nobody's failure: no counter moved
+      expect((await counters(f.registry, APP_A, f.inspector)).fail).to.equal(0n);
+      // one attestation for the right consumer does not carry the other
+      const forStranger = await standardAttestations(f, claim, { consumer: f.stranger });
+      await expectFail(f, claim, [forStranger[0], atts[1]], Outcome.FAIL_SIG, "E_SIG_INVALID", f.stranger);
+      await expectFail(f, claim, [atts[0], forStranger[1]], Outcome.FAIL_SIG, "E_SIG_INVALID", f.consumer);
+      // the intended consumer is not locked out by the attempt, and the record names it
+      const recordId = await expectPass(f, claim, atts);
+      expect((await f.gate.getRecord(recordId)).consumer).to.equal(f.consumer.address);
+    });
+
+    it("consumer binding: there is no wildcard (a signature for the zero address or for the gate serves nobody)", async function () {
+      const f = await loadFixture(mirrored);
+      const claim = makeClaim();
+      for (const consumer of [ethers.ZeroAddress, await f.gate.getAddress(), f.ownerA.address]) {
+        const atts = await standardAttestations(f, claim, { consumer });
+        await expectFail(f, claim, atts, Outcome.FAIL_SIG, "E_SIG_INVALID");
+      }
+    });
+
+    it("neutrality: for the consumer it was signed for, the verdict does not depend on who sends the transaction", async function () {
+      const f = await loadFixture(mirrored);
+      const mock = await (await ethers.getContractFactory("PoVConsumerMock")).deploy(await f.gate.getAddress());
+      await f.registry.connect(f.ownerA).setConsumer(APP_A, await mock.getAddress(), true);
+      const claim = makeClaim();
+      const atts = await standardAttestations(f, claim, { consumer: mock });
+      const viaStranger = await mock.connect(f.stranger).submit.staticCall(claim, atts);
+      const viaOwner = await mock.connect(f.ownerB).submit.staticCall(claim, atts);
+      expect(viaStranger.outcome).to.equal(Outcome.PASS);
+      expect(viaOwner.outcome).to.equal(viaStranger.outcome);
+      expect(viaOwner.uniquenessKey).to.equal(viaStranger.uniquenessKey);
+      expect(viaOwner.recordId).to.equal(viaStranger.recordId);
     });
   });
 
@@ -1219,20 +1249,23 @@ describe("PoVGate", function () {
       const claim = makeClaim();
       const issuedAt = 1_700_000_000;
       const expiresAt = 1_700_003_600;
+      const c = f.consumer.address;
       const expected = ethers.TypedDataEncoder.hash(await domainOf(f.gate), ATTESTATION_TYPES, {
-        ...claim, role: ROLE_INSPECTOR, issuedAt, expiresAt,
+        ...claim, role: ROLE_INSPECTOR, consumer: c, issuedAt, expiresAt,
       });
-      expect(await f.gate.attestationDigest(claim, ROLE_INSPECTOR, issuedAt, expiresAt)).to.equal(expected);
+      expect(await f.gate.attestationDigest(claim, ROLE_INSPECTOR, c, issuedAt, expiresAt)).to.equal(expected);
       // every input changes the digest
       const variants = [
-        [{ ...claim, appId: APP_B }, ROLE_INSPECTOR, issuedAt, expiresAt],
-        [{ ...claim, subject: id("s") }, ROLE_INSPECTOR, issuedAt, expiresAt],
-        [{ ...claim, schemaId: id("s") }, ROLE_INSPECTOR, issuedAt, expiresAt],
-        [{ ...claim, povHash: id("s") }, ROLE_INSPECTOR, issuedAt, expiresAt],
-        [{ ...claim, factHash: id("s") }, ROLE_INSPECTOR, issuedAt, expiresAt],
-        [claim, ROLE_CARRIER, issuedAt, expiresAt],
-        [claim, ROLE_INSPECTOR, issuedAt + 1, expiresAt],
-        [claim, ROLE_INSPECTOR, issuedAt, expiresAt + 1],
+        [{ ...claim, appId: APP_B }, ROLE_INSPECTOR, c, issuedAt, expiresAt],
+        [{ ...claim, subject: id("s") }, ROLE_INSPECTOR, c, issuedAt, expiresAt],
+        [{ ...claim, schemaId: id("s") }, ROLE_INSPECTOR, c, issuedAt, expiresAt],
+        [{ ...claim, povHash: id("s") }, ROLE_INSPECTOR, c, issuedAt, expiresAt],
+        [{ ...claim, factHash: id("s") }, ROLE_INSPECTOR, c, issuedAt, expiresAt],
+        [claim, ROLE_CARRIER, c, issuedAt, expiresAt],
+        [claim, ROLE_INSPECTOR, f.stranger.address, issuedAt, expiresAt],
+        [claim, ROLE_INSPECTOR, ethers.ZeroAddress, issuedAt, expiresAt],
+        [claim, ROLE_INSPECTOR, c, issuedAt + 1, expiresAt],
+        [claim, ROLE_INSPECTOR, c, issuedAt, expiresAt + 1],
       ];
       const seen = new Set([expected]);
       for (const v of variants) seen.add(await f.gate.attestationDigest(...v));
@@ -1243,7 +1276,7 @@ describe("PoVGate", function () {
       const f = await loadFixture(deployWithApps);
       const claim = makeClaim();
       const att = await attest(f.gate, f.inspector, claim, ROLE_INSPECTOR);
-      const digest = await f.gate.attestationDigest(claim, att.role, att.issuedAt, att.expiresAt);
+      const digest = await f.gate.attestationDigest(claim, att.role, f.consumer.address, att.issuedAt, att.expiresAt);
       expect(ethers.recoverAddress(digest, att.signature)).to.equal(f.inspector.address);
     });
 

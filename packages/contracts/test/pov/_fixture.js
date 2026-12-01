@@ -1,6 +1,7 @@
 // Shared deployment and helpers for the PoV core tests. Not a test file.
 const { ethers } = require("hardhat");
 const { time } = require("@nomicfoundation/hardhat-network-helpers");
+const { ATTESTATION_TYPES, setDefaultConsumer, consumerFor } = require("../helpers/attestation");
 
 const id = (s) => ethers.id(s);
 
@@ -35,19 +36,6 @@ const SCHEMA_ON_BOARD_2 = id("schema.on_board.2");
 const SCHEMA_CUSTOMS = id("schema.customs");
 const SCHEMA_GLOBAL = id("schema.global");
 const MAX_AGE = 3600;
-
-const ATTESTATION_TYPES = {
-  Attestation: [
-    { name: "appId", type: "bytes32" },
-    { name: "subject", type: "bytes32" },
-    { name: "schemaId", type: "bytes32" },
-    { name: "povHash", type: "bytes32" },
-    { name: "factHash", type: "bytes32" },
-    { name: "role", type: "bytes32" },
-    { name: "issuedAt", type: "uint64" },
-    { name: "expiresAt", type: "uint64" },
-  ],
-};
 
 /// The record type of `IPoVGate.recordHash` (format version 1).
 const RECORD_VERSION = 1;
@@ -112,7 +100,9 @@ async function domainOf(gate, overrides = {}) {
 }
 
 /// Sign an attestation. `opts.domain` overrides domain fields; `opts.issuedAt` / `opts.expiresAt`
-/// override the validity window (default: issued now, expires in one hour).
+/// override the validity window (default: issued now, expires in one hour); `opts.consumer` is
+/// the address (or signer, or contract) that will call `gate.verify` (default: the fixture's
+/// consumer of the claim's application: `consumer` for A, `consumerB` for B).
 async function attest(gate, signer, claim, role, opts = {}) {
   const now = await time.latest();
   const issuedAt = opts.issuedAt ?? now;
@@ -121,6 +111,7 @@ async function attest(gate, signer, claim, role, opts = {}) {
   const signature = await signer.signTypedData(domain, ATTESTATION_TYPES, {
     ...claim,
     role,
+    consumer: await consumerFor(gate, claim, opts.consumer),
     issuedAt,
     expiresAt,
   });
@@ -155,7 +146,15 @@ async function deployWithApps() {
   const f = await deployCore();
   const { registry, admin, ownerA, ownerB, consumer, consumerB, inspector, carrier, both, sameOrg, bInspector, bCarrier } = f;
 
+  await setDefaultConsumer(f.gate, APP_A, consumer);
+  await setDefaultConsumer(f.gate, APP_B, consumerB);
+
+  // Shared fact type: the network registers it, its purpose, and the keys that may attest it.
   await registry.connect(admin).registerFactType(FACT_BOL, true);
+  await registry.connect(admin).registerFactPurpose(FACT_BOL, PURPOSE_ON_BOARD);
+  for (const key of [inspector, carrier, both, sameOrg, bInspector, bCarrier]) {
+    await registry.connect(admin).setFactTypeAttestor(FACT_BOL, key.address, true);
+  }
 
   await registry.connect(admin).registerApplication(APP_A, ownerA.address, "Application A");
   await registry.connect(admin).setFactTypeApplication(FACT_BOL, APP_A, true);

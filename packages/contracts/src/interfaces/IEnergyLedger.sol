@@ -9,6 +9,9 @@ pragma solidity 0.8.24;
 ///           - disappear, through `consume`, when they are converted into a certificate.
 ///         Both are callable only by the energy application contract, which is set once.
 ///
+///         Admin. `admin` is fixed at deployment (immutable) and has ONE power, usable once:
+///         `setApplication`. There is no admin role to hand over, renounce or lose.
+///
 ///         Invariants:
 ///           L-1  totalMinted == sum over producers of balanceOf(producer) + totalConsumed.
 ///           L-2  totalMinted == sum over entries of entry.units, and entry.units * 10 == entry.kWh.
@@ -51,6 +54,21 @@ interface IEnergyLedger {
         bytes32 recordId
     );
     event ETTConsumed(uint256 indexed consumptionId, address indexed producer, uint256 units, bytes32 indexed reason);
+
+    error ZeroAddress();
+    error NotAdmin(address caller);
+    error NotApplication(address caller);
+    error ApplicationAlreadySet();
+    error ZeroDeviceId();
+    error ZeroRecordId();
+    error ZeroReason();
+    error ZeroUnits();
+    error InvalidWindow(uint64 windowStart, uint64 windowEnd);
+    /// @dev Zero, not a multiple of 10, or 2^128 and above.
+    error InvalidKWh(uint256 kWh);
+    error WindowAlreadyMinted(bytes32 deviceId, uint64 windowStart, uint64 windowEnd, uint256 entryId);
+    error RecordAlreadyUsed(bytes32 recordId, uint256 entryId);
+    error InsufficientBalance(address producer, uint256 available, uint256 required);
 
     // ─── Admin ──────────────────────────────────────────────────────────────────
     /// @notice Name the energy application: the only contract that may mint and consume.

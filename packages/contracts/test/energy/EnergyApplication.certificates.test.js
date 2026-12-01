@@ -6,8 +6,8 @@ const {
   ENERGY_APP, OTHER_APP, FACT_REGISTRY_SERIAL, PURPOSE_GRO_ISSUE, PURPOSE_CLE_BIND,
   SCHEMA_CARBON, SCHEMA_CARBON_V2, SCHEMA_BIND, SCHEMA_BIND_V2, OTHER_SCHEMA_CARBON, OTHER_SCHEMA_BIND,
   ROLE_METER_OPERATOR, ROLE_VERIFIER, ROLE_REGISTRY,
-  DEVICE_1, DEVICE_3, REG_VERRA, REG_IREC, PROG_REC, PROG_VCU, CLE_MINT_REASON,
-  carbonSchema, bindSchema, deployBare, deployFixture, mintWindow, nextWindow, meterEvidence, submitWindow,
+  DEVICE_1, DEVICE_3, REG_VERRA, REG_IREC, PROG_REC, PROG_GO, PROG_VCU, CLE_MINT_REASON,
+  carbonSchema, bindSchema, deployBare, deployFixture, registerDevice, mintWindow, nextWindow, meterEvidence, submitWindow,
   carbonSubject, carbonFact, carbonParams, carbonEvidence, submitCarbon, carbonResult, issueCarbon,
   bindSubject, binding, bindEvidence, submitBind, bindResult, bindOk,
   energyState, signAttestation,
@@ -54,7 +54,7 @@ async function expectBindRejected(f, b, ev, outcome, reason, caller) {
   await expect(tx)
     .to.emit(f.app, "SerialBindRejected")
     .withArgs(b.tokenId, b.registryId, ethers.keccak256(ethers.toUtf8Bytes(b.serial)), outcome, reason);
-  await expect(tx).to.not.emit(f.app, "SerialBound");
+  await expect(tx).to.not.emit(f.app, "CLESerialBound");
   await expect(tx).to.not.emit(f.certificate, "SerialBound");
   expect(await energyState(f)).to.deep.equal(before);
   expect(await f.certificate.serialUsed(b.registryId, b.serial)).to.equal(false);
@@ -274,7 +274,10 @@ describe("EnergyApplication — certificates", function () {
       const tx = await submitBind(f, b, ev);
       const recordId = await f.gate.recordOf(ENERGY_APP, ev.claim.subject);
       expect(recordId).to.not.equal(NONE);
-      await expect(tx).to.emit(f.app, "SerialBound").withArgs(2n, REG_IREC, recordId, b.serial);
+      await expect(tx).to.emit(f.app, "CLESerialBound").withArgs(2n, REG_IREC, recordId, PROG_REC, b.serial);
+      // The application and the certificate contract name their events differently.
+      expect(f.app.interface.getEvent("SerialBound")).to.equal(null);
+      expect(f.certificate.interface.getEvent("CLESerialBound")).to.equal(null);
       await expect(tx).to.emit(f.certificate, "SerialBound").withArgs(2n, REG_IREC, b.serial, recordId);
       await expect(tx).to.emit(f.gate, "ClaimPassed");
       await expect(tx).to.not.emit(f.app, "SerialBindRejected");
@@ -285,7 +288,7 @@ describe("EnergyApplication — certificates", function () {
       expect(c.bindRecordId).to.equal(recordId);
       expect(await f.certificate.tokenOfSerial(REG_IREC, b.serial)).to.equal(2n);
       // Everything else is as it was: family, quantity, provenance, owner and the programme
-      // type, which stays the producer's own (unattested) label.
+      // type, which the registry attestor has now confirmed (it is part of what it signed).
       expect(c.family).to.equal(BigInt(Family.CLE));
       expect(c.quantity).to.equal(100n);
       expect(c.recordId).to.equal(NONE);
@@ -304,8 +307,9 @@ describe("EnergyApplication — certificates", function () {
       expect(await f.gate.recordCount()).to.equal(recordsBefore + 1n);
       const rec = await f.gate.getRecord(recordId);
       expect(rec.appId).to.equal(ENERGY_APP);
-      expect(rec.subject).to.equal(bindSubject(2, REG_IREC, b.serial));
-      expect(rec.subject).to.equal(await f.app.bindSubjectOf(2, REG_IREC, b.serial));
+      expect(rec.subject).to.equal(bindSubject(2, REG_IREC, b.serial, PROG_REC));
+      expect(rec.subject).to.equal(await f.app.bindSubjectOf(2, REG_IREC, b.serial, PROG_REC));
+      expect(rec.subject).to.not.equal(await f.app.bindSubjectOf(2, REG_IREC, b.serial, PROG_GO));
       expect(rec.schemaId).to.equal(SCHEMA_BIND);
       expect(rec.povHash).to.equal(ev.povHash);
       expect(rec.factHash).to.equal(carbonFact(REG_IREC, b.serial));
@@ -346,7 +350,9 @@ describe("EnergyApplication — certificates", function () {
       const own = await bindEvidence(f, squat, { signers: [[f.producer, ROLE_REGISTRY]] });
       await expectBindRejected(f, squat, own, Outcome.FAIL_SIG, "E_ATTESTOR_UNKNOWN", f.producer);
       const meter = await bindEvidence(f, squat, { signers: [[f.meterOp, ROLE_REGISTRY]] });
-      await expectBindRejected(f, squat, meter, Outcome.FAIL_SIG, "E_ROLE_NOT_ASSIGNED", f.producer);
+      await expectBindRejected(f, squat, meter, Outcome.FAIL_SIG, "E_ATTESTOR_NOT_NETWORK_APPROVED", f.producer);
+      const verifierAsRegistry = await bindEvidence(f, squat, { signers: [[f.verifier, ROLE_REGISTRY]] });
+      await expectBindRejected(f, squat, verifierAsRegistry, Outcome.FAIL_SIG, "E_ROLE_NOT_ASSIGNED", f.producer);
       const verifierOnly = await bindEvidence(f, squat, { signers: [[f.verifier, ROLE_VERIFIER]] });
       await expectBindRejected(f, squat, verifierOnly, Outcome.FAIL_INCOMPLETE, "E_QUORUM_MISSING", f.producer);
       // The genuine holder of the serial is not blocked.
@@ -367,12 +373,14 @@ describe("EnergyApplication — certificates", function () {
         [await good(binding(5, REG_IREC, "S-1")), f.app, "NotCLE", [5n]],
         [await good(binding(1, REG_IREC, "S-1")), f.app, "SerialAlreadyBound", [1n]],
         [await good(binding(1, REG_IREC, "TAKEN-BY-CLE")), f.app, "SerialAlreadyBound", [1n]],
-        [await good(binding(3, REG_IREC, "S-1")), f.app, "CertificateRetired", [3n]],
+        [await good(binding(3, REG_IREC, "S-1")), f.app, "CertificateIsRetired", [3n]],
         [await good(binding(2, NONE, "S-1")), f.app, "ZeroRegistryId", []],
+        [await good(binding(2, id("registry.unlisted"), "S-1")), f.app, "RegistryNotAllowed", [id("registry.unlisted")]],
         [await good(binding(2, REG_IREC, "")), f.app, "EmptySerial", []],
-        [await good(binding(2, REG_IREC, "x".repeat(129))), f.app, "SerialTooLong", [129n, 128n]],
-        [await good(binding(2, REG_IREC, "TAKEN-BY-CLE")), f.app, "SerialAlreadyUsed", [REG_IREC, "TAKEN-BY-CLE"]],
-        [await good(binding(2, p.registryId, p.serial)), f.app, "SerialAlreadyUsed", [p.registryId, p.serial]],
+        [await good(binding(2, REG_IREC, "X".repeat(129))), f.app, "SerialTooLong", [129n, 128n]],
+        [await good(binding(2, REG_IREC, "s-1")), f.app, "SerialNotCanonical", []],
+        [await good(binding(2, REG_IREC, "TAKEN-BY-CLE")), f.app, "SerialAlreadyUsed", [REG_IREC, "TAKEN-BY-CLE", 1n]],
+        [await good(binding(2, p.registryId, p.serial)), f.app, "SerialAlreadyUsed", [p.registryId, p.serial, 5n]],
       ];
       for (const [[b, ev], contract, error, args] of cases) {
         await expect(submitBind(f, b, ev), `${error} token ${b.tokenId}`)
@@ -381,15 +389,18 @@ describe("EnergyApplication — certificates", function () {
       }
       expect(await energyState(f)).to.deep.equal(before);
       // The longest serial the certificate contract accepts binds.
-      await expect((await bindOk(f, 2, REG_IREC, LONG_SERIAL)).tx).to.emit(f.app, "SerialBound");
+      await expect((await bindOk(f, 2, REG_IREC, LONG_SERIAL)).tx).to.emit(f.app, "CLESerialBound");
     });
 
     it("reverts until a binding schema is configured", async function () {
       const f = await loadFixture(deployBare);
       await f.app.connect(f.energyAdmin).setMeterSchema(ethers.id("schema.energy.meter_window.v1"));
       await f.app.connect(f.energyAdmin).grantRole(await f.app.OPERATOR_ROLE(), f.operator.address);
-      await f.app.connect(f.operator).registerDevice(DEVICE_1, f.producer.address, id("file"), 0);
+      await f.app.connect(f.energyAdmin).setRegistryAllowed(REG_IREC, true);
+      await f.app.connect(f.energyAdmin).setEnergyProgramme(PROG_REC, true);
       f.t0 = (await time.latest()) - 86400;
+      f.validFrom = f.t0;
+      await registerDevice(f, DEVICE_1, f.producer);
       await mintWindow(f, DEVICE_1, 1000);
       await f.app.connect(f.producer).mintCLE(1, PROG_REC);
 
@@ -400,7 +411,7 @@ describe("EnergyApplication — certificates", function () {
       await expect(f.app.connect(f.energyAdmin).setSerialBindSchema(SCHEMA_BIND))
         .to.emit(f.app, "SerialBindSchemaSet")
         .withArgs(SCHEMA_BIND);
-      await expect(submitBind(f, b, ev)).to.emit(f.app, "SerialBound");
+      await expect(submitBind(f, b, ev)).to.emit(f.app, "CLESerialBound");
     });
 
     it("attestations cannot be reused for another token, serial, registry or evidence", async function () {
@@ -411,7 +422,7 @@ describe("EnergyApplication — certificates", function () {
         { tokenId: 1 }, // the same producer's other certificate
         { tokenId: 4 }, // another producer's certificate: stealing the serial by front-running
         { serial: "IREC-8" },
-        { serial: "irec-7" },
+        { serial: "IREC-70" },
         { registryId: REG_VERRA },
       ];
       for (const overrides of tampered) {
@@ -426,7 +437,7 @@ describe("EnergyApplication — certificates", function () {
       await expect(submitCarbon(f, p, { povHash: ev.povHash, attestations: ev.attestations })).to.emit(f.app, "CarbonClaimRejected");
       expect(await energyState(f)).to.deep.equal(before);
       // The untouched claim still goes through.
-      await expect(submitBind(f, b, ev)).to.emit(f.app, "SerialBound");
+      await expect(submitBind(f, b, ev)).to.emit(f.app, "CLESerialBound");
     });
 
     it("stale attestations, a suspended registry, another application's attestor and a deactivated schema are rejected", async function () {
@@ -458,14 +469,14 @@ describe("EnergyApplication — certificates", function () {
         schemaId: SCHEMA_BIND_V2,
         signers: [[f.verifier, ROLE_VERIFIER], [f.registryAtt, ROLE_REGISTRY]],
       });
-      await expect(submitBind(f, b, both)).to.emit(f.app, "SerialBound");
+      await expect(submitBind(f, b, both)).to.emit(f.app, "CLESerialBound");
     });
 
     it("a rejected binding can be submitted again with good evidence", async function () {
       const f = await loadFixture(withCLE);
       const b = binding(1, REG_IREC, "IREC-10");
       await expectBindRejected(f, b, { povHash: id("e"), attestations: [] }, Outcome.FAIL_INCOMPLETE, "E_INSUFFICIENT_ATTESTATIONS");
-      await expect(submitBind(f, b, await bindEvidence(f, b))).to.emit(f.app, "SerialBound");
+      await expect(submitBind(f, b, await bindEvidence(f, b))).to.emit(f.app, "CLESerialBound");
     });
 
     it("anywhere: a serial bound through another application under the same purpose is FAIL_DUPLICATE here", async function () {
@@ -599,8 +610,10 @@ describe("EnergyApplication — certificates", function () {
         [{ beneficiary: ethers.ZeroAddress }, "ZeroAddress"],
         [{ tCO2Amount: 0n }, "ZeroAmount"],
         [{ registryId: NONE }, "ZeroRegistryId"],
+        [{ registryId: id("registry.unlisted") }, "RegistryNotAllowed"],
         [{ serial: "" }, "EmptySerial"],
-        [{ serial: "x".repeat(129) }, "SerialTooLong"],
+        [{ serial: "X".repeat(129) }, "SerialTooLong"],
+        [{ serial: "vcs-1" }, "SerialNotCanonical"],
       ];
       for (const [overrides, error] of cases) {
         const p = carbonParams(f, overrides);
@@ -614,6 +627,9 @@ describe("EnergyApplication — certificates", function () {
       const f = await loadFixture(deployBare);
       const p = carbonParams(f);
       const ev = await carbonEvidence(f, p);
+      // Nothing is accepted until the admin has listed the registry, either.
+      await expect(submitCarbon(f, p, ev)).to.be.revertedWithCustomError(f.app, "RegistryNotAllowed").withArgs(REG_VERRA);
+      await f.app.connect(f.energyAdmin).setRegistryAllowed(REG_VERRA, true);
       await expect(submitCarbon(f, p, ev)).to.be.revertedWithCustomError(f.app, "SchemaNotConfigured");
       await expect(f.app.connect(f.energyAdmin).setCarbonSchema(SCHEMA_CARBON))
         .to.emit(f.app, "CarbonSchemaSet")
@@ -646,8 +662,14 @@ describe("EnergyApplication — certificates", function () {
       const f = await loadFixture(deployFixture);
       const p = carbonParams(f);
       const meter = await carbonEvidence(f, p, { signers: [[f.verifier, ROLE_VERIFIER], [f.meterOp, ROLE_REGISTRY]] });
-      await expectCarbonRejected(f, p, meter, Outcome.FAIL_SIG, "E_ROLE_NOT_ASSIGNED");
-      // Two genuine attestors, but the registry seat is not covered.
+      await expectCarbonRejected(f, p, meter, Outcome.FAIL_SIG, "E_ATTESTOR_NOT_NETWORK_APPROVED");
+      const verifierTwice = await carbonEvidence(f, p, {
+        signers: [[f.registryAtt, ROLE_VERIFIER], [f.verifier, ROLE_REGISTRY]],
+      });
+      await expectCarbonRejected(f, p, verifierTwice, Outcome.FAIL_SIG, "E_ROLE_NOT_ASSIGNED");
+      // Two genuine attestors (the meter operator now approved by the network for this fact
+      // type as well), but the registry seat is not covered.
+      await f.registry.connect(f.netAdmin).setFactTypeAttestor(FACT_REGISTRY_SERIAL, f.meterOp.address, true);
       const noRegistry = await carbonEvidence(f, p, {
         signers: [[f.verifier, ROLE_VERIFIER], [f.meterOp, ROLE_METER_OPERATOR]],
       });
@@ -753,12 +775,12 @@ describe("EnergyApplication — certificates", function () {
       // identical resubmission
       await expect(submitCarbon(f, p, ev))
         .to.be.revertedWithCustomError(f.app, "SerialAlreadyUsed")
-        .withArgs(REG_VERRA, p.serial);
+        .withArgs(REG_VERRA, p.serial, 1n);
       // freshly attested, other amount, other beneficiary, other project
       const again = { ...p, tCO2Amount: 9n, beneficiary: f.buyer.address, projectId: id("project.2") };
       await expect(submitCarbon(f, again, await carbonEvidence(f, again)))
         .to.be.revertedWithCustomError(f.app, "SerialAlreadyUsed")
-        .withArgs(REG_VERRA, p.serial);
+        .withArgs(REG_VERRA, p.serial, 1n);
       expect(await energyState(f)).to.deep.equal(before);
     });
 
@@ -806,7 +828,7 @@ describe("EnergyApplication — certificates", function () {
       const ev = await bindEvidence(f, b); // the registry really signed it
       await expect(submitBind(f, b, ev))
         .to.be.revertedWithCustomError(f.app, "SerialAlreadyUsed")
-        .withArgs(p.registryId, p.serial);
+        .withArgs(p.registryId, p.serial, 3n);
       expect(await energyState(f)).to.deep.equal(before);
       // The gate was not asked: no record under the binding purpose.
       expect(await f.gate.recordOf(ENERGY_APP, ev.claim.subject)).to.equal(NONE);
@@ -822,7 +844,7 @@ describe("EnergyApplication — certificates", function () {
       const ev = await carbonEvidence(f, p);
       await expect(submitCarbon(f, p, ev))
         .to.be.revertedWithCustomError(f.app, "SerialAlreadyUsed")
-        .withArgs(p.registryId, p.serial);
+        .withArgs(p.registryId, p.serial, 1n);
       expect(await energyState(f)).to.deep.equal(before);
       // The gate was not asked: no record, and the GRO key of the serial is still free there.
       expect(await f.gate.recordOf(ENERGY_APP, ev.claim.subject)).to.equal(NONE);
@@ -864,6 +886,185 @@ describe("EnergyApplication — certificates", function () {
       await issueCarbon(f, { registryId: REG_VERRA, serial: "SHARED-1" });
       expect(await f.certificate.tokenOfSerial(REG_IREC, "SHARED-1")).to.equal(1n);
       expect(await f.certificate.tokenOfSerial(REG_VERRA, "SHARED-1")).to.equal(3n);
+    });
+  });
+  describe("F3: registry ids are allow-listed and serials have one spelling", function () {
+    const SERIAL = "9344-82392411-82392660-VCS-VCU-262-VER-BR-14-1686-01012025-31122025-0";
+
+    it("only the admin lists registries; zero is refused; delisting stops new serials and keeps old ones", async function () {
+      const f = await loadFixture(deployFixture);
+      const NEW = id("registry.GOLD-STANDARD");
+      const admin = await f.app.DEFAULT_ADMIN_ROLE();
+      for (const caller of [f.operator, f.appOwner, f.netAdmin, f.registryAtt, f.stranger]) {
+        await expect(f.app.connect(caller).setRegistryAllowed(NEW, true))
+          .to.be.revertedWithCustomError(f.app, "AccessControlUnauthorizedAccount")
+          .withArgs(caller.address, admin);
+      }
+      await expect(f.app.connect(f.energyAdmin).setRegistryAllowed(NONE, true)).to.be.revertedWithCustomError(f.app, "ZeroRegistryId");
+      expect(await f.app.registryAllowed(NEW)).to.equal(false);
+      expect(await f.app.registryAllowed(REG_VERRA)).to.equal(true);
+      await expect(f.app.connect(f.energyAdmin).setRegistryAllowed(NEW, true)).to.emit(f.app, "RegistryAllowedSet").withArgs(NEW, true);
+      await issueCarbon(f, { registryId: NEW, serial: "GS-1" });
+
+      await expect(f.app.connect(f.energyAdmin).setRegistryAllowed(NEW, false)).to.emit(f.app, "RegistryAllowedSet").withArgs(NEW, false);
+      const p = carbonParams(f, { registryId: NEW, serial: "GS-2" });
+      await expect(submitCarbon(f, p, await carbonEvidence(f, p))).to.be.revertedWithCustomError(f.app, "RegistryNotAllowed").withArgs(NEW);
+      expect(await f.certificate.tokenOfSerial(NEW, "GS-1")).to.equal(1n);
+    });
+
+    it("F3c regression: the same serial under another spelling of the registry id gets neither a GRO nor a bound CLE", async function () {
+      const f = await loadFixture(withETT);
+      const serial = "VCS-0001";
+      await issueCarbon(f, { serial, registryId: REG_VERRA });
+      await f.app.connect(f.producer).mintCLE(1, PROG_REC);
+      const cle = await f.certificate.certificateCount();
+      const other = id("registry.Verra"); // not id("registry.VERRA")
+      const b = binding(cle, other, serial);
+      await expect(submitBind(f, b, await bindEvidence(f, b))).to.be.revertedWithCustomError(f.app, "RegistryNotAllowed").withArgs(other);
+      const p = carbonParams(f, { serial, registryId: other });
+      await expect(submitCarbon(f, p, await carbonEvidence(f, p))).to.be.revertedWithCustomError(f.app, "RegistryNotAllowed").withArgs(other);
+      expect(await f.certificate.tokenOfSerial(other, serial)).to.equal(0n);
+      expect(await f.certificate.countOf(Family.GRO)).to.equal(1n);
+    });
+
+    it("F3a regression: letter case, whitespace and punctuation cannot make a second GRO for one registry unit", async function () {
+      const f = await loadFixture(deployFixture);
+      await issueCarbon(f, { serial: SERIAL });
+      const variants = [
+        SERIAL.toLowerCase(),
+        SERIAL + " ",
+        " " + SERIAL,
+        SERIAL.replace("-VCS-", " VCS "),
+        SERIAL.replace("-VCS-", "/VCS/"),
+        SERIAL.replace("-VCS-", "_VCS_"),
+        SERIAL.replace("VCS", "Vcs"),
+        SERIAL + "\n",
+        SERIAL + "\t",
+        SERIAL + "\u0000",
+        SERIAL.replace("VCS", "VСS"), // a Cyrillic letter that looks like C
+        SERIAL + "​", // zero-width space
+        SERIAL + ".",
+      ];
+      const before = await energyState(f);
+      for (const serial of variants) {
+        const p = carbonParams(f, { serial });
+        await expect(submitCarbon(f, p, await carbonEvidence(f, p)), JSON.stringify(serial))
+          .to.be.revertedWithCustomError(f.app, "SerialNotCanonical");
+        expect(await f.certificate.isCanonicalSerial(serial)).to.equal(false);
+      }
+      expect(await energyState(f)).to.deep.equal(before);
+      expect(await f.certificate.countOf(Family.GRO)).to.equal(1n);
+      expect(await f.certificate.quantityOf(Family.GRO)).to.equal(250n); // 250 t exist, 250 t issued
+      // The canonical spelling itself is taken.
+      const again = carbonParams(f, { serial: SERIAL });
+      await expect(submitCarbon(f, again, await carbonEvidence(f, again))).to.be.revertedWithCustomError(f.app, "SerialAlreadyUsed");
+    });
+
+    it("the canonical alphabet is exactly 0-9, A-Z and '-': every other single byte is refused, in binding too", async function () {
+      const f = await loadFixture(withETT);
+      await f.app.connect(f.producer).mintCLE(1, PROG_REC);
+      const allowed = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-";
+      expect(await f.certificate.isCanonicalSerial(allowed)).to.equal(true);
+      expect(await f.certificate.isCanonicalSerial("")).to.equal(false);
+      const cert = f.certificate.interface;
+      for (let c = 0; c < 256; c++) {
+        // Raw calldata: the byte under test in the middle of an otherwise canonical serial.
+        const raw = ethers.concat([ethers.toUtf8Bytes("A"), new Uint8Array([c]), ethers.toUtf8Bytes("9")]);
+        const data = ethers.concat([
+          cert.getFunction("isCanonicalSerial").selector,
+          ethers.AbiCoder.defaultAbiCoder().encode(["bytes"], [raw]),
+        ]);
+        const out = await ethers.provider.call({ to: await f.certificate.getAddress(), data });
+        const ok = allowed.includes(String.fromCharCode(c));
+        expect(BigInt(out) === 1n, `byte 0x${c.toString(16)}`).to.equal(ok);
+      }
+      // The boundaries of the three ranges, through bindSerial.
+      for (const ch of ["/", ":", "@", "[", "a", "z", " ", ",", ".", "_"]) {
+        const b = binding(1, REG_IREC, `IREC${ch}1`);
+        await expect(submitBind(f, b, await bindEvidence(f, b)), `'${ch}'`).to.be.revertedWithCustomError(f.app, "SerialNotCanonical");
+      }
+      await expect((await bindOk(f, 1, REG_IREC, "IREC-09-AZ")).tx).to.emit(f.app, "CLESerialBound");
+    });
+
+    it("KNOWN LIMIT (documented): overlapping serial RANGES are different strings; refusing them is the registry attestor's duty", async function () {
+      const f = await loadFixture(deployFixture);
+      await issueCarbon(f, { serial: "9344-82392411-82392660-VCS-VCU-262", tCO2Amount: 250n });
+      // Units 82392460…82392660 lie inside the first block; the chain cannot see that. Only
+      // because the attestors signed it (which they must not) does this pass.
+      await issueCarbon(f, { serial: "9344-82392460-82392660-VCS-VCU-262", tCO2Amount: 201n });
+      expect(await f.certificate.quantityOf(Family.GRO)).to.equal(451n);
+      // Without the registry's signature the overlapping range is just a rejected claim.
+      const p = carbonParams(f, { serial: "9344-82392500-82392660-VCS-VCU-262", tCO2Amount: 161n });
+      const ev = await carbonEvidence(f, p, { signers: [[f.verifier, ROLE_VERIFIER]] });
+      await expectCarbonRejected(f, p, ev, Outcome.FAIL_INCOMPLETE, "E_INSUFFICIENT_ATTESTATIONS");
+    });
+  });
+
+  describe("F5: the programme type of a CLE", function () {
+    it("only the admin lists energy programmes; zero is refused", async function () {
+      const f = await loadFixture(deployFixture);
+      const IREC = id("I-REC");
+      const admin = await f.app.DEFAULT_ADMIN_ROLE();
+      for (const caller of [f.operator, f.producer, f.appOwner, f.netAdmin, f.stranger]) {
+        await expect(f.app.connect(caller).setEnergyProgramme(IREC, true))
+          .to.be.revertedWithCustomError(f.app, "AccessControlUnauthorizedAccount")
+          .withArgs(caller.address, admin);
+      }
+      await expect(f.app.connect(f.energyAdmin).setEnergyProgramme(NONE, true)).to.be.revertedWithCustomError(f.app, "ZeroProgrammeType");
+      expect(await f.app.energyProgrammeAllowed(IREC)).to.equal(false);
+      await expect(f.app.connect(f.energyAdmin).setEnergyProgramme(IREC, true)).to.emit(f.app, "EnergyProgrammeSet").withArgs(IREC, true);
+      expect(await f.app.energyProgrammeAllowed(IREC)).to.equal(true);
+      expect(await f.app.energyProgrammeAllowed(NONE)).to.equal(false);
+    });
+
+    it("F5 regression: a CLE takes only an allowed energy programme or no label; a carbon programme or an invented one reverts", async function () {
+      const f = await loadFixture(withETT);
+      const before = await energyState(f);
+      for (const label of [PROG_VCU, id("PLATINUM-AAA-CERTIFIED"), id("rec"), "0x" + "ff".repeat(32)]) {
+        await expect(f.app.connect(f.producer).mintCLE(1, label))
+          .to.be.revertedWithCustomError(f.app, "ProgrammeNotAllowed")
+          .withArgs(label);
+      }
+      expect(await energyState(f)).to.deep.equal(before); // no ETT consumed
+      // Allowed: REC, GO and no label.
+      await f.app.connect(f.producer).mintCLE(1, PROG_REC);
+      await f.app.connect(f.producer).mintCLE(1, PROG_GO);
+      await f.app.connect(f.producer).mintCLE(1, NONE);
+      expect((await f.certificate.getCertificate(1)).programmeType).to.equal(PROG_REC);
+      expect((await f.certificate.getCertificate(2)).programmeType).to.equal(PROG_GO);
+      expect((await f.certificate.getCertificate(3)).programmeType).to.equal(NONE);
+      // Delisting stops new labels; existing certificates keep theirs.
+      await f.app.connect(f.energyAdmin).setEnergyProgramme(PROG_GO, false);
+      await expect(f.app.connect(f.producer).mintCLE(1, PROG_GO)).to.be.revertedWithCustomError(f.app, "ProgrammeNotAllowed");
+      expect((await f.certificate.getCertificate(2)).programmeType).to.equal(PROG_GO);
+    });
+
+    it("F5 regression: the registry attests the label when it binds: a serial of one programme does not bind to a CLE labelled with another", async function () {
+      const f = await loadFixture(withETT);
+      await f.app.connect(f.producer).mintCLE(1, PROG_REC); // #1, labelled REC
+      await f.app.connect(f.producer).mintCLE(1, NONE); // #2, unlabelled
+      // The registry issued a GO serial and says so in what it signs.
+      const b = binding(1, REG_IREC, "IREC-0000-0001");
+      for (const signedProgramme of [PROG_GO, PROG_VCU, NONE]) {
+        const ev = await bindEvidence(f, b, { programmeType: signedProgramme });
+        await expectBindRejected(f, b, ev, Outcome.FAIL_SIG, "E_SIG_INVALID");
+      }
+      // Nor does an attestation for a REC serial bind to the unlabelled certificate.
+      const b2 = binding(2, REG_IREC, "IREC-0000-0001");
+      await expectBindRejected(f, b2, await bindEvidence(f, b2, { programmeType: PROG_REC }), Outcome.FAIL_SIG, "E_SIG_INVALID");
+
+      // Signed for the label the certificate carries, it binds, and the event says which label was confirmed.
+      const ok = await bindEvidence(f, b, { programmeType: PROG_REC });
+      const tx = await submitBind(f, b, ok);
+      const recordId = await f.gate.recordOf(ENERGY_APP, ok.claim.subject);
+      await expect(tx).to.emit(f.app, "CLESerialBound").withArgs(1n, REG_IREC, recordId, PROG_REC, b.serial);
+      const c = await f.certificate.getCertificate(1);
+      expect(c.programmeType).to.equal(PROG_REC);
+      expect(c.bindRecordId).to.equal(recordId);
+      // A submitter cannot choose the programme: bindSerial has no such argument.
+      expect(f.app.interface.getFunction("bindSerial").inputs.map((i) => i.name)).to.deep.equal(
+        ["tokenId", "registryId", "serial", "povHash", "attestations"]
+      );
     });
   });
 });

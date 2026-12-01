@@ -15,7 +15,7 @@ const {
   canonicalJson, sortedSet, povHashOf, billOfLadingFactHash, normalizeBillOfLading, subjectOf, uniquenessKeyOf, idOf,
   RECORD_TYPE, RECORD_TYPEHASH, RECORD_VERSION, attestorsHashOf, recordHashOf, recordIdOf, receiptIdOf,
   serialHashOf, serialKeyOf, meterSubjectOf, meterFactOf, bindSubjectOf, bindFactOf, carbonSubjectOf, carbonFactOf,
-  maxKWhOf, impliedPrice,
+  maxKWhOf, impliedPrice, minEdmFor, roleId, DEFAULT_ADMIN_ROLE, CONTRACT_ROLES, MAX_SERIAL_LENGTH,
 } = sdk;
 
 const APP = id("EDMA_TRADE_SETTLEMENT");
@@ -28,7 +28,7 @@ const ROLE_QA = id("QA_LAB");
 
 describe("SDK parity with the contracts", function () {
   let admin, attestor, attestor2, treasury, burnReserve, supplier, consumer;
-  let registry, gate, settlement, edsd, chainId, gateAddr;
+  let registry, gate, settlement, edsd, feeRouter, chainId, gateAddr, settlementAddr;
 
   before(async function () {
     [admin, attestor, attestor2, treasury, burnReserve, supplier, consumer] = await ethers.getSigners();
@@ -41,11 +41,14 @@ describe("SDK parity with the contracts", function () {
     await ledger.setGate(gateAddr);
     await registry.setGate(gateAddr);
     edsd = await (await ethers.getContractFactory("EDSD")).deploy(admin.address, 0);
-    const feeRouter = await (await ethers.getContractFactory("FeeRouter")).deploy(admin.address);
+    feeRouter = await (await ethers.getContractFactory("FeeRouter")).deploy(admin.address, 0);
 
     await registry.registerFactType(FACT_BOL, true);
     await registry.registerApplication(APP, admin.address, "EDMA Trade Settlement");
     await registry.setFactTypeApplication(FACT_BOL, APP, true);
+    // Shared fact type: the network registers the purpose and approves the attestor key.
+    await registry.registerFactPurpose(FACT_BOL, id("ON_BOARD"));
+    await registry.setFactTypeAttestor(FACT_BOL, attestor.address, true);
     const schema = (factType, purpose, globalFact, requiredRoles = [ROLE_TITLE]) => ({
       requiredRoles,
       minAttestations: requiredRoles.length,
@@ -70,7 +73,8 @@ describe("SDK parity with the contracts", function () {
       treasury.address,
       burnReserve.address
     );
-    await registry.setConsumer(APP, await settlement.getAddress(), true);
+    settlementAddr = await settlement.getAddress();
+    await registry.setConsumer(APP, settlementAddr, true);
     await registry.setConsumer(APP, consumer.address, true);
     await edsd.grantRole(await edsd.CONTROLLER_ROLE(), await settlement.getAddress());
     await settlement.grantRole(await settlement.OPERATOR_ROLE(), admin.address);
@@ -99,61 +103,73 @@ describe("SDK parity with the contracts", function () {
 
     it("the type string and type hash equal the gate's ATTESTATION_TYPEHASH", async function () {
       expect(ATTESTATION_TYPE).to.equal(
-        "Attestation(bytes32 appId,bytes32 subject,bytes32 schemaId,bytes32 povHash,bytes32 factHash,bytes32 role,uint64 issuedAt,uint64 expiresAt)"
+        "Attestation(bytes32 appId,bytes32 subject,bytes32 schemaId,bytes32 povHash,bytes32 factHash,bytes32 role,address consumer,uint64 issuedAt,uint64 expiresAt)"
       );
       const encoder = ethers.TypedDataEncoder.from(ATTESTATION_TYPES);
       expect(encoder.encodeType("Attestation")).to.equal(ATTESTATION_TYPE);
       expect(ATTESTATION_TYPEHASH).to.equal(await gate.ATTESTATION_TYPEHASH());
     });
 
-    it("attestationDigest equals gate.attestationDigest for several claims, roles and windows", async function () {
+    it("attestationDigest equals gate.attestationDigest for several claims, roles, consumers and windows", async function () {
       const cases = [
-        [sampleClaim(1), ROLE_TITLE, 1_800_000_000, 1_800_003_600],
-        [sampleClaim(2), id("QA_LAB"), 1, 2],
-        [{ ...sampleClaim(3), schemaId: SCHEMA_LOCAL }, id("FORWARDER"), 0, 2 ** 48],
+        [sampleClaim(1), ROLE_TITLE, consumer.address, 1_800_000_000, 1_800_003_600],
+        [sampleClaim(2), id("QA_LAB"), settlementAddr, 1, 2],
+        [{ ...sampleClaim(3), schemaId: SCHEMA_LOCAL }, id("FORWARDER"), supplier.address, 0, 2 ** 48],
+        [sampleClaim(1), ROLE_TITLE, settlementAddr.toLowerCase(), 1_800_000_000, 1_800_003_600], // any letter case
       ];
-      const signer = new AttestorSigner(attestor, chainId, gateAddr);
-      for (const [claim, role, issuedAt, expiresAt] of cases) {
-        const onChain = await gate.attestationDigest(claim, role, issuedAt, expiresAt);
-        expect(attestationDigest(chainId, gateAddr, claim, role, issuedAt, expiresAt)).to.equal(onChain);
-        expect(signer.digest(claim, role, issuedAt, expiresAt)).to.equal(onChain);
+      for (const [claim, role, who, issuedAt, expiresAt] of cases) {
+        const onChain = await gate.attestationDigest(claim, role, who, issuedAt, expiresAt);
+        expect(attestationDigest(chainId, gateAddr, claim, role, who, issuedAt, expiresAt)).to.equal(onChain);
+        expect(new AttestorSigner(attestor, chainId, gateAddr, who).digest(claim, role, issuedAt, expiresAt)).to.equal(onChain);
       }
+      // The consumer is signed content: the same claim for two consumers gives two digests.
+      const [claim, role] = cases[0];
+      expect(attestationDigest(chainId, gateAddr, claim, role, consumer.address, 1, 2)).to.not.equal(
+        attestationDigest(chainId, gateAddr, claim, role, settlementAddr, 1, 2)
+      );
     });
 
     it("every signed field changes the digest", async function () {
       const claim = sampleClaim(1);
-      const base = attestationDigest(chainId, gateAddr, claim, ROLE_TITLE, 100, 200);
+      const who = consumer.address;
+      const base = attestationDigest(chainId, gateAddr, claim, ROLE_TITLE, who, 100, 200);
       const other = id("other");
       const variants = [
-        attestationDigest(chainId, gateAddr, { ...claim, appId: other }, ROLE_TITLE, 100, 200),
-        attestationDigest(chainId, gateAddr, { ...claim, subject: other }, ROLE_TITLE, 100, 200),
-        attestationDigest(chainId, gateAddr, { ...claim, schemaId: other }, ROLE_TITLE, 100, 200),
-        attestationDigest(chainId, gateAddr, { ...claim, povHash: other }, ROLE_TITLE, 100, 200),
-        attestationDigest(chainId, gateAddr, { ...claim, factHash: other }, ROLE_TITLE, 100, 200),
-        attestationDigest(chainId, gateAddr, claim, other, 100, 200),
-        attestationDigest(chainId, gateAddr, claim, ROLE_TITLE, 101, 200),
-        attestationDigest(chainId, gateAddr, claim, ROLE_TITLE, 100, 201),
-        attestationDigest(chainId + 1n, gateAddr, claim, ROLE_TITLE, 100, 200),
-        attestationDigest(chainId, await registry.getAddress(), claim, ROLE_TITLE, 100, 200),
+        attestationDigest(chainId, gateAddr, { ...claim, appId: other }, ROLE_TITLE, who, 100, 200),
+        attestationDigest(chainId, gateAddr, { ...claim, subject: other }, ROLE_TITLE, who, 100, 200),
+        attestationDigest(chainId, gateAddr, { ...claim, schemaId: other }, ROLE_TITLE, who, 100, 200),
+        attestationDigest(chainId, gateAddr, { ...claim, povHash: other }, ROLE_TITLE, who, 100, 200),
+        attestationDigest(chainId, gateAddr, { ...claim, factHash: other }, ROLE_TITLE, who, 100, 200),
+        attestationDigest(chainId, gateAddr, claim, other, who, 100, 200),
+        attestationDigest(chainId, gateAddr, claim, ROLE_TITLE, settlementAddr, 100, 200),
+        attestationDigest(chainId, gateAddr, claim, ROLE_TITLE, who, 101, 200),
+        attestationDigest(chainId, gateAddr, claim, ROLE_TITLE, who, 100, 201),
+        attestationDigest(chainId + 1n, gateAddr, claim, ROLE_TITLE, who, 100, 200),
+        attestationDigest(chainId, await registry.getAddress(), claim, ROLE_TITLE, who, 100, 200),
       ];
       expect(new Set([base, ...variants]).size).to.equal(variants.length + 1);
     });
 
     it("AttestorSigner.attest signs exactly the gate's digest; recoverAttestor finds the signer", async function () {
       const claim = sampleClaim(4);
-      const signer = new AttestorSigner(attestor, chainId, gateAddr);
+      const signer = new AttestorSigner(attestor, chainId, gateAddr, consumer.address);
       expect(signer.domain()).to.deep.equal(povDomain(chainId, gateAddr));
       const att = await signer.attest(claim, ROLE_TITLE, { issuedAt: 100, expiresAt: 200 });
-      expect(att).to.include({ attestor: attestor.address, role: ROLE_TITLE, issuedAt: 100, expiresAt: 200 });
-      const onChainDigest = await gate.attestationDigest(claim, ROLE_TITLE, 100, 200);
+      expect(att).to.include({
+        attestor: attestor.address, role: ROLE_TITLE, issuedAt: 100, expiresAt: 200, consumer: consumer.address,
+      });
+      const onChainDigest = await gate.attestationDigest(claim, ROLE_TITLE, consumer.address, 100, 200);
       expect(ethers.recoverAddress(onChainDigest, att.signature)).to.equal(attestor.address);
-      expect(recoverAttestor(chainId, gateAddr, claim, att)).to.equal(attestor.address);
-      // A different claim recovers to some other address: the signature does not cover it.
-      expect(recoverAttestor(chainId, gateAddr, sampleClaim(5), att)).to.not.equal(attestor.address);
+      expect(recoverAttestor(chainId, gateAddr, claim, consumer.address, att)).to.equal(attestor.address);
+      // A different claim, or a different consumer, recovers to some other address: the signature does not cover it.
+      expect(recoverAttestor(chainId, gateAddr, sampleClaim(5), consumer.address, att)).to.not.equal(attestor.address);
+      expect(recoverAttestor(chainId, gateAddr, claim, settlementAddr, att)).to.not.equal(attestor.address);
+      const forSettlement = await gate.attestationDigest(claim, ROLE_TITLE, settlementAddr, 100, 200);
+      expect(ethers.recoverAddress(forSettlement, att.signature)).to.not.equal(attestor.address);
     });
 
     it("AttestorSigner.attest: ttlSeconds, the default validity and the argument checks", async function () {
-      const signer = new AttestorSigner(attestor, chainId, gateAddr);
+      const signer = new AttestorSigner(attestor, chainId, gateAddr, consumer.address);
       const claim = sampleClaim(6);
       expect((await signer.attest(claim, ROLE_TITLE, { issuedAt: 1000, ttlSeconds: 60 })).expiresAt).to.equal(1060);
       expect((await signer.attest(claim, ROLE_TITLE, { issuedAt: 1000 })).expiresAt).to.equal(4600);
@@ -166,10 +182,18 @@ describe("SDK parity with the contracts", function () {
 
     it("the gate accepts an attestation made by AttestorSigner (verify → PASS)", async function () {
       const claim = sampleClaim(7);
-      const att = await new AttestorSigner(attestor, chainId, gateAddr).attest(claim, ROLE_TITLE, { issuedAt: await now() });
+      const att = await new AttestorSigner(attestor, chainId, gateAddr, consumer.address).attest(claim, ROLE_TITLE, {
+        issuedAt: await now(),
+      });
       const res = await gate.connect(consumer).verify.staticCall(claim, [att]);
       expect(res.outcome).to.equal(0n);
       expect(res.reason).to.equal("PASS");
+      // The same claim signed for another consumer is not accepted from this one.
+      const forOther = await new AttestorSigner(attestor, chainId, gateAddr, settlementAddr).attest(claim, ROLE_TITLE, {
+        issuedAt: await now(),
+      });
+      const rejected = await gate.connect(consumer).verify.staticCall(claim, [forOther]);
+      expect(rejected.reason).to.equal("E_SIG_INVALID");
     });
   });
 
@@ -234,8 +258,8 @@ describe("SDK parity with the contracts", function () {
       const claim = { ...sampleClaim(20), schemaId: SCHEMA_LOCAL, factHash: id("warehouse-receipt-20") };
       const t = await now();
       const atts = [
-        await new AttestorSigner(attestor, chainId, gateAddr).attest(claim, ROLE_TITLE, { issuedAt: t }),
-        await new AttestorSigner(attestor2, chainId, gateAddr).attest(claim, ROLE_QA, { issuedAt: t }),
+        await new AttestorSigner(attestor, chainId, gateAddr, consumer.address).attest(claim, ROLE_TITLE, { issuedAt: t }),
+        await new AttestorSigner(attestor2, chainId, gateAddr, consumer.address).attest(claim, ROLE_QA, { issuedAt: t }),
       ];
       const res = await gate.connect(consumer).verify.staticCall(claim, atts);
       await gate.connect(consumer).verify(claim, atts);
@@ -286,7 +310,9 @@ describe("SDK parity with the contracts", function () {
       const povHash = id("evidence");
       const factHash = id("fact-receipt");
       const claim = { appId: APP, subject: subjectOf(orderId, milestoneId), schemaId: SCHEMA_GLOBAL, povHash, factHash };
-      const att = await new AttestorSigner(attestor, chainId, gateAddr).attest(claim, ROLE_TITLE, { issuedAt: await now() });
+      const att = await new AttestorSigner(attestor, chainId, gateAddr, settlementAddr).attest(claim, ROLE_TITLE, {
+        issuedAt: await now(),
+      });
       await settlement.settle(orderId, milestoneId, povHash, factHash, [att]);
       const count = await settlement.receiptCount();
       const m = await settlement.getMilestone(orderId, milestoneId);
@@ -310,13 +336,16 @@ describe("SDK parity with the contracts", function () {
     });
 
     it("meterSubjectOf and meterFactOf equal EnergyApplication's and EnergyLedger.windowKey", async function () {
-      for (const [s, e, k] of [[1_700_000_000, 1_700_003_600, 120n], [0, 1, 10n], [5, 2 ** 40, 2n ** 200n]]) {
-        expect(meterSubjectOf(DEVICE, s, e, k)).to.equal(await app.meterSubjectOf(DEVICE, s, e, k));
-        expect(meterFactOf(DEVICE, s, e)).to.equal(await app.meterFactOf(DEVICE, s, e));
-        expect(meterFactOf(DEVICE, s, e)).to.equal(await ledger.windowKey(DEVICE, s, e));
+      for (const producer of [supplier.address, attestor.address, ethers.ZeroAddress]) {
+        for (const [s, e, k] of [[1_700_000_000, 1_700_003_600, 120n], [0, 1, 10n], [5, 2 ** 40, 2n ** 200n]]) {
+          expect(meterSubjectOf(DEVICE, producer, s, e, k)).to.equal(await app.meterSubjectOf(DEVICE, producer, s, e, k));
+          expect(meterFactOf(DEVICE, s, e)).to.equal(await app.meterFactOf(DEVICE, s, e));
+          expect(meterFactOf(DEVICE, s, e)).to.equal(await ledger.windowKey(DEVICE, s, e));
+        }
       }
-      // The reading is in the subject, not in the fact.
-      expect(meterSubjectOf(DEVICE, 1, 2, 10n)).to.not.equal(meterSubjectOf(DEVICE, 1, 2, 20n));
+      // The reading and the producer are in the subject, not in the fact.
+      expect(meterSubjectOf(DEVICE, supplier.address, 1, 2, 10n)).to.not.equal(meterSubjectOf(DEVICE, supplier.address, 1, 2, 20n));
+      expect(meterSubjectOf(DEVICE, supplier.address, 1, 2, 10n)).to.not.equal(meterSubjectOf(DEVICE, attestor.address, 1, 2, 10n));
     });
 
     it("serialKeyOf / bindFactOf / carbonFactOf equal the three on-chain functions", async function () {
@@ -330,12 +359,22 @@ describe("SDK parity with the contracts", function () {
       }
     });
 
-    it("bindSubjectOf equals EnergyApplication.bindSubjectOf", async function () {
+    it("bindSubjectOf equals EnergyApplication.bindSubjectOf (the programme type is part of it)", async function () {
       for (const serial of SERIALS) {
         for (const tokenId of [1n, 77n, 2n ** 255n]) {
-          expect(bindSubjectOf(tokenId, REG, serial)).to.equal(await app.bindSubjectOf(tokenId, REG, serial));
+          for (const programme of [ethers.ZeroHash, id("REC"), id("GO")]) {
+            expect(bindSubjectOf(tokenId, REG, serial, programme)).to.equal(
+              await app.bindSubjectOf(tokenId, REG, serial, programme)
+            );
+          }
         }
       }
+      expect(bindSubjectOf(1n, REG, "S-1", id("REC"))).to.not.equal(bindSubjectOf(1n, REG, "S-1", id("GO")));
+      expect(bindSubjectOf(1n, REG, "S-1", id("REC"))).to.not.equal(bindSubjectOf(1n, REG, "S-1", ethers.ZeroHash));
+    });
+
+    it("MAX_SERIAL_LENGTH equals EnergyCertificate.MAX_SERIAL_LENGTH", async function () {
+      expect(BigInt(MAX_SERIAL_LENGTH)).to.equal(await certificate.MAX_SERIAL_LENGTH());
     });
 
     it("carbonSubjectOf equals EnergyApplication.carbonSubjectOf (the programme type is part of it)", async function () {
@@ -357,16 +396,22 @@ describe("SDK parity with the contracts", function () {
         expect(maxKWhOf(watts, seconds)).to.equal((BigInt(watts) * BigInt(seconds)) / perKWh);
       }
       expect(maxKWhOf(5000, 3600)).to.equal(5n);
-      expect(maxKWhOf(0, 3600)).to.equal(null); // 0 watts: no bound
+      expect(maxKWhOf(5_000_000_000n, 3600)).to.equal(5_000_000n); // uint64 watts: 5 GW for an hour
+      expect(maxKWhOf(0, 3600)).to.equal(0n);
     });
   });
 
-  describe("implied price (evidence.ts)", function () {
-    it("impliedPrice equals BurnReserve.impliedPrice", async function () {
+  describe("burn reserve arithmetic (evidence.ts)", function () {
+    let reserve;
+
+    before(async function () {
       const edm = await (await ethers.getContractFactory("MockBurnableEDM")).deploy();
-      const reserve = await (await ethers.getContractFactory("BurnReserve")).deploy(
-        await edsd.getAddress(), await edm.getAddress(), admin.address, 0, 1_000_000_000n, 86400
+      reserve = await (await ethers.getContractFactory("BurnReserve")).deploy(
+        await edsd.getAddress(), await edm.getAddress(), admin.address, 0, 1_000_000_000n, 86400, 5_000_000_000n, 30 * 86400
       );
+    });
+
+    it("impliedPrice equals BurnReserve.impliedPrice", async function () {
       const cases = [
         [500_000_000n, 2000n * 10n ** 18n],
         [1n, 3n],
@@ -378,6 +423,50 @@ describe("SDK parity with the contracts", function () {
       }
       expect(impliedPrice(500_000_000n, 2000n * 10n ** 18n)).to.equal(25n * 10n ** 16n); // 0.25 EDSD per EDM
       expect(() => impliedPrice(1n, 0n)).to.throw("edmAmount is zero");
+    });
+
+    it("minEdmFor equals BurnReserve.minEdmFor under several price bounds (rounded up)", async function () {
+      const amounts = [0n, 1n, 2n, 999_999n, 1_000_000n, 1_000_001n, 400_000_000n, 123_456_789n, 2n ** 96n];
+      for (const bound of [1n, 3n, 10n ** 18n, 4n * 10n ** 18n, 3_333_333_333_333_333_333n, 2n ** 80n + 7n]) {
+        await reserve.setMinEdmPerEdsd(bound);
+        for (const amount of amounts) {
+          expect(minEdmFor(amount, bound), `${amount} at ${bound}`).to.equal(await reserve.minEdmFor(amount));
+        }
+      }
+      expect(minEdmFor(400_000_000n, 4n * 10n ** 18n)).to.equal(1600n * 10n ** 18n); // 400 EDSD at 0.25 EDSD per EDM
+      expect(minEdmFor(1n, 1n)).to.equal(1n); // 1e-6 rounded up
+    });
+  });
+
+  describe("role ids (roles.ts)", function () {
+    it("roleId equals every role constant of every AccessControl contract", async function () {
+      const edm = await (await ethers.getContractFactory("MockBurnableEDM")).deploy();
+      const reserve = await (await ethers.getContractFactory("BurnReserve")).deploy(
+        await edsd.getAddress(), await edm.getAddress(), admin.address, 0, 1n, 3600, 1n, 3600
+      );
+      const ledger = await (await ethers.getContractFactory("EnergyLedger")).deploy(admin.address);
+      const certificate = await (await ethers.getContractFactory("EnergyCertificate")).deploy(admin.address);
+      const app = await (await ethers.getContractFactory("EnergyApplication")).deploy(
+        gateAddr, await ledger.getAddress(), await certificate.getAddress(), id("EDMA_ENERGY"), admin.address, 0
+      );
+      const contracts = { EDSD: edsd, TradeSettlement: settlement, FeeRouter: feeRouter, BurnReserve: reserve, EnergyApplication: app };
+      expect(Object.keys(CONTRACT_ROLES).sort()).to.deep.equal(Object.keys(contracts).sort());
+      let checked = 0;
+      for (const [name, contract] of Object.entries(contracts)) {
+        // Every *_ROLE getter of the compiled contract is a role the SDK names, and the other way round.
+        const getters = contract.interface.fragments
+          .filter((x) => x.type === "function" && /_ROLE$/.test(x.name) && x.inputs.length === 0)
+          .map((x) => x.name);
+        expect([...CONTRACT_ROLES[name]].sort(), name).to.deep.equal(getters.sort());
+        for (const role of CONTRACT_ROLES[name]) {
+          expect(roleId(role), `${name}.${role}`).to.equal(await contract[role]());
+          checked++;
+        }
+        expect(await contract.hasRole(roleId("DEFAULT_ADMIN_ROLE"), admin.address)).to.equal(true);
+      }
+      expect(checked).to.equal(14);
+      expect(DEFAULT_ADMIN_ROLE).to.equal(ethers.ZeroHash);
+      expect(roleId("OPERATOR_ROLE")).to.equal(id("OPERATOR_ROLE"));
     });
   });
 
