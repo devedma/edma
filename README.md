@@ -286,8 +286,8 @@ The `run.sh` commands are given from `packages/contracts`.
 
 Things to check before relying on the devnet:
 
-- `deployments/devnet/addresses.json` records the deployment of 14:51 UTC on 2 Dec 2026 at L2
-  block 165, from commit `26ed3f0` (the D-27 message gas floors): the current contracts with the
+- `deployments/devnet/addresses.json` records the deployment of 18:11 UTC on 2 Dec 2026 at L2
+  block 168, from commit `1c0f3fd` (the D-29 hardening): the current contracts with the
   bridge tokens (`bridge` section), deployed and verified by `devnet/devnet-reset.sh --demo
   --relay` (287 wiring checks), followed by the demo (34 checks), the 16-attestor export (5
   checks) and the relay of nine messages to L1. A reset after a contract change makes it
