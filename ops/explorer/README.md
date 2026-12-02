@@ -128,7 +128,7 @@ Backend image `ghcr.io/blockscout/blockscout-optimism:9.0.2@sha256:60fcde13…` 
 - **live-check** (`--expect-bridge --expect-l1-links`, config + deployments of `site/`): exit 0 —
   114 transactions (12 deployments), 183 logs of the 12 EDMA contracts, 84 distinct events and 62
   methods decoded; reads of 4 records, 1 device, fee terms of 1 order; bridging recognised
-  (EDSD out to Ethereum ×1, EDSD back ×1, L2EDM deposit ×1, L2EDM permanent burn ×1, burn reported
+  (USDvf out to Ethereum ×1, USDvf back ×1, L2EDM deposit ×1, L2EDM permanent burn ×1, burn reported
   ×1); 4 L1 contracts (PoVMirror, L1EDSD, L1EDM, L1EDMBurnLedger) listed with links to the
   configured L1 explorer. The API's rate limit answered 429 twice during the full-history sweep
   (waited out: 10 s) — the limits are on.

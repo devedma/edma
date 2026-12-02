@@ -5,7 +5,7 @@
 # Wipes the local devnet and brings up a brand-new chain:
 #   1. fresh L1 + L2 genesis (chain 900 / 741)
 #   2. L1, L2, op-node, op-batcher, op-proposer
-#   3. the EDMA contracts, deployed and wired: the PoV core, EDSD, FeeRouter,
+#   3. the EDMA contracts, deployed and wired: the PoV core, EDSD (USDvf), FeeRouter,
 #      BurnReserve (on L2EDM, a period cap and a price bound), TradeSettlement,
 #      the energy contracts and PoVExporter on L2, and PoVMirror on L1
 #      (exporter and mirror wired to each other through the devnet's
@@ -13,7 +13,7 @@
 #      registered and the demo attestors approved for them by the network.
 #      The bridges, through the devnet's StandardBridge: a stand-in L1 EDM and
 #      L1EDMBurnLedger on L1, L2EDM on L2 (EDM bridged from L1, burned for
-#      real by BurnReserve), and L1EDSD on L1 (EDSD's token on Ethereum).
+#      real by BurnReserve), and L1EDSD on L1 (USDvf on Ethereum, "USD Verified (bridged)").
 #      Without the L1 step (--no-mirror) EDM is the fallback MockBridgedEDM
 #   4. Blockscout, re-indexing from block 0
 #
@@ -64,17 +64,17 @@
 #                   rejections, two records exported and one of them revoked;
 #                   with the bridges (unless --no-mirror): the buyback's EDM
 #                   deposited from L1 and burned in supply, the burn counter
-#                   reported towards L1, 5,000 EDSD bridged to L1EDSD, and a
+#                   reported towards L1, 5,000 USDvf bridged to L1EDSD, and a
 #                   LOCKED balance refused by the bridge;
 #                   then (unless --no-mirror) script/demo-export-max.js:
 #                   one record with the maximum of 16 attestors, exported
 #   --relay         after the demo, run the L2→L1 relayer for every pending
 #                   message (script/relay/run.sh -- --all-pending: exports,
-#                   the EDSD withdrawal to L1EDSD, the L2EDM burn report) and
+#                   the USDvf withdrawal to L1EDSD, the L2EDM burn report) and
 #                   wait until the mirror on L1 matches the gate (a few
 #                   minutes: it waits for the proposer and the devnet's proof
 #                   delays); then check on L1 that L1EDSD's supply equals the
-#                   EDSD the L2 bridge escrows for it and that
+#                   USDvf the L2 bridge escrows for it and that
 #                   L1EDMBurnLedger.burnedOnL2 equals L2EDM.totalBurned.
 #                   Needs --demo; cannot be combined with --no-mirror
 #   --no-explorer   do not reset Blockscout; it is stopped instead, since

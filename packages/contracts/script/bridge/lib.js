@@ -31,8 +31,8 @@ const DEFAULT_DEV_INDEX = 27;
 // first mint included, used 93,999 gas on the devnet) and of L2EDM.reportBurned (its minimum).
 const BRIDGE_GAS_LIMIT = 200_000;
 const BURN_REPORT_GAS_LIMIT = 150_000;
-const DEFAULT_L1_EDSD_NAME = "Bridged EDSD (EDMA L2)";
-const DEFAULT_L1_EDSD_SYMBOL = "bEDSD";
+const DEFAULT_L1_EDSD_NAME = "USD Verified (bridged)";
+const DEFAULT_L1_EDSD_SYMBOL = "USDvf";
 
 const IFACE_OPTIMISM_MINTABLE = "0xec4fc8e3";
 const IFACE_LEGACY_MINTABLE = "0x1d1d8b63";
@@ -211,7 +211,7 @@ async function checkL1EDSD(token, x) {
   const pending = await token.pendingDefaultAdmin();
   check(checks, "bridge()", same(await token.bridge(), x.l1Bridge));
   check(checks, "remoteToken()", same(await token.remoteToken(), x.edsd));
-  check(checks, "decimals() == 6 == EDSD", Number(await token.decimals()) === 6);
+  check(checks, "decimals() == 6 == USDvf", Number(await token.decimals()) === 6);
   check(checks, "ERC-165 IOptimismMintableERC20", await supports(token, IFACE_OPTIMISM_MINTABLE));
   check(checks, "ERC-165 not ILegacyMintableERC20", !(await supports(token, IFACE_LEGACY_MINTABLE)));
   check(checks, "defaultAdmin()", same(await token.defaultAdmin(), x.admin), `expected ${x.admin}`);
@@ -279,9 +279,9 @@ async function deployL1EDSD(hre, o) {
   if (refusals.length) throw new Error(`refusing to deploy L1EDSD on L1 chain ${b.l1ChainId}:\n  - ${refusals.join("\n  - ")}`);
 
   // EDSD as the L2 bridge will see it: 6 decimals, and NOT a mintable token (so it is escrowed).
-  const edsd = await expectToken(o.l2Provider, o.edsd, "EDSD (L2)", 6);
+  const edsd = await expectToken(o.l2Provider, o.edsd, "USDvf (L2)", 6);
   for (const [iface, label] of [[IFACE_OPTIMISM_MINTABLE, "IOptimismMintableERC20"], [IFACE_LEGACY_MINTABLE, "ILegacyMintableERC20"]]) {
-    if (await supports(edsd, iface)) throw new Error(`the L2 token ${o.edsd} claims ${label}: the L2 bridge would burn it instead of escrowing it. This is not EDSD`);
+    if (await supports(edsd, iface)) throw new Error(`the L2 token ${o.edsd} claims ${label}: the L2 bridge would burn it instead of escrowing it. This is not USDvf`);
   }
   const name = o.name || DEFAULT_L1_EDSD_NAME;
   const symbol = o.symbol || DEFAULT_L1_EDSD_SYMBOL;

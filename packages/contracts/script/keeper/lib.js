@@ -482,7 +482,7 @@ function bridgeAlerts({ l1EdsdSupply = null, escrow = null, watch = [] }) {
   if (l1EdsdSupply !== null && escrow !== null && BigInt(l1EdsdSupply) > BigInt(escrow)) {
     alerts.push({
       kind: "l1edsd_supply_exceeds_escrow", severity: "failing",
-      detail: `L1EDSD.totalSupply() ${formatUnits(l1EdsdSupply, 6)} is above the EDSD the L2StandardBridge holds for it (${formatUnits(escrow, 6)}): EDSD on Ethereum is not fully backed`,
+      detail: `L1EDSD.totalSupply() ${formatUnits(l1EdsdSupply, 6)} is above the USDvf the L2StandardBridge holds for it (${formatUnits(escrow, 6)}): USDvf on Ethereum is not fully backed`,
     });
   }
   for (const w of watch) {

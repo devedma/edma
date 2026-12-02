@@ -64,7 +64,7 @@ function bridgeSection(deployment: DeploymentFile): void {
   }
 }
 
-/** Addresses of the EDSD bridge pair, from the address file. */
+/** Addresses of the USDvf bridge pair, from the address file. */
 export function edsdBridgeAddressesFromDeployment(deployment: DeploymentFile): {
   edsd: Hex;
   l1Edsd: Hex;
@@ -73,8 +73,8 @@ export function edsdBridgeAddressesFromDeployment(deployment: DeploymentFile): {
 } {
   bridgeSection(deployment);
   return {
-    edsd: deploymentAddress(deployment, ["bridge.edsd.l2Token", "contracts.EDSD"], "EDSD on L2"),
-    l1Edsd: deploymentAddress(deployment, ["bridge.L1EDSD", "bridge.edsd.l1Token"], "L1EDSD (EDSD on Ethereum)"),
+    edsd: deploymentAddress(deployment, ["bridge.edsd.l2Token", "contracts.EDSD"], "USDvf on L2"),
+    l1Edsd: deploymentAddress(deployment, ["bridge.L1EDSD", "bridge.edsd.l1Token"], "L1EDSD (USDvf on Ethereum)"),
     l2Bridge: deploymentAddress(deployment, ["bridge.l2StandardBridge"], "the L2StandardBridge"),
     l1Bridge: optionalDeploymentAddress(deployment, ["bridge.l1StandardBridge"]),
   };

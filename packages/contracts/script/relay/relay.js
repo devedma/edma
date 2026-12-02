@@ -24,7 +24,7 @@ const USAGE = `usage: relay.js [options] <l2 tx hash>... | --all-pending
 
   --all-pending           relay every message of the known sources (scans their events on L2):
                             export       PoVExporter: records, statuses, attestor lists
-                            edsd-bridge  L2StandardBridge ERC-20 withdrawals of the EDSD token
+                            edsd-bridge  L2StandardBridge ERC-20 withdrawals of the USDvf token
                             edm-burn     L2EDM.BurnReported (the burn counter for L1EDMBurnLedger)
                           a source whose contract address is not known is skipped, and said so
   --sources <a,b,...>     limit --all-pending to these sources (default: all three)
@@ -38,7 +38,7 @@ const USAGE = `usage: relay.js [options] <l2 tx hash>... | --all-pending
   --portal <address>      OptimismPortal on L1       (default: read from the L1 messenger)
   --mirror <address>      PoVMirror on L1            (default: from the deployment file)
   --bridge <file>         bridge-addresses.json of script/bridge (env EDMA_BRIDGE_ADDRESSES): L1EDSD, L2EDM, ledger
-  --edsd <address>        EDSD on L2                 (default: contracts.EDSD of the deployment file)
+  --edsd <address>        USDvf on L2                 (default: contracts.EDSD of the deployment file)
   --l1-edsd <address>     L1EDSD on L1               (default: from the bridge file)
   --l2-edm <address>      L2EDM on L2                (default: from the bridge file, else the deployment's
                                                       EDM when it answers BURN_LEDGER())
@@ -322,12 +322,12 @@ function pendingSources({ sources = SOURCES, exporter = null, edsd = null, l2Edm
         });
       }
     } else if (source === "edsd-bridge") {
-      if (!edsd) skipped.push({ source, why: "no EDSD address (--edsd or a deployment file)" });
+      if (!edsd) skipped.push({ source, why: "no USDvf address (--edsd or a deployment file)" });
       else {
         // ERC20BridgeInitiated(localToken = EDSD, …) of the L2StandardBridge: every ERC-20 path
         // of the bridge (bridgeERC20, bridgeERC20To, the legacy withdraw functions) emits it.
         filters.push({
-          source, what: `L2StandardBridge ${L.L2_STANDARD_BRIDGE}, token EDSD ${edsd}`, address: L.L2_STANDARD_BRIDGE,
+          source, what: `L2StandardBridge ${L.L2_STANDARD_BRIDGE}, token USDvf ${edsd}`, address: L.L2_STANDARD_BRIDGE,
           topics: [L.l2BridgeInterface.getEvent("ERC20BridgeInitiated").topicHash, pad(edsd)],
         });
       }
@@ -1003,8 +1003,8 @@ async function verifyBridge(ctx, items) {
   if (relayed.some((i) => i.source === "edsd-bridge") && ctx.known.edsd && ctx.known.l1Edsd) {
     const supply = await new ethers.Contract(ctx.known.l1Edsd, L.ERC20_ABI, ctx.l1).totalSupply();
     const escrow = await new ethers.Contract(L.L2_STANDARD_BRIDGE, L.L2_BRIDGE_ABI, ctx.l2).deposits(ctx.known.edsd, ctx.known.l1Edsd);
-    check("L1EDSD supply ≤ EDSD in escrow in the L2StandardBridge", supply <= escrow,
-      `${L.formatUnits(supply, 6)} ≤ ${L.formatUnits(escrow, 6)} EDSD`);
+    check("L1EDSD supply ≤ USDvf in escrow in the L2StandardBridge", supply <= escrow,
+      `${L.formatUnits(supply, 6)} ≤ ${L.formatUnits(escrow, 6)} USDvf`);
   }
   return report;
 }

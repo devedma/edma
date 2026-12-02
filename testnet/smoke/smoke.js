@@ -128,11 +128,11 @@ async function main() {
   const tag = `rehearsal-${Date.now()}`;
   const orderId = common.id(`order:${tag}`);
   const total = ethers.parseUnits("1000", 6);
-  await send("createOrder  1,000 EDSD, one milestone ON_BOARD 100 %", settlement.createOrder(
+  await send("createOrder  1,000 USDvf, one milestone ON_BOARD 100 %", settlement.createOrder(
     orderId, supplier, common.id("corridor:rehearsal"), total,
     [{ milestoneId: common.PURPOSES.ON_BOARD, weightBps: 10000, schemaId: common.SCHEMA_IDS.ON_BOARD }]));
   await send("fundOrder", settlement.fundOrder(orderId, common.id(`payment:${tag}`)));
-  if ((await edsd.lockedOf(supplier)) < total) throw new Error("the order's EDSD is not locked in the supplier's wallet");
+  if ((await edsd.lockedOf(supplier)) < total) throw new Error("the order's USDvf is not locked in the supplier's wallet");
   const bl = { id: `BL-${tag}`, containers: ["MSKU0000001"], voyage: "V-REHEARSAL-1" };
   const claim = {
     appId: d.trade.appId,
@@ -158,7 +158,7 @@ async function main() {
     orderId, supplier, totalValue: total, settleTx: settled.hash, settleGas: settled.gasUsed, recordId, receiptId: ok.args.receiptId,
     fee: ok.args.fee, netToSupplier: ok.args.netToSupplier, supplierFreeAfter: (await edsd.balanceOf(supplier)) - (await edsd.lockedOf(supplier)),
   };
-  console.log(`     ✓ settled: record ${recordId}; fee ${ethers.formatUnits(ok.args.fee, 6)} EDSD, ${ethers.formatUnits(ok.args.netToSupplier, 6)} EDSD released to the supplier`);
+  console.log(`     ✓ settled: record ${recordId}; fee ${ethers.formatUnits(ok.args.fee, 6)} USDvf, ${ethers.formatUnits(ok.args.netToSupplier, 6)} USDvf released to the supplier`);
 
   // ── E ──────────────────────────────────────────────────────────────────────
   console.log("[E] Export the record and its attestors to L1 (PoVExporter → L2CrossDomainMessenger)");

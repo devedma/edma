@@ -29,8 +29,8 @@ describe("bridge / L1EDSD (EDSD on Ethereum)", function () {
       const f = await loadFixture(deployBridgeFixture);
       expect(await f.l1Edsd.decimals()).to.equal(6);
       expect(await f.l1Edsd.decimals()).to.equal(await f.edsd.decimals());
-      expect(await f.l1Edsd.name()).to.equal("Bridged EDSD (EDMA L2)");
-      expect(await f.l1Edsd.symbol()).to.equal("bEDSD");
+      expect(await f.l1Edsd.name()).to.equal("USD Verified (bridged)");
+      expect(await f.l1Edsd.symbol()).to.equal("USDvf");
       expect(await f.l1Edsd.remoteToken()).to.equal(f.addr.edsd);
       expect(await f.l1Edsd.REMOTE_TOKEN()).to.equal(f.addr.edsd);
       expect(await f.l1Edsd.bridge()).to.equal(f.addr.l1Bridge);
@@ -63,7 +63,7 @@ describe("bridge / L1EDSD (EDSD on Ethereum)", function () {
     it("constructor rejects zero addresses, a bridge without code, empty strings, a zero admin", async function () {
       const f = await loadFixture(deployBridgeFixture);
       const F = await ethers.getContractFactory("L1EDSD");
-      const ok = [f.addr.l1Bridge, f.addr.edsd, "Bridged EDSD", "bEDSD", f.admin.address, ADMIN_DELAY];
+      const ok = [f.addr.l1Bridge, f.addr.edsd, "USD Verified (bridged)", "USDvf", f.admin.address, ADMIN_DELAY];
       const but = (i, v) => ok.map((x, j) => (j === i ? v : x));
       await expect(F.deploy(...but(0, ethers.ZeroAddress))).to.be.revertedWithCustomError(F, "ZeroAddress");
       await expect(F.deploy(...but(1, ethers.ZeroAddress))).to.be.revertedWithCustomError(F, "ZeroAddress");

@@ -20,7 +20,7 @@ export const L2_STANDARD_BRIDGE: Hex = "0x42000000000000000000000000000000000000
 export const L2_CROSS_DOMAIN_MESSENGER: Hex = "0x4200000000000000000000000000000000000007";
 export const L2_TO_L1_MESSAGE_PASSER: Hex = "0x4200000000000000000000000000000000000016";
 
-/** `minGasLimit` script/bridge/README.md recommends for an EDSD or EDM bridge message (both directions). */
+/** `minGasLimit` script/bridge/README.md recommends for a USDvf or EDM bridge message (both directions). */
 export const DEFAULT_BRIDGE_GAS_LIMIT = 200_000;
 
 /** The ERC-20 part of StandardBridge (both sides), with the legacy events of each side. */

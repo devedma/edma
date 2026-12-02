@@ -24,7 +24,7 @@ import {
   type WithdrawalStatus,
   type WithdrawalStatusOptions,
 } from "./opstack";
-import type { DecodedEvent, DeploymentFile, Hex, PreflightProblem, TxResult } from "./types";
+import { TOKEN_SYMBOL, type DecodedEvent, type DeploymentFile, type Hex, type PreflightProblem, type TxResult } from "./types";
 
 /** One runner per chain. */
 export interface BridgeRunners {
@@ -87,7 +87,7 @@ export interface BridgeResult extends TxResult {
 
 /** `l1Supply == escrow`, read on both chains. */
 export interface EdsdSupplyCheck {
-  /** EDSD held by the L2StandardBridge for the pair (EDSD, L1EDSD) */
+  /** USDvf held by the L2StandardBridge for the pair (EDSD, L1EDSD) */
   escrow: bigint;
   /** L1EDSD.totalSupply() */
   l1Supply: bigint;
@@ -159,7 +159,7 @@ async function send(
 // ─── EDSD ↔ Ethereum ───────────────────────────────────────────────────────────
 
 export interface EdsdBridgeAddresses {
-  /** EDSD on EDMA L2 */
+  /** USDvf on EDMA L2 */
   edsd: Hex;
   /** L1EDSD on Ethereum */
   l1Edsd: Hex;
@@ -170,18 +170,18 @@ export interface EdsdBridgeAddresses {
 }
 
 /**
- * EDSD between EDMA L2 and Ethereum through the canonical StandardBridge.
+ * USDvf between EDMA L2 and Ethereum through the canonical StandardBridge.
  *
  * L2 → L1 (`bridgeToL1`): approve the L2StandardBridge, then `bridgeERC20` / `bridgeERC20To`
- * (EDSD, L1EDSD, …). The bridge takes the EDSD with `transferFrom` and escrows it; after the
+ * (EDSD, L1EDSD, …). The bridge takes the USDvf with `transferFrom` and escrows it; after the
  * withdrawal is proven and finalized on Ethereum (`withdrawalStatus`) the L1StandardBridge mints
- * L1EDSD. L1 → L2 (`bridgeToL2`): `bridgeERC20[To]` (L1EDSD, EDSD, …) on the L1StandardBridge;
- * no approval, the bridge burns from the caller; the L2 bridge then releases the escrowed EDSD.
+ * L1EDSD. L1 → L2 (`bridgeToL2`): `bridgeERC20[To]` (L1EDSD, USDvf, …) on the L1StandardBridge;
+ * no approval, the bridge burns from the caller; the L2 bridge then releases the escrowed USDvf.
  *
  * Refused before anything is sent (`{ skipChecks: true }` sends anyway): a remote token that is
- * not this pair's L1EDSD (the EDSD would be escrowed under another pair and never released), a
+ * not this pair's L1EDSD (the USDvf would be escrowed under another pair and never released), a
  * recipient that cannot receive (zero, the EDSD contract, the token or bridge contracts), more
- * than the FREE balance (`freeBalanceOf`: locked EDSD cannot leave), EDSD paused, L1EDSD paused
+ * than the FREE balance (`freeBalanceOf`: locked USDvf cannot leave), USDvf paused, L1EDSD paused
  * for the return leg, `bridgeERC20` from a contract.
  */
 export class EdsdBridgeClient {
@@ -207,7 +207,7 @@ export class EdsdBridgeClient {
   }
 
   /**
-   * From the address file: EDSD (`bridge.edsd.l2Token`, else `contracts.EDSD`), L1EDSD
+   * From the address file: USDvf (`bridge.edsd.l2Token`, else `contracts.EDSD`), L1EDSD
    * (`bridge.L1EDSD`, else `bridge.edsd.l1Token`), `bridge.l2StandardBridge`,
    * `bridge.l1StandardBridge`. A missing key throws a `DeploymentKeyError` naming it.
    */
@@ -245,12 +245,12 @@ export class EdsdBridgeClient {
 
   // ─── Views ──────────────────────────────────────────────────────────────────
 
-  /** EDSD escrowed by the L2StandardBridge for the pair: `deposits(EDSD, L1EDSD)`. */
+  /** USDvf escrowed by the L2StandardBridge for the pair: `deposits(EDSD, L1EDSD)`. */
   async escrow(): Promise<bigint> {
     return callView(this.l2Bridge(), "L2StandardBridge", "deposits", [this.addresses.edsd, this.addresses.l1Edsd]);
   }
 
-  /** L1EDSD.totalSupply() (EDSD on Ethereum). */
+  /** L1EDSD.totalSupply() (USDvf on Ethereum). */
   async l1TotalSupply(): Promise<bigint> {
     return callView(this.l1Edsd(), "L1EDSD", "totalSupply", []);
   }
@@ -259,7 +259,7 @@ export class EdsdBridgeClient {
     return callView(this.l1Edsd(), "L1EDSD", "balanceOf", [holder]);
   }
 
-  /** EDSD a holder can move on L2 (and so bridge): balance minus locked. */
+  /** USDvf a holder can move on L2 (and so bridge): balance minus locked. */
   async freeBalanceOf(holder: Hex): Promise<bigint> {
     return callView(this.edsd(), "EDSD", "freeBalanceOf", [holder]);
   }
@@ -273,7 +273,7 @@ export class EdsdBridgeClient {
   }
 
   /**
-   * The supply invariant: every L1EDSD is backed by one EDSD in the L2 escrow, so
+   * The supply invariant: every L1EDSD is backed by one USDvf in the L2 escrow, so
    * `l1Supply <= escrow` always and `l1Supply == escrow` once nothing is in transit. Reads both
    * chains at their latest blocks.
    */
@@ -281,19 +281,19 @@ export class EdsdBridgeClient {
     const [escrow, l1Supply] = await Promise.all([this.escrow(), this.l1TotalSupply()]);
     const difference = escrow - l1Supply;
     if (difference === 0n) {
-      return { escrow, l1Supply, difference, status: "equal", ok: true, explanation: `L1 supply equals the escrow (${units(escrow, 6)} EDSD)` };
+      return { escrow, l1Supply, difference, status: "equal", ok: true, explanation: `L1 supply equals the escrow (${units(escrow, 6)} ${TOKEN_SYMBOL})` };
     }
     if (difference > 0n) {
       return {
         escrow, l1Supply, difference, status: "in-transit", ok: true,
         explanation:
-          `${units(difference, 6)} EDSD is escrowed on L2 without L1EDSD on Ethereum: withdrawals not yet finalized on L1 ` +
+          `${units(difference, 6)} ${TOKEN_SYMBOL} is escrowed on L2 without L1EDSD on Ethereum: withdrawals not yet finalized on L1 ` +
           `(or failed there and waiting for a replay), or bridge-backs burned on L1 and not yet released on L2`,
       };
     }
     return {
       escrow, l1Supply, difference, status: "violated", ok: false,
-      explanation: `L1EDSD supply ${units(l1Supply, 6)} is ABOVE the L2 escrow ${units(escrow, 6)}: L1EDSD exists that no escrowed EDSD backs`,
+      explanation: `L1EDSD supply ${units(l1Supply, 6)} is ABOVE the L2 escrow ${units(escrow, 6)}: L1EDSD exists that no escrowed USDvf backs`,
     };
   }
 
@@ -329,18 +329,18 @@ export class EdsdBridgeClient {
       from ? callView(edsd, "EDSD", "freeBalanceOf", [from]) : Promise.resolve(null),
       from ? callView(edsd, "EDSD", "lockedOf", [from]) : Promise.resolve(null),
     ]);
-    if (paused) add("EnforcedPause", "EDSD is paused: nothing can be bridged out until the admin unpauses it");
+    if (paused) add("EnforcedPause", "USDvf is paused: nothing can be bridged out until the admin unpauses it");
     if (from && free !== null && amount > free) {
       add(
         locked !== 0n ? "InsufficientFreeBalance" : "ERC20InsufficientBalance",
-        `${from} has ${units(free, 6)} free EDSD${locked ? ` (${units(locked, 6)} more is locked and cannot be bridged)` : ""}; ${units(amount, 6)} was asked for`
+        `${from} has ${units(free, 6)} free ${TOKEN_SYMBOL}${locked ? ` (${units(locked, 6)} more is locked and cannot be bridged)` : ""}; ${units(amount, 6)} was asked for`
       );
     }
     // Warnings: delays on L1 (recoverable). Only for a pair that checked out.
     if (this.runners.l1 && !problems.some((p) => p.errorName === "WrongRemoteToken")) {
       if (await this.l1EdsdPaused()) {
         warnings.push(
-          "L1EDSD is paused on Ethereum: the mint will fail when the withdrawal is finalized; the message can be replayed after the unpause (the EDSD waits in the escrow)"
+          "L1EDSD is paused on Ethereum: the mint will fail when the withdrawal is finalized; the message can be replayed after the unpause (the USDvf waits in the escrow)"
         );
       }
     }
@@ -393,7 +393,7 @@ export class EdsdBridgeClient {
     if (remote !== this.addresses.edsd) {
       add(
         "Error",
-        `L1EDSD ${this.addresses.l1Edsd} is paired with ${remote}, not with EDSD ${this.addresses.edsd}: the L1 bridge reverts "StandardBridge: wrong remote token for Optimism Mintable ERC20 local token"`
+        `L1EDSD ${this.addresses.l1Edsd} is paired with ${remote}, not with USDvf ${this.addresses.edsd}: the L1 bridge reverts "StandardBridge: wrong remote token for Optimism Mintable ERC20 local token"`
       );
     }
     const to = options.to !== undefined ? options.to : from;
@@ -409,7 +409,7 @@ export class EdsdBridgeClient {
     }
     if (this.runners.l2 && (await this.edsdPaused())) {
       warnings.push(
-        "EDSD is paused on L2: the release from the escrow will fail when the deposit lands; anyone can replay the message on the L2 messenger after the unpause"
+        "USDvf is paused on L2: the release from the escrow will fail when the deposit lands; anyone can replay the message on the L2 messenger after the unpause"
       );
     }
     return conclude(problems, warnings, from);
@@ -442,7 +442,7 @@ export class EdsdBridgeClient {
     return withdrawalStatus(l2TxHash, runnerOf("l1", this.runners, "withdrawalStatus"), l2.provider, options);
   }
 
-  /** Decode a receipt's logs: EDSD, L1EDSD, the bridges, the messengers, the message passer. */
+  /** Decode a receipt's logs: USDvf, L1EDSD, the bridges, the messengers, the message passer. */
   decodeEvents(receipt: { logs: readonly { address: string; topics: readonly string[]; data: string }[] }): DecodedEvent[] {
     return decodeLogs(receipt.logs, this.book);
   }
@@ -453,14 +453,14 @@ export class EdsdBridgeClient {
     if (!this.runners.l1) {
       add(
         "RemoteTokenNotVerified",
-        `no L1 runner: cannot check that ${this.addresses.l1Edsd} is the L1EDSD of EDSD. A wrong remote token strands the EDSD in the L2 escrow for good; give the L1 provider (or skipChecks)`
+        `no L1 runner: cannot check that ${this.addresses.l1Edsd} is the L1EDSD of USDvf. A wrong remote token strands the USDvf in the L2 escrow for good; give the L1 provider (or skipChecks)`
       );
       return;
     }
     const l1Edsd = this.l1Edsd();
     const l1 = this.runners.l1;
     if (!(await hasCode(l1, this.addresses.l1Edsd))) {
-      add("WrongRemoteToken", `${this.addresses.l1Edsd} has no code on L1: the EDSD would be escrowed for a token that does not exist and never released`);
+      add("WrongRemoteToken", `${this.addresses.l1Edsd} has no code on L1: the USDvf would be escrowed for a token that does not exist and never released`);
       return;
     }
     let remote: Hex | null = null;
@@ -474,13 +474,13 @@ export class EdsdBridgeClient {
       remote = null;
     }
     if (remote === null || !mintable) {
-      add("WrongRemoteToken", `${this.addresses.l1Edsd} on L1 is not an OptimismMintableERC20: the EDSD would be escrowed and never released`);
+      add("WrongRemoteToken", `${this.addresses.l1Edsd} on L1 is not an OptimismMintableERC20: the USDvf would be escrowed and never released`);
       return;
     }
     if (remote !== this.addresses.edsd) {
       add(
         "WrongRemoteToken",
-        `${this.addresses.l1Edsd} on L1 is paired with ${remote}, not with EDSD ${this.addresses.edsd}: the EDSD would be escrowed under another pair and never released`
+        `${this.addresses.l1Edsd} on L1 is paired with ${remote}, not with USDvf ${this.addresses.edsd}: the USDvf would be escrowed under another pair and never released`
       );
       return;
     }
@@ -510,7 +510,7 @@ export class EdsdBridgeClient {
       add(
         "UnsafeRecipient",
         side === "L1"
-          ? "the recipient is the zero address: the mint on L1 reverts (ERC20InvalidReceiver) at every replay; the EDSD stays in the escrow for good"
+          ? "the recipient is the zero address: the mint on L1 reverts (ERC20InvalidReceiver) at every replay; the USDvf stays in the escrow for good"
           : "the recipient is the zero address: the L1EDSD is burned, and the release on L2 reverts (ERC20InvalidReceiver) at every replay"
       );
       return;

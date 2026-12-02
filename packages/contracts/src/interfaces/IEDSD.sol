@@ -3,8 +3,9 @@ pragma solidity 0.8.24;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
-/// @title IEDSD — EDMA Settlement Dollar
-/// @notice Spec §7.2 (decided 30 Nov 2026):
+/// @title IEDSD — USDvf (USD Verified), the settlement stablecoin of EDMA L2
+/// @notice The token's public name is USD Verified (USDvf); "EDSD" remains the internal contract name.
+///         Spec §7.2 (decided 30 Nov 2026):
 ///   E-1 minted only by an authorised controller, against received funds, with a payment reference
 ///   E-2 minted straight into the supplier's wallet as a LOCKED balance, one lock per milestone
 ///   E-3 a locked balance cannot be transferred, bridged or redeemed

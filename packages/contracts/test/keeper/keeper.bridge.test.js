@@ -229,7 +229,7 @@ describe("keeper: wave-8 duties (storedStatusOf, EDM burn reports, bridge alerts
       await keeper.tick();
       const alerts = keeper.state.alerts.map((a) => a.kind);
       expect(alerts).to.deep.equal(["bridge_message_failed"]);
-      expect(keeper.state.alerts[0].detail).to.match(/EDSD bridge withdrawal of 100 to .* FAILED/);
+      expect(keeper.state.alerts[0].detail).to.match(/USDvf bridge withdrawal of 100 to .* FAILED/);
       const h = keeper.health();
       expect(h.status).to.equal("degraded");
       expect(h.problems.join(" ")).to.match(/must be replayed/);
@@ -263,7 +263,7 @@ describe("keeper: wave-8 duties (storedStatusOf, EDM burn reports, bridge alerts
       expect(bad.keeper.state.alerts.map((a) => a.kind)).to.deep.equal(["l1edsd_supply_exceeds_escrow"]);
       const h = bad.keeper.health();
       expect(h.status).to.equal("failing");
-      expect(h.failing.join(" ")).to.match(/L1EDSD.totalSupply\(\) 250 is above the EDSD the L2StandardBridge holds for it \(0\)/);
+      expect(h.failing.join(" ")).to.match(/L1EDSD.totalSupply\(\) 250 is above the USDvf the L2StandardBridge holds for it \(0\)/);
     });
   });
 });

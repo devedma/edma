@@ -9,8 +9,10 @@ import {IERC165} from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import {PermanentAdmin} from "../settlement/PermanentAdmin.sol";
 import {IOptimismMintableERC20} from "./interfaces/IOptimismMintableERC20.sol";
 
-/// @title L1EDSD — EDSD on Ethereum (the L1 representation of the L2-native EDSD)
-/// @notice Spec §7.2 E-6 / C-4: free EDSD can be bridged to Ethereum. EDSD lives on EDMA L2;
+/// @title L1EDSD — USDvf on Ethereum, "USD Verified (bridged)" (the L1 representation of the L2-native USDvf)
+/// @notice The token's public name is USD Verified (USDvf); "EDSD" remains the internal contract name
+///         (this contract: `L1EDSD`, public name "USD Verified (bridged)", symbol "USDvf").
+///         Spec §7.2 E-6 / C-4: free USDvf can be bridged to Ethereum. EDSD lives on EDMA L2;
 ///         this token is what a holder has on Ethereum after bridging through the rollup's
 ///         canonical StandardBridge. Every L1EDSD is backed by one EDSD held in escrow by the
 ///         L2StandardBridge for this pair: `totalSupply() <= deposits(EDSD, L1EDSD)` always,
@@ -72,7 +74,7 @@ contract L1EDSD is ERC20, PermanentAdmin, Pausable, IOptimismMintableERC20 {
 
     /// @param bridge_      L1StandardBridge PROXY of the EDMA rollup. Must be a contract.
     /// @param remoteToken_ EDSD on EDMA L2 (an address of another chain: it cannot be checked here).
-    /// @param name_        ERC-20 name; must say that this is bridged EDSD.
+    /// @param name_        ERC-20 name; must say that this is bridged USDvf (e.g. "USD Verified (bridged)").
     /// @param symbol_      ERC-20 symbol.
     /// @param admin        Default admin (grants PAUSER_ROLE, unpauses). Must be non-zero.
     /// @param adminDelay   Seconds a handover of the default admin must wait.
@@ -96,7 +98,7 @@ contract L1EDSD is ERC20, PermanentAdmin, Pausable, IOptimismMintableERC20 {
         _;
     }
 
-    /// @notice 6, as EDSD: the bridge moves raw amounts and never converts decimals.
+    /// @notice 6, as USDvf on L2: the bridge moves raw amounts and never converts decimals.
     function decimals() public pure override returns (uint8) {
         return 6;
     }

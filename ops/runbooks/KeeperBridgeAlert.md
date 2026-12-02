@@ -1,6 +1,6 @@
 # Alert: KeeperBridgeAlert
 
-**Meaning:** the keeper's read-only bridge check reports a problem with EDSD or EDM across the
+**Meaning:** the keeper's read-only bridge check reports a problem with USDvf or EDM across the
 rollup's StandardBridge. The label `kind` says which. **Severity:** SEV-1 for
 `l1edsd_supply_exceeds_escrow`; SEV-2 for `bridge_message_failed`. **Who:** on-call; incident lead
 for SEV-1.
@@ -10,12 +10,12 @@ the bridge addresses). No threshold: any alert counts.
 
 | `kind` | what the keeper saw | keeper health |
 | --- | --- | --- |
-| `l1edsd_supply_exceeds_escrow` | `L1EDSD.totalSupply()` above `L2StandardBridge.deposits(<EDSD>, <L1EDSD>)`: EDSD on Ethereum not fully backed | `failing` (`KeeperDown` fires too) |
-| `bridge_message_failed` | an L2→L1 withdrawal of EDSD or L2EDM was finalized and **failed** in the L1 messenger (e.g. L1EDSD paused at that moment) and was not replayed | `degraded` |
+| `l1edsd_supply_exceeds_escrow` | `L1EDSD.totalSupply()` above `L2StandardBridge.deposits(<EDSD>, <L1EDSD>)`: USDvf on Ethereum not fully backed | `failing` (`KeeperDown` fires too) |
+| `bridge_message_failed` | an L2→L1 withdrawal of USDvf or L2EDM was finalized and **failed** in the L1 messenger (e.g. L1EDSD paused at that moment) and was not replayed | `degraded` |
 
 ## Impact
 
-- `l1edsd_supply_exceeds_escrow`: unbacked EDSD may exist on Ethereum — the most serious bridge
+- `l1edsd_supply_exceeds_escrow`: unbacked USDvf (bridged) may exist on Ethereum — the most serious bridge
   fault. The chain exporter's `EdmaBridgeSupplyInvariantViolated` checks the same identity.
 - `bridge_message_failed`: one holder's withdrawal is not credited on L1 yet. Nothing is lost:
   the message is replayable.
@@ -49,5 +49,5 @@ the cause is removed → incident lead.
 
 ## Do NOT
 
-Do not mint, burn or move EDSD to "make the numbers match"; do not replay a message before its
+Do not mint, burn or move USDvf to "make the numbers match"; do not replay a message before its
 cause is removed (it fails again and costs gas).

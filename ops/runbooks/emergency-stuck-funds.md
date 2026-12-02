@@ -3,22 +3,22 @@
 **Severity:** SEV-2 (a holder's funds), SEV-3 (operational). **Drill:**
 `test/ops/05-l1-and-stuck-funds.drill.test.js` — "stuck funds, supplier lost its key",
 "stuck funds, a redemption that cannot be paid", "stuck funds, a buyback not closed in time",
-"stuck funds, EDSD bridged out with a wrong remote token", "stuck funds, EDSD paused when a deposit from L1 lands"
+"stuck funds, USDvf bridged out with a wrong remote token", "stuck funds, USDvf paused when a deposit from L1 lands"
 (and `test/ops/02-pause-everything.drill.test.js` — "L1EDSD pause on Ethereum" for the L1 replay).
 
-## 1. EDSD bridged out with a wrong remote token — PERMANENT
+## 1. USDvf bridged out with a wrong remote token — PERMANENT
 
 A holder called `L2StandardBridge.bridgeERC20(EDSD, <wrong L1 address>, …)` or
 `L2StandardBridge.bridgeERC20To(…)` with anything other than the published L1EDSD. The L2 bridge
-escrows the EDSD under the pair (EDSD, wrong address) — `L2StandardBridge.deposits(<EDSD>, <wrong>)`
+escrows the USDvf under the pair (EDSD, wrong address) — `L2StandardBridge.deposits(<EDSD>, <wrong>)`
 — and releases it only on a message from the L1 bridge for that pair, which needs a burn of the
 "wrong" token on L1. On L1 the withdrawal fails now and on every replay.
 
 **No EDMA role can release it** (`EDSD.reclaimFor` acts on locks only; no admin can move
 tokens). The only exception is when the wrong address is itself an OptimismMintable token on L1
-whose remote is EDSD: then the holder received that token on L1 and can bridge it back.
+whose remote is the EDSD contract: then the holder received that token on L1 and can bridge it back.
 **Response:** off-chain. Confirm the case from the `ERC20BridgeInitiated` event; tell the holder
-the funds are lost on-chain; whether EDMA compensates is a business decision (EDSD is a claim on
+the funds are lost on-chain; whether EDMA compensates is a business decision (USDvf is a claim on
 EDMA: a compensating payment does not change the on-chain escrow). Prevent it: publish one L1EDSD
 address; integrators use `bridgeERC20To(EDSD, L1EDSD, …)` only. The same permanence applies to
 bridging back to the EDSD contract or to the zero address.
@@ -26,7 +26,7 @@ bridging back to the EDSD contract or to the zero address.
 ## 2. A failed bridge message
 
 The keeper alerts `bridge_message_failed`. Typical causes: L1EDSD paused when a withdrawal was
-finalized; EDSD paused when a deposit landed on L2. Nothing is lost: the message is recorded as
+finalized; `EDSD` paused when a deposit landed on L2. Nothing is lost: the message is recorded as
 failed in the receiving messenger.
 1. Remove the cause (unpause by the respective Safe: `L1EDSD.unpause()`, `EDSD.unpause()`).
 2. Anyone replays with the original six arguments:
@@ -43,26 +43,26 @@ failed in the receiving messenger.
 `BuybackOverdue(<id>)`. The operator resolves it, late is allowed (event flag `late`):
 - bought the EDM: `BurnReserve.closeBuyback(<id>, <edmAmount ≥ BurnReserve.minEdmFor(edsdAmount)>, <purchaseRef>)`
   after approving the reserve for the EDM; below the bound it reverts `PriceAboveBound`;
-- did not buy: return the EDSD, `BurnReserve.cancelBuyback(<id>, <reason>)` after approving the
-  reserve for the whole `edsdAmount` (fails while EDSD is paused).
+- did not buy: return the USDvf, `BurnReserve.cancelBuyback(<id>, <reason>)` after approving the
+  reserve for the whole `edsdAmount` (fails while `EDSD` is paused).
 If the operator does not come back: `emergency-operator-compromise.md` (no write-off exists).
 
 ## 4. An order whose supplier lost its key
 
-The locked EDSD sits in a wallet nobody controls. It cannot be moved to a new address on-chain.
+The locked USDvf sits in a wallet nobody controls. It cannot be moved to a new address on-chain.
 1. Operator: `TradeSettlement.cancelOrder(<orderId>, <refundRef>)` (or `cancelMilestone` for the
-   pending milestones only). The locked EDSD is **burned**; settled milestones stay settled.
+   pending milestones only). The locked USDvf is **burned**; settled milestones stay settled.
 2. Off-chain: the buyer is refunded, or the supplier is paid for delivered goods under a new
    order to the supplier's new address (create + fund again after the bank confirms).
-3. EDSD already **released** to the lost wallet is free EDSD of that wallet: nobody can move it,
+3. USDvf already **released** to the lost wallet is free USDvf of that wallet: nobody can move it,
    and it cannot be clawed back. Off-chain settlement only.
 
 ## 5. A redemption that cannot be paid
 
-Bank details wrong, KYC failed, sanctions: the redeemer rejects it and the escrowed EDSD returns
-to the holder — `EDSD.rejectRedemption(<redemptionId>, "<reason>")`. Works while EDSD is paused.
+Bank details wrong, KYC failed, sanctions: the redeemer rejects it and the escrowed USDvf returns
+to the holder — `EDSD.rejectRedemption(<redemptionId>, "<reason>")`. Works while `EDSD` is paused.
 Never `EDSD.settleRedemption` a redemption that was not paid (it burns the escrow).
 
-## 6. EDSD stranded by a retired controller
+## 6. USDvf stranded by a retired controller
 
 `emergency-retired-controller.md`.

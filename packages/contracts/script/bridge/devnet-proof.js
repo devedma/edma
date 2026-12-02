@@ -110,7 +110,7 @@ async function main() {
     return s;
   };
   const show = (s) => {
-    line(`   L2: account ${fmt6(s.l2.meEdsd)} EDSD · treasury ${fmt6(s.l2.treasuryEdsd)} · L2 bridge holds ${fmt6(s.l2.bridgeEdsd)} · EDSD total supply ${fmt6(s.l2.edsdTotalSupply)}`);
+    line(`   L2: account ${fmt6(s.l2.meEdsd)} USDvf · treasury ${fmt6(s.l2.treasuryEdsd)} · L2 bridge holds ${fmt6(s.l2.bridgeEdsd)} · USDvf total supply ${fmt6(s.l2.edsdTotalSupply)}`);
     if (s.l1) line(`   L1: account ${fmt6(s.l1.meL1Edsd)} L1EDSD · L1EDSD total supply ${fmt6(s.l1.l1EdsdTotalSupply)} · escrow for the pair on L2 ${fmt6(s.l2.escrowForPair)}`);
   };
 
@@ -130,9 +130,9 @@ async function main() {
     state.l1Edsd = r;
     state.txs.push({ step: STEP, label: "deploy L1EDSD", chain: "L1", hash: r.deployTx, block: r.deployBlock });
     state.txs.push({ step: STEP, label: "grant PAUSER_ROLE on L1EDSD", chain: "L1", hash: r.guardianTx });
-    must((await edsd.balanceOf(treasury.address)) >= BORROW, `the devnet treasury ${treasury.address} holds at least ${fmt6(BORROW)} free EDSD to lend`);
-    await record(`treasury lends ${fmt6(BORROW)} EDSD to ${me}`, "L2", edsd.connect(treasury).transfer(me, BORROW));
-    must((await edsd.freeBalanceOf(me)) === BORROW, `the account holds ${fmt6(BORROW)} free EDSD on L2`);
+    must((await edsd.balanceOf(treasury.address)) >= BORROW, `the devnet treasury ${treasury.address} holds at least ${fmt6(BORROW)} free USDvf to lend`);
+    await record(`treasury lends ${fmt6(BORROW)} USDvf to ${me}`, "L2", edsd.connect(treasury).transfer(me, BORROW));
+    must((await edsd.freeBalanceOf(me)) === BORROW, `the account holds ${fmt6(BORROW)} free USDvf on L2`);
   } else if (STEP === "out") {
     const before = await snapshot();
     await record("approve the L2StandardBridge", "L2", edsd.approve(B.L2_STANDARD_BRIDGE, OUT_1));
@@ -140,32 +140,32 @@ async function main() {
     state.out1 = r.hash;
     const after = await snapshot();
     show(after);
-    must(after.l2.meEdsd === before.l2.meEdsd - OUT_1, `the account's EDSD fell by ${fmt6(OUT_1)}`);
-    must(after.l2.bridgeEdsd === before.l2.bridgeEdsd + OUT_1 && after.l2.escrowForPair === OUT_1, `the L2 bridge escrowed ${fmt6(OUT_1)} EDSD for the pair (deposits[EDSD][L1EDSD])`);
-    must(after.l2.edsdTotalSupply === before.l2.edsdTotalSupply, "EDSD total supply on L2 is unchanged");
+    must(after.l2.meEdsd === before.l2.meEdsd - OUT_1, `the account's USDvf fell by ${fmt6(OUT_1)}`);
+    must(after.l2.bridgeEdsd === before.l2.bridgeEdsd + OUT_1 && after.l2.escrowForPair === OUT_1, `the L2 bridge escrowed ${fmt6(OUT_1)} USDvf for the pair (deposits(EDSD, L1EDSD))`);
+    must(after.l2.edsdTotalSupply === before.l2.edsdTotalSupply, "USDvf total supply on L2 is unchanged");
     must(after.l1.l1EdsdTotalSupply === 0n, "nothing exists on L1 before the withdrawal is finalized");
     line(`RELAY ${r.hash}`);
   } else if (STEP === "back") {
     let s = await snapshot();
     show(s);
     must(s.l1.meL1Edsd === OUT_1 && s.l1.l1EdsdTotalSupply === OUT_1, `after the relay the account holds ${fmt6(OUT_1)} L1EDSD on L1 (total supply ${fmt6(OUT_1)})`);
-    must(s.l1.l1EdsdTotalSupply === s.l2.escrowForPair, "L1EDSD total supply == EDSD escrowed for the pair on L2");
+    must(s.l1.l1EdsdTotalSupply === s.l2.escrowForPair, "L1EDSD total supply == USDvf escrowed for the pair on L2");
     must((await l1Edsd.allowance(me, o.l1Bridge)) === 0n, "no allowance to the L1 bridge is needed (it burns from its caller)");
     const l2Before = s.l2.meEdsd;
-    await record(`L1StandardBridge.bridgeERC20To(L1EDSD, EDSD, self, ${fmt6(BACK_1)})`, "L1", l1Bridge.bridgeERC20To(state.l1Edsd.address, edsdAddr, me, BACK_1, GAS, "0x"));
+    await record(`L1StandardBridge.bridgeERC20To(L1EDSD, USDvf, self, ${fmt6(BACK_1)})`, "L1", l1Bridge.bridgeERC20To(state.l1Edsd.address, edsdAddr, me, BACK_1, GAS, "0x"));
     must((await l1Edsd.totalSupply()) === OUT_1 - BACK_1, `L1EDSD burned at once on L1: total supply ${fmt6(OUT_1 - BACK_1)}`);
     await waitFor("the deposit to land on L2", () => edsd.balanceOf(me), (b) => b === l2Before + BACK_1);
     s = await snapshot();
     show(s);
-    must(s.l2.meEdsd === l2Before + BACK_1, `the account received ${fmt6(BACK_1)} EDSD back on L2`);
+    must(s.l2.meEdsd === l2Before + BACK_1, `the account received ${fmt6(BACK_1)} USDvf back on L2`);
     must(s.l1.l1EdsdTotalSupply === s.l2.escrowForPair && s.l2.escrowForPair === OUT_1 - BACK_1, `L1EDSD total supply == escrow == ${fmt6(OUT_1 - BACK_1)}`);
-    must(s.l2.edsdTotalSupply === BigInt(state.before.l2.edsdTotalSupply), "EDSD total supply on L2 is what it was before the proof");
+    must(s.l2.edsdTotalSupply === BigInt(state.before.l2.edsdTotalSupply), "USDvf total supply on L2 is what it was before the proof");
   } else if (STEP === "locked") {
     const totalLocked = await edsd.totalLocked();
     state.locked = { totalLocked, note: null };
     line(`   EDSD.totalLocked() on the devnet: ${fmt6(totalLocked)}`);
     if (totalLocked === 0n) {
-      state.locked.note = "no locked EDSD exists on the devnet (every lock of the demo was released or reclaimed): a locked balance cannot be offered to the real bridge without a new funded order";
+      state.locked.note = "no locked USDvf exists on the devnet (every lock of the demo was released or reclaimed): a locked balance cannot be offered to the real bridge without a new funded order";
       line(`   ${state.locked.note}`);
     }
     // What CAN be shown on the real bridge: it moves EDSD by transferFrom, and EDSD's own
@@ -180,7 +180,7 @@ async function main() {
     }
     await (await edsd.approve(B.L2_STANDARD_BRIDGE, 0)).wait();
     state.locked.overBalance = reason;
-    must(reason !== null, `the real L2StandardBridge refuses ${fmt6(balance + 1n)} EDSD from a wallet holding ${fmt6(balance)}: EDSD reverts inside transferFrom (${reason})`);
+    must(reason !== null, `the real L2StandardBridge refuses ${fmt6(balance + 1n)} USDvf from a wallet holding ${fmt6(balance)}: USDvf reverts inside transferFrom (${reason})`);
   } else if (STEP === "pause-out") {
     // Safe to run again after an interruption (or after the devnet dropped unsafe L2 blocks):
     // the withdrawal is sent only if the recorded one is not on the L2 chain, the pause only if needed.
@@ -208,7 +208,7 @@ async function main() {
     const s = await snapshot();
     show(s);
     must(s.l1.l1EdsdTotalSupply === BigInt(state.out2SupplyBefore), `the paused withdrawal minted nothing on L1 (total supply still ${fmt6(s.l1.l1EdsdTotalSupply)})`);
-    must(s.l2.escrowForPair === s.l1.l1EdsdTotalSupply + OUT_2, `its ${fmt6(OUT_2)} EDSD wait in the L2 escrow`);
+    must(s.l2.escrowForPair === s.l1.l1EdsdTotalSupply + OUT_2, `its ${fmt6(OUT_2)} USDvf wait in the L2 escrow`);
     await record("L1EDSD.unpause() by the admin", "L1", l1Edsd.unpause());
     line(`RELAY ${state.out2}`);
   } else if (STEP === "edm") {
@@ -256,19 +256,19 @@ async function main() {
     const rest = s.l1.meL1Edsd;
     const l2Before = s.l2.meEdsd;
     if (rest > 0n) {
-      await record(`L1StandardBridge.bridgeERC20To(L1EDSD, EDSD, self, ${fmt6(rest)}) — everything back`, "L1", l1Bridge.bridgeERC20To(state.l1Edsd.address, edsdAddr, me, rest, GAS, "0x"));
+      await record(`L1StandardBridge.bridgeERC20To(L1EDSD, USDvf, self, ${fmt6(rest)}) — everything back`, "L1", l1Bridge.bridgeERC20To(state.l1Edsd.address, edsdAddr, me, rest, GAS, "0x"));
       await waitFor("the deposit to land on L2", () => edsd.balanceOf(me), (b) => b === l2Before + rest);
     }
-    must((await edsd.balanceOf(me)) === BORROW, `the account holds the borrowed ${fmt6(BORROW)} EDSD again`);
-    await record(`return ${fmt6(BORROW)} EDSD to the treasury`, "L2", edsd.transfer(treasury.address, BORROW));
+    must((await edsd.balanceOf(me)) === BORROW, `the account holds the borrowed ${fmt6(BORROW)} USDvf again`);
+    await record(`return ${fmt6(BORROW)} USDvf to the treasury`, "L2", edsd.transfer(treasury.address, BORROW));
     s = await snapshot();
     show(s);
     state.after = s;
     must(s.l1.l1EdsdTotalSupply === 0n && s.l2.escrowForPair === 0n, "L1EDSD total supply == escrow for the pair == 0");
-    must(s.l2.treasuryEdsd === BigInt(state.before.l2.treasuryEdsd), `treasury balance as before the proof (${fmt6(s.l2.treasuryEdsd)} EDSD)`);
-    must(s.l2.bridgeEdsd === BigInt(state.before.l2.bridgeEdsd), "the L2 bridge's EDSD balance as before the proof");
-    must(s.l2.edsdTotalSupply === BigInt(state.before.l2.edsdTotalSupply) && s.l2.edsdTotalLocked === BigInt(state.before.l2.edsdTotalLocked), "EDSD total supply and total locked as before the proof");
-    must(s.l2.meEdsd === 0n, "the account holds no EDSD");
+    must(s.l2.treasuryEdsd === BigInt(state.before.l2.treasuryEdsd), `treasury balance as before the proof (${fmt6(s.l2.treasuryEdsd)} USDvf)`);
+    must(s.l2.bridgeEdsd === BigInt(state.before.l2.bridgeEdsd), "the L2 bridge's USDvf balance as before the proof");
+    must(s.l2.edsdTotalSupply === BigInt(state.before.l2.edsdTotalSupply) && s.l2.edsdTotalLocked === BigInt(state.before.l2.edsdTotalLocked), "USDvf total supply and total locked as before the proof");
+    must(s.l2.meEdsd === 0n, "the account holds no USDvf");
   } else {
     throw new Error(`BRIDGE_PROOF_STEP must be one of setup, out, back, locked, pause-out, unpause, edm, edm-check, cleanup; got: ${STEP}`);
   }

@@ -90,7 +90,7 @@ counts L2 reorgs below its safety level (`edma_keeper_reorgs_total`).
 | batcher | `BatcherBalanceLow`, then `BatcherOutOfFunds` | safe head stops; see above |
 | proposer | `ProposerBalanceLow`, then `ProposerOutOfFunds` | no withdrawals can be proven |
 | keeper | `KeeperBalanceLow` (and `KeeperDegraded`), then refusals | revocations stop travelling |
-| relayer | `OperationalAccountBalanceLow`; its runs fail at prove/finalize | exports, EDSD withdrawals not relayed (users can relay their own) |
+| relayer | `OperationalAccountBalanceLow`; its runs fail at prove/finalize | exports, USDvf withdrawals not relayed (users can relay their own) |
 
 Top up from the operations wallet on L1 (Sepolia ETH; budget in `testnet/README.md` §8). Keys
 are funded, never handed over: never send ETH to an address read from a log or a message.

@@ -1,7 +1,7 @@
 # L2 → L1 relayer
 
 `PoVExporter` on EDMA L2 sends a record to `PoVMirror` on Ethereum through the rollup's own
-messenger (and EDSD leaves through the StandardBridge to `L1EDSD`, and `L2EDM.reportBurned` tells
+messenger (and USDvf leaves through the StandardBridge to `L1EDSD`, and `L2EDM.reportBurned` tells
 `L1EDMBurnLedger` how much EDM was burned). On an OP Stack chain such a message is a *withdrawal*: nothing arrives on L1 until
 somebody proves it against a proposed output root and, after the delays, finalizes it. This
 directory is that somebody.
@@ -30,13 +30,13 @@ detected and refused. Two generations of it are supported, found out by calling 
 | source | what is scanned on L2 | label |
 | --- | --- | --- |
 | `export` | `PoVExporter` RecordExported / StatusExported / AttestorsExported | `[export] record of 0x…` |
-| `edsd-bridge` | `L2StandardBridge` `ERC20BridgeInitiated` with `localToken` = EDSD | `[edsd-bridge] bridge withdrawal of 100 EDSD to 0x…` |
+| `edsd-bridge` | `L2StandardBridge` `ERC20BridgeInitiated` with `localToken` = `EDSD` | `[edsd-bridge] bridge withdrawal of 100 USDvf to 0x…` |
 | `edm-burn` | `L2EDM` `BurnReported` | `[edm-burn] EDM burn report: 312.5 EDM burned on L2 in total` |
 
 `--sources export,edsd-bridge` limits the scan (a source asked for by name whose address is not
 known is an error; otherwise it is skipped and said so). Addresses: `--edsd`, `--l1-edsd`,
 `--l2-edm`, or `--bridge <bridge-addresses.json of script/bridge>` (env `EDMA_BRIDGE_ADDRESSES`),
-else the deployment file (EDSD; the reserve's EDM when it answers `BURN_LEDGER()`). After relaying
+else the deployment file (`EDSD`; the reserve's EDM when it answers `BURN_LEDGER()`). After relaying
 bridge messages the relayer checks on L1 that `L1EDMBurnLedger.burnedOnL2` reached the reported
 total and that `L1EDSD.totalSupply()` ≤ `L2StandardBridge.deposits(EDSD, L1EDSD)`. The mirror check
 compares the gate's status with `PoVMirror.storedStatusOf` (statusOf also reads REVOKED for a
@@ -227,7 +227,7 @@ Exercised on the devnet on 1 Dec 2026 (`deployments/devnet/relay-output.txt` is 
   finalize transaction (`RelayedMessage`, none failed).
 
 Exercised on the op-contracts v9 rehearsal chain (`testnet/`, 1 Dec 2026, no shim): a record
-with 1 and with 16 attestors, a status (revocation, carried by the keeper), an EDSD withdrawal
+with 1 and with 16 attestors, a status (revocation, carried by the keeper), a USDvf withdrawal
 to L1EDSD and an L2EDM burn report (keeper), all proven against type-5 super-root games and
 relayed by the first finalize. Gas against the floors is in `testnet/README.md`.
 

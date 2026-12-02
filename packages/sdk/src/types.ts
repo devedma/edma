@@ -7,6 +7,16 @@
 /** 0x-prefixed hex string. */
 export type Hex = string;
 
+/**
+ * Public name and symbol of the settlement token (the `EDSD` contract on EDMA L2), as its
+ * `name()` / `symbol()` return them. Identifiers in this SDK (`EdsdBridgeClient`, `edsd` fields,
+ * deployment keys) keep the internal name `EDSD`; only the displayed name changed (SDK 0.5.1).
+ */
+export const TOKEN_NAME = "USD Verified";
+export const TOKEN_SYMBOL = "USDvf";
+/** Name of the bridged token on Ethereum (`L1EDSD`); its symbol is `TOKEN_SYMBOL` as well. */
+export const BRIDGED_TOKEN_NAME = "USD Verified (bridged)";
+
 /** PoVTypes.Outcome — the verdict of the gate (FAIL_PENDING_FUNDS is application-level). */
 export enum Outcome {
   PASS = 0,
@@ -152,7 +162,7 @@ export enum RedemptionState {
 }
 
 /**
- * IEDSD.Lock — the locked EDSD of one milestone. A lock is identified by (controller, lockId):
+ * IEDSD.Lock — the locked USDvf of one milestone. A lock is identified by (controller, lockId):
  * the controller is the contract that minted it (TradeSettlement), the lock id is the subject of
  * the milestone. The same lock id under another controller is an unrelated lock.
  */
@@ -198,13 +208,13 @@ export interface OrderFeeTerms extends FeeTerms {
 export interface MilestoneFeeQuote extends FeeQuote, FeeTerms {
   /** "order": the terms fixed at funding; "router": the fee router's current terms (the order is not funded yet) */
   termsFrom: "order" | "router";
-  /** the per-tranche cap applied (EDSD base units) */
+  /** the per-tranche cap applied (USDvf base units) */
   trancheCap: bigint;
   trancheGross: bigint;
   netToSupplier: bigint;
 }
 
-/** What IFeeRouter.quote returns, in EDSD base units. `fee = treasuryShare + burnShare`. */
+/** What IFeeRouter.quote returns, in USDvf base units. `fee = treasuryShare + burnShare`. */
 export interface FeeQuote {
   fee: bigint;
   treasuryShare: bigint;
@@ -215,7 +225,7 @@ export interface FeeQuote {
 export interface PauseState {
   /** TradeSettlement: createOrder, fundOrder and settle revert */
   settlement: boolean;
-  /** EDSD: transfers, mintLocked, release, requestRedemption and settleRedemption revert */
+  /** USDvf: transfers, mintLocked, release, requestRedemption and settleRedemption revert */
   edsd: boolean;
   /** PoVGate: verify reverts for every application */
   gate: boolean;
@@ -233,7 +243,7 @@ export interface MilestoneInput {
 export interface Order {
   supplier: Hex;
   corridorId: Hex;
-  /** in EDSD base units (6 decimals) */
+  /** in USDvf base units (6 decimals) */
   totalValue: bigint;
   status: OrderStatus;
   feesCharged: bigint;
@@ -271,7 +281,7 @@ export interface Receipt {
   settledAt: number;
 }
 
-/** EDSD balances of one holder: `total = locked + free`. */
+/** USDvf balances of one holder: `total = locked + free`. */
 export interface EdsdBalances {
   total: bigint;
   locked: bigint;
@@ -306,7 +316,7 @@ export interface ContractAddresses {
   settlement: Hex;
   /** PoVGate */
   gate: Hex;
-  /** EDSD */
+  /** `EDSD` (USDvf) */
   edsd: Hex;
   /** FeeRouter; read from TradeSettlement on first use when not given */
   feeRouter?: Hex;
@@ -414,7 +424,7 @@ export enum BuybackState {
   CANCELLED = 3,
 }
 
-/** IBurnReserve.Buyback. EDSD in base units (6 decimals), EDM in base units (18 decimals). */
+/** IBurnReserve.Buyback. USDvf in base units (6 decimals), EDM in base units (18 decimals). */
 export interface Buyback {
   state: BuybackState;
   to: Hex;
@@ -428,7 +438,7 @@ export interface Buyback {
   ref: Hex;
   resolveRef: Hex;
   /**
-   * EDSD covered by the burn (0 unless CLOSED): `edsdAmount`, except for the one close that
+   * USDvf covered by the burn (0 unless CLOSED): `edsdAmount`, except for the one close that
    * reached the cap, where it is smaller and the rest was returned.
    */
   edsdCovered: bigint;
@@ -436,7 +446,7 @@ export interface Buyback {
 
 /** Every counter of the reserve, read in one go. */
 export interface BurnTotals {
-  /** EDSD held by the reserve right now */
+  /** USDvf held by the reserve right now */
   edsdBalance: bigint;
   totalEdsdReceived: bigint;
   totalEdsdWithdrawn: bigint;
@@ -457,17 +467,17 @@ export interface BurnTotals {
   maxBuybackAmount: bigint;
   /** seconds */
   buybackWindow: number;
-  /** most EDSD that may be opened within any `periodLength` seconds */
+  /** most USDvf that may be opened within any `periodLength` seconds */
   periodCap: bigint;
   /** seconds */
   periodLength: number;
-  /** the price bound: least EDM base units per one whole EDSD; 0 = not set (no buyback can be opened) */
+  /** the price bound: least EDM base units per one whole USDvf; 0 = not set (no buyback can be opened) */
   minEdmPerEdsd: bigint;
-  /** EDSD of the buybacks opened in the last `periodLength` seconds, whatever their state now */
+  /** USDvf of the buybacks opened in the last `periodLength` seconds, whatever their state now */
   withdrawnInPeriod: bigint;
-  /** the most EDSD one `openBuyback` could take now under the period rules (0: none) */
+  /** the most USDvf one `openBuyback` could take now under the period rules (0: none) */
   periodAllowance: bigint;
-  /** least EDSD one buyback may take out: ceil(periodCap / MAX_BUYBACKS_PER_PERIOD) */
+  /** least USDvf one buyback may take out: ceil(periodCap / MAX_BUYBACKS_PER_PERIOD) */
   minBuybackAmount: bigint;
   paused: boolean;
 }
@@ -501,7 +511,7 @@ export interface BuybackPreflight {
   minEdm?: bigint;
   /** closeBuyback only: EDM that would be pulled and burned */
   edmToBurn?: bigint;
-  /** closeBuyback only: EDSD that would be pulled back (non-zero only for the close that reaches the cap) */
+  /** closeBuyback only: USDvf that would be pulled back (non-zero only for the close that reaches the cap) */
   edsdToReturn?: bigint;
   /**
    * openBuyback only, present when the period rule (`TooManyBuybacksInPeriod` or
@@ -519,7 +529,7 @@ export interface CancelledInPeriod {
   ids: bigint[];
   /** how many */
   count: number;
-  /** the EDSD they still count for against the period cap */
+  /** the USDvf they still count for against the period cap */
   edsd: bigint;
   /** unix time from which enough of the period's buybacks have left it for this opening to pass the period rule */
   reopensAt: number;

@@ -78,7 +78,7 @@ describeDrill("DRILL routine procedures", function () {
     await expect(feeRouter.connect(safe).setGlobalFee(code, 50, 0)).to.be.revertedWithCustomError(feeRouter, "InvalidCumulativeCap");
   });
 
-  it("routine create, fund, cancel an order: create and fund by the operator, settle by anyone with attestations; a cancelled milestone's EDSD is burned", async function () {
+  it("routine create, fund, cancel an order: create and fund by the operator, settle by anyone with attestations; a cancelled milestone's USDvf is burned", async function () {
     const f = await loadFixture(base);
     const { settlement, edsd, operator } = f;
     const order = id("ops.routine.order");

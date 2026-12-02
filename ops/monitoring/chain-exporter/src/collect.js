@@ -420,8 +420,8 @@ class Collector {
       const supply = await this.read(snap, "l1", "L1EDSD", l1.L1EDSD, "totalSupply");
       const escrow = await this.read(snap, "l2", "L2StandardBridge", l2.L2StandardBridge, "deposits", [l2.EDSD, l1.L1EDSD]);
       const dec = await this.decimalsOf(snap, "l1", "L1EDSD", l1.L1EDSD, 6);
-      if (supply !== null) snap.gauge("edma_bridge_l1edsd_supply", "L1EDSD total supply (tokens).", {}, toUnits(supply, dec));
-      if (escrow !== null) snap.gauge("edma_bridge_edsd_escrow", "EDSD held by the L2StandardBridge for L1EDSD (tokens).", {}, toUnits(escrow, dec));
+      if (supply !== null) snap.gauge("edma_bridge_l1edsd_supply", "Supply of USDvf (bridged) on Ethereum, L1EDSD.totalSupply (tokens).", {}, toUnits(supply, dec));
+      if (escrow !== null) snap.gauge("edma_bridge_edsd_escrow", "USDvf held by the L2StandardBridge for USDvf (bridged), deposits(EDSD, L1EDSD) (tokens).", {}, toUnits(escrow, dec));
       if (supply !== null && escrow !== null) {
         snap.gauge("edma_invariant_ok", "1 while the invariant holds, 0 when violated.", { invariant: "l1edsd_supply_le_escrow" }, supply <= escrow ? 1 : 0);
       }
@@ -490,12 +490,12 @@ class Collector {
         const dec = await this.decimalsOf(snap, "l2", "EDSD", l2.EDSD, 6);
         for (const [sig, label] of [["totalSupply", "total_supply"], ["totalLocked", "locked"], ["pendingRedemptions", "pending_redemptions"]]) {
           const v = await this.read(snap, "l2", "EDSD", l2.EDSD, sig);
-          if (v !== null) snap.gauge("edma_edsd_amount", "EDSD amounts (tokens).", { kind: label }, toUnits(v, dec));
+          if (v !== null) snap.gauge("edma_edsd_amount", "USDvf amounts on EDMA L2 (tokens).", { kind: label }, toUnits(v, dec));
         }
         if (l2.BurnReserve) {
           for (const [sig, label] of [["edsdOutstanding", "outstanding"], ["edsdOverdue", "overdue"], ["totalEdsdReceived", "received"]]) {
             const v = await this.read(snap, "l2", "BurnReserve", l2.BurnReserve, sig);
-            if (v !== null) snap.gauge("edma_burn_reserve_edsd", "BurnReserve EDSD amounts (tokens).", { kind: label }, toUnits(v, dec));
+            if (v !== null) snap.gauge("edma_burn_reserve_edsd", "BurnReserve USDvf amounts (tokens).", { kind: label }, toUnits(v, dec));
           }
         }
       }

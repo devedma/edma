@@ -88,9 +88,9 @@ T.describeTools("OPS TOOL weekly-checks", function () {
     await f.edsd.connect(f.safe).revokeRole(await f.edsd.CONTROLLER_ROLE(), ctl);
     const r = await weekly(f);
     const e = T.errors(r.json);
-    expect(e.some((m) => m.startsWith(`EDSD: stranded controller ${ctl}:`))).to.equal(true);
+    expect(e.some((m) => m.startsWith(`EDSD contract: stranded controller ${ctl}:`))).to.equal(true);
     expect(e).to.include(`TradeSettlement.CONTROLLER_ROLE`.replace("TradeSettlement", "EDSD") + `: expected holder ${ctl} does not hold it`);
-    expect(e).to.include(`wiring: EDSD: TradeSettlement has CONTROLLER_ROLE`);
+    expect(e).to.include(`wiring: EDSD contract: TradeSettlement has CONTROLLER_ROLE`);
     const drillOut = await T.ops().weekly.weeklyChecksForDrill(f);
     expect(drillOut.some((x) => /CONTROLLER_ROLE|no stranded locks/.test(x))).to.equal(true);
   });

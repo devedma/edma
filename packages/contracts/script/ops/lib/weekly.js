@@ -67,10 +67,10 @@ async function weeklyChecks(ctx, expected, opts = {}) {
     for (const ctl of controllers) byController += await edsd.lockedByController(ctl);
     const totalLocked = await edsd.totalLocked();
     const totalSupply = await edsd.totalSupply();
-    if (byController !== totalLocked) f.error("edsd", `EDSD: lockedByController sum ${byController} != totalLocked ${totalLocked}`);
-    if (totalLocked > totalSupply) f.error("edsd", "EDSD: totalLocked > totalSupply");
+    if (byController !== totalLocked) f.error("edsd", `EDSD contract: lockedByController sum ${byController} != totalLocked ${totalLocked}`);
+    if (totalLocked > totalSupply) f.error("edsd", "EDSD contract: totalLocked > totalSupply");
     const pendingRedemptions = await edsd.pendingRedemptions();
-    if (pendingRedemptions !== (await edsd.balanceOf(edsd.target))) f.error("edsd", "EDSD: pendingRedemptions != escrow balance");
+    if (pendingRedemptions !== (await edsd.balanceOf(edsd.target))) f.error("edsd", "EDSD contract: pendingRedemptions != escrow balance");
     // every address that ever held CONTROLLER_ROLE and still has locks, without the role now
     const ever = picture ? ((picture.holders.EDSD || {}).CONTROLLER_ROLE || {}).everHeld || [] : [];
     const now = picture ? ((picture.holders.EDSD || {}).CONTROLLER_ROLE || {}).holders || [] : [];
@@ -79,7 +79,7 @@ async function weeklyChecks(ctx, expected, opts = {}) {
       if (now.some((x) => same(x, ctl))) continue;
       const locked = await edsd.lockedByController(ctl);
       if (locked > 0n) {
-        f.error("edsd", `EDSD: stranded controller ${ctl}: ${locked} locked (base units) and no CONTROLLER_ROLE — unwind with EDSD.reclaimFor (emergency-retired-controller.md)`);
+        f.error("edsd", `EDSD contract: stranded controller ${ctl}: ${locked} locked (base units) and no CONTROLLER_ROLE — unwind with EDSD.reclaimFor (emergency-retired-controller.md)`);
         report.stranded.push({ controller: ctl, locked });
       }
     }
@@ -212,7 +212,7 @@ function render(res, out, ctx) {
   if (r.wiring) out(`  1. wiring: ${r.wiring.total - r.wiring.failed} of ${r.wiring.total} checks passed`);
   if (r.roles) out(`  2. role holders: ${r.roles.events} role events since block ${r.roles.scanFrom}; ${r.roles.differences} difference(s) from the expected holders; ${r.roles.pending} pending hand-over(s)`);
   if (r.paused) out(`  3. pauses: ${r.paused.length ? r.paused.join(", ") : "nothing paused"}`);
-  if (r.edsd) out(`  4. EDSD: supply ${r.edsd.totalSupply}, locked ${r.edsd.totalLocked} (by listed controllers ${r.edsd.byController}), pending redemptions ${r.edsd.pendingRedemptions}; stranded controllers ${r.stranded.length}`);
+  if (r.edsd) out(`  4. USDvf: supply ${r.edsd.totalSupply}, locked ${r.edsd.totalLocked} (by listed controllers ${r.edsd.byController}), pending redemptions ${r.edsd.pendingRedemptions}; stranded controllers ${r.stranded.length}`);
   if (r.bridge) out(`     bridges: ${JSON.stringify(r.bridge, (k, v) => (typeof v === "bigint" ? v.toString() : v))}`);
   if (r.burn) out(`  5. BurnReserve: balance ${r.burn.balance}, outstanding ${r.burn.outstanding}, overdue [${r.burn.overdue.join(",")}], period allowance ${r.burn.periodAllowance} (smallest buyback ${r.burn.minBuyback})`);
   if (r.exports) out(`  7. exports: ${r.exports.exported} exported record(s); status not sent ${r.exports.unsent.length}; sent, not delivered ${r.exports.undelivered.length}`);

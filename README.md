@@ -4,7 +4,7 @@ EDMA L2 is an OP Stack rollup built around one capability, Proof-of-Verification
 about a real-world event becomes an on-chain record only if the attestors a schema requires
 signed exactly that claim, and each fact can be used once. The PoV core is generic and knows
 nothing about trade or energy. Applications sit on top of it. Two exist: trade settlement, which
-releases escrowed EDSD to a supplier milestone by milestone, and the energy stream, which turns
+releases escrowed USDvf to a supplier milestone by milestone, and the energy stream, which turns
 attested meter readings into energy units and certificates.
 
 This repository holds the contracts, their tests, the deploy and demo scripts, the off-chain
@@ -18,7 +18,7 @@ documented limits (specification §17). Internal reviews do not replace an exter
 contracts are tested on an in-process Hardhat network. On two local chains — the devnet (OP Stack
 contracts of October 2024) and a rehearsal chain of the testnet launch (op-contracts v9.0.0) —
 the current contracts were deployed with the bridge tokens; records with up to 16 attestors,
-revocations, EDSD withdrawals and EDM burn reports were carried to L1; EDSD crossed both ways and
+revocations, USDvf withdrawals and EDM burn reports were carried to L1; USDvf crossed both ways and
 a stand-in EDM was bridged in and burned on L2; and the keeper delivered a revocation and a burn
 report. Both chains ran with withdrawal clocks of seconds. Nothing has run on a public network,
 no real EDM has been bridged or burned, and every key used so far is public or throw-away. Commit
@@ -31,14 +31,14 @@ exists yet; a chain with id 7410 has been launched locally as a rehearsal (`test
 
 One fact to know before building on the export or the bridge: on a public network, with the OP
 Stack release the rehearsal used and its standard values, **every message from L2 to Ethereum
-takes 7 days** — an exported record, a revocation, a withdrawal of EDSD or EDM. Specification
+takes 7 days** — an exported record, a revocation, a withdrawal of USDvf or EDM. Specification
 §2.4.6 says what that means for a contract on Ethereum that relies on `PoVMirror`.
 
 ## Where things are
 
 | You want | Look at |
 |---|---|
-| What the protocol must do, and how the code compares, requirement by requirement | [`docs/EDMA_L2_Specification.md`](docs/EDMA_L2_Specification.md) (draft 0.8) |
+| What the protocol must do, and how the code compares, requirement by requirement | [`docs/EDMA_L2_Specification.md`](docs/EDMA_L2_Specification.md) (draft 0.9) |
 | Who is trusted for what, and the known limits | the same document, §16; the three internal reviews of 1 Dec 2026, §17.1–17.5, and the limits they left, §17.6; open questions and what the owner must supply, §15.2 |
 | What is done, in progress and remaining before the testnet and before mainnet | [`docs/EDMA_L2_Implementation_Plan.md`](docs/EDMA_L2_Implementation_Plan.md) |
 | The plan for the public testnet on Sepolia; what the contracts need at deployment there and the launch commands as rehearsed (its §9) | [`docs/EDMA_L2_Testnet_Migration_Plan.md`](docs/EDMA_L2_Testnet_Migration_Plan.md) |
@@ -50,7 +50,7 @@ takes 7 days** — an exported record, a revocation, a withdrawal of EDSD or EDM
 | Deployment | `packages/contracts/script/Deploy.s.js`, `script/lib/deploy.js`; output in `deployments/` |
 | Relaying a message from L2 to L1 (exports, bridge withdrawals) | [`packages/contracts/script/relay/README.md`](packages/contracts/script/relay/README.md) |
 | Carrying revocations to Ethereum automatically | [`packages/contracts/script/keeper/README.md`](packages/contracts/script/keeper/README.md) |
-| EDSD on Ethereum and EDM on L2: the bridge tokens, their deployment, the devnet proof, what integrators need | [`packages/contracts/script/bridge/README.md`](packages/contracts/script/bridge/README.md) |
+| USDvf on Ethereum and EDM on L2: the bridge tokens, their deployment, the devnet proof, what integrators need | [`packages/contracts/script/bridge/README.md`](packages/contracts/script/bridge/README.md) |
 | The contracts that were replaced | [`packages/contracts/legacy/`](packages/contracts/legacy/README.md) (not compiled) |
 
 ## Quick start
@@ -119,11 +119,11 @@ is upgradeable.
 | `pov/PoVGate.sol` | L2 | Verifies a claim against its schema and attestations for a registered consumer, returns the verdict in the same call, stores a record on PASS, emits an event on FAIL. An attestation is signed for one consumer contract. A failing attestation is counted against its signer once. Revocation of records. Emergency stop: the guardian or the network admin pauses, only the network admin unpauses. |
 | `pov/OneClaimLedger.sol` | L2 | One entry per uniqueness key; written only by the gate; a key is never released. |
 | **Trade settlement** | | |
-| `settlement/EDSD.sol` | L2 | "EDMA Settlement Dollar", an ERC-20 with 6 decimals. Minted only as a locked balance in the holder's wallet; locked tokens cannot move; a lock is released (minus fees) or reclaimed (burned) only by the controller that minted it; a fee recipient cannot be the lock's holder. Free EDSD transfers like any ERC-20 and can be bridged to Ethereum (`bridge/L1EDSD.sol`). Redemption: request, escrow, then settle (burn) or reject (return). One default admin with delayed two-step transfer that cannot be renounced; it can unwind the locks of a controller that lost its role (`reclaimFor`), which retires that controller for good (`CONTROLLER_ROLE` can never be granted to it again). A pause that leaves reclaim and reject available. |
-| `settlement/TradeSettlement.sol` | L2 | Purchase orders with a fixed milestone schedule on schemas of shared fact types only, full funding in one step, fee terms fixed at funding, one-transaction settlement through the gate, freeze, cancel. A supplier cannot be a fee recipient, an OP Stack predeploy, EDSD or the contract itself. A milestone whose lock EDSD's admin already burned is cancelled without a second burn and rejected by `settle` (`E_LOCK_RECLAIMED`). Receipts are rebuilt from stored state by `getReceipt`. Same admin model; a pause that leaves freeze and cancel available. |
+| `settlement/EDSD.sol` | L2 | The settlement token, "USD Verified" (symbol USDvf; the contract keeps the name `EDSD`), an ERC-20 with 6 decimals. Minted only as a locked balance in the holder's wallet; locked tokens cannot move; a lock is released (minus fees) or reclaimed (burned) only by the controller that minted it; a fee recipient cannot be the lock's holder. Free USDvf transfers like any ERC-20 and can be bridged to Ethereum (`bridge/L1EDSD.sol`). Redemption: request, escrow, then settle (burn) or reject (return). One default admin with delayed two-step transfer that cannot be renounced; it can unwind the locks of a controller that lost its role (`reclaimFor`), which retires that controller for good (`CONTROLLER_ROLE` can never be granted to it again). A pause that leaves reclaim and reject available. |
+| `settlement/TradeSettlement.sol` | L2 | Purchase orders with a fixed milestone schedule on schemas of shared fact types only, full funding in one step, fee terms fixed at funding, one-transaction settlement through the gate, freeze, cancel. A supplier cannot be a fee recipient, an OP Stack predeploy, the `EDSD` contract or the contract itself. A milestone whose lock the `EDSD` admin already burned is cancelled without a second burn and rejected by `settle` (`E_LOCK_RECLAIMED`). Receipts are rebuilt from stored state by `getReceipt`. Same admin model; a pause that leaves freeze and cancel available. |
 | `settlement/PermanentAdmin.sol` | L2, L1 | Shared base: a default admin that can change hands (two steps, with a delay of at most 30 days) but cannot be renounced. Used by `EDSD`, `TradeSettlement`, `FeeRouter`, `BurnReserve` and `L1EDSD`. |
 | `economics/FeeRouter.sol` | L2 | Fee calculation only: 0.50% of the tranche by default, per-tranche caps, 1.50% cumulative cap on the order total by default (a cap is always present, at most 10%), corridor overrides, rates never above 10%, split in two halves. Holds no funds. Same admin model. A change reaches only orders funded after it. |
-| `economics/BurnReserve.sol` | L2 | Receives the burn half of every fee in EDSD. An operator takes EDSD out in recorded buybacks, buys EDM off-chain and returns with EDM, which the contract burns if the token lets a holder burn (`bridge/L2EDM.sol` does) or otherwise moves to a sink nobody controls. Limits: a price bound the admin must set before any buyback, a rolling period cap, a largest and a smallest buyback, the outstanding amount never above the cap, eight open at once, a deadline, a pause. Stops at 400M EDM. Also defines `EdmSink`. |
+| `economics/BurnReserve.sol` | L2 | Receives the burn half of every fee in USDvf. An operator takes USDvf out in recorded buybacks, buys EDM off-chain and returns with EDM, which the contract burns if the token lets a holder burn (`bridge/L2EDM.sol` does) or otherwise moves to a sink nobody controls. Limits: a price bound the admin must set before any buyback, a rolling period cap, a largest and a smallest buyback, the outstanding amount never above the cap, eight open at once, a deadline, a pause. Stops at 400M EDM. Also defines `EdmSink`. |
 | **Energy** | | |
 | `energy/EnergyLedger.sol` | L2 | ETT: non-transferable energy units, 1 per 10 kWh. Not an ERC token. Minted and consumed only by the energy application. |
 | `energy/EnergyCertificate.sol` | L2 | ERC-721 certificates: CLE (1 MWh = 100 ETT) and GRO (carbon; one certificate per registry serial, carrying whole tonnes). One registry serial per certificate across both families, in one canonical spelling; whether hyphens count depends on the registry's serial format. Permanent retirement. |
@@ -134,7 +134,7 @@ is upgradeable.
 | `export/PoVMirror.sol` | L1 | A copy of every exported record with its latest known status, readable by L1 contracts. No owner. Its answers do not depend on the order of delivery. A record superseded by a later record of the same subject reads REVOKED, and when two records of a subject from one L2 block are both stored VALID both read REVOKED until the missing revocation arrives (fail closed; `storedStatusOf` gives the status as delivered). Lags the L2 by the withdrawal delay (7 days on a public network with standard values), also for revocations, and receives nothing while the rollup's L1 messenger is paused. |
 | `export/examples/PoVGatedEscrowExample.sol` | L1 | Example of an L1 consumer of the mirror. Not for production. |
 | **Bridge tokens** (for the rollup's standard bridge; not bridges) | | |
-| `bridge/L1EDSD.sol` | L1 | EDSD on Ethereum: an ERC-20 with 6 decimals, minted and burned only by the rollup's `L1StandardBridge`, one for every EDSD the L2 bridge holds in escrow. Pausable (the pause stops mints too; a mint that fails is replayable), same admin model. `totalSupply()` ≤ the L2 bridge's escrow, equal when nothing is in transit. No locked balances, no redemption, no blocklist: redemption is on L2 only. A custom token, not a factory token, because a factory token cannot be paused. |
+| `bridge/L1EDSD.sol` | L1 | USDvf on Ethereum: an ERC-20 with 6 decimals, minted and burned only by the rollup's `L1StandardBridge`, one for every USDvf the L2 bridge holds in escrow. Pausable (the pause stops mints too; a mint that fails is replayable), same admin model. `totalSupply()` ≤ the L2 bridge's escrow, equal when nothing is in transit. No locked balances, no redemption, no blocklist: redemption is on L2 only. A custom token, not a factory token, because a factory token cannot be paused. |
 | `bridge/L2EDM.sol` | L2 | EDM on L2: minted and burned by the `L2StandardBridge` like any bridged token, plus a burn a holder can call, which destroys the EDM on L2 for good and leaves its backing locked in the L1 bridge. Counters of what was burned and bridged; `reportBurned` sends the burn counter to Ethereum. No admin, no pause. |
 | `bridge/L1EDMBurnLedger.sol` | L1 | Receives `L2EDM`'s burn counter through the rollup's messenger and publishes `effectiveTotalSupply()` = the L1 token's total supply minus what was burned on L2. The L1 token's own `totalSupply()` does not change. No owner; its one-time `setL2Token` belongs to its deployer, so it must be deployed directly by that account, not through a factory. |
 | **Shared** | | |
@@ -178,7 +178,7 @@ Under `packages/contracts/test/`.
 | Area | Files |
 |---|---|
 | PoV core | `pov/PoVRegistry.test.js`, `pov/PoVGate.test.js`, `pov/OneClaimLedger.test.js`, `pov/PoVGateGas.test.js` |
-| EDSD and trade settlement | `settlement/EDSD.test.js`, `settlement/TradeSettlement.test.js`, `settlement/SettleGas.test.js` (gas ceilings for `settle`) |
+| USDvf and trade settlement | `settlement/EDSD.test.js`, `settlement/TradeSettlement.test.js`, `settlement/SettleGas.test.js` (gas ceilings for `settle`) |
 | Fees and burn | `economics/FeeRouter.test.js`, `economics/BurnReserve.test.js` |
 | Energy | `energy/EnergyApplication.meter.test.js`, `energy/EnergyApplication.certificates.test.js`, `energy/EnergyLedger.test.js`, `energy/EnergyCertificate.test.js`, `energy/EnergyInvariants.test.js` (random sequences) |
 | Export | `export/PoVExport.test.js`, `export/PoVGatedEscrowExample.test.js` (both against a mock messenger) |
@@ -266,7 +266,7 @@ with Hardhat on the host and is not the way to deploy the protocol.
 deployment and exits non-zero if a step behaves unexpectedly; `script/demo-export-max.js`
 exports a record with 16 attestors; `test/deploy/Demo.test.js` runs the demo code on an
 in-process network. On the devnet with the bridge tokens it deposits stand-in EDM through the
-bridge, burns it with a buyback and withdraws EDSD to `L1EDSD` (`deployments/devnet/demo-log.json`).
+bridge, burns it with a buyback and withdraws USDvf to `L1EDSD` (`deployments/devnet/demo-log.json`).
 
 `devnet-reset.sh` in the parent directory (a copy is kept in `devnet/`) wipes the local devnet,
 starts a new chain and deploys the contracts; read its header before running it. **It destroys
@@ -276,9 +276,9 @@ the local chain.**
 
 | Tool | What it does | Start with |
 |---|---|---|
-| `relay/` | Proves and finalises an L2 → L1 message on Ethereum: PoV exports, EDSD bridge withdrawals and `L2EDM` burn reports. Works with the October 2024 OP Stack contracts (devnet) and op-contracts v9.0.0 (rehearsal), detected from the contracts. Stateless; can be run from a scheduler. | `script/relay/run.sh -- --status --all-pending` (read-only); its README |
-| `keeper/` | The revocation keeper: finds revoked records that were exported, sends their status and drives it through L1; optionally reports `L2EDM` burns (`EDMA_KEEPER_REPORT_BURNS=1`) and alerts on the EDSD bridge. Needs no privileged role. Health and metrics endpoints, budget limits. | `script/keeper/run.sh -- --once`; its README |
-| `bridge/` | Deploys `L1EDSD`, `L2EDM` and `L1EDMBurnLedger` stand-alone, with rails for public networks; `devnet-proof.sh` carries EDSD and a stand-in EDM across the devnet's real bridge. | its README, sections 3 and 4 |
+| `relay/` | Proves and finalises an L2 → L1 message on Ethereum: PoV exports, USDvf bridge withdrawals and `L2EDM` burn reports. Works with the October 2024 OP Stack contracts (devnet) and op-contracts v9.0.0 (rehearsal), detected from the contracts. Stateless; can be run from a scheduler. | `script/relay/run.sh -- --status --all-pending` (read-only); its README |
+| `keeper/` | The revocation keeper: finds revoked records that were exported, sends their status and drives it through L1; optionally reports `L2EDM` burns (`EDMA_KEEPER_REPORT_BURNS=1`) and alerts on the USDvf bridge. Needs no privileged role. Health and metrics endpoints, budget limits. | `script/keeper/run.sh -- --once`; its README |
+| `bridge/` | Deploys `L1EDSD`, `L2EDM` and `L1EDMBurnLedger` stand-alone, with rails for public networks; `devnet-proof.sh` carries USDvf and a stand-in EDM across the devnet's real bridge. | its README, sections 3 and 4 |
 | `testnet/` (repository root) | The rehearsed launch of the testnet chain: pinned images, intent template, steps `00`–`07`, a smoke test, gas report, prepared chain-registry entries. Runs entirely in Docker on a local stand-in L1; touches no public network. | `bash testnet/scripts/run-all.sh`; `testnet/README.md` |
 | `export-abi.js` | ABI tables for the block explorer. | its header |
 
@@ -343,12 +343,12 @@ for the limits). In short:
   token's `totalSupply()` does not fall, and `L1EDMBurnLedger` publishes the difference. Whether
   a variant that lowers the L1 supply is possible depends on facts about the L1 token that the
   owner has to supply (specification O-26).
-- **Three bridge mistakes lose EDSD for good:** a wrong L1 token address when bridging out, and
+- **Three bridge mistakes lose USDvf for good:** a wrong L1 token address when bridging out, and
   the EDSD contract or the zero address as recipient. The standard bridge does not check them.
 - **Trust that remains:** attestors can attest a falsehood; for shared fact types the network
   admin decides which keys can attest, and must revoke, not un-suspend, a key that may be
-  compromised; the trade operator's funding mints EDSD on its word; the buyback operator is
-  trusted with the reserve's EDSD within a price bound and a period cap the admin sets by hand,
+  compromised; the trade operator's funding mints USDvf on its word; the buyback operator is
+  trusted with the reserve's USDvf within a price bound and a period cap the admin sets by hand,
   and can shut the reserve for a period by opening and cancelling; an admin's role grants and
   parameter changes take effect at once; the energy operator is trusted with the device registry;
   an unbound CLE certificate's programme type is only declared by its producer; the supply of
@@ -357,7 +357,7 @@ for the limits). In short:
 - **Administration:** each admin is a single address; the contracts cannot tell whether it is a
   multisig, and none with real owners exists. One guardian key holds every pause on L2. Nobody
   operates the relayer or the keeper. No external audit has taken place. The legal review of
-  EDSD has not taken place. The withdrawal delays of the testnet (7 days with standard values) are
+  USDvf has not taken place. The withdrawal delays of the testnet (7 days with standard values) are
   fixed at its bootstrap and are the owner's decision (specification O-31).
 
 ## Repository layout
@@ -431,11 +431,11 @@ contracts. It is not used and does not work with the current ones.
 | L2 messenger used by the exporter | OP Stack predeploy `0x4200000000000000000000000000000000000007` |
 | Exporter gas floors | record 450,000; status 100,000; attestors 1,200,000; ceiling 2,000,000 |
 | L2 → Ethereum delay on a public network | 7 days from proof to finalisation with op-contracts v9.0.0 and standard values (`testnet/README.md` §6.4); fixed when the rollup's L1 contracts are bootstrapped |
-| L1 gas per relayed message on op-contracts v9.0.0 | record ≈ 0.84 M, attestor list ≈ 0.58–1.29 M, revocation ≈ 0.52–0.55 M, EDSD withdrawal ≈ 0.62 M, burn report ≈ 0.59 M (prove + finalize; `testnet/README.md` §8.1) |
+| L1 gas per relayed message on op-contracts v9.0.0 | record ≈ 0.84 M, attestor list ≈ 0.58–1.29 M, revocation ≈ 0.52–0.55 M, USDvf withdrawal ≈ 0.62 M, burn report ≈ 0.59 M (prove + finalize; `testnet/README.md` §8.1) |
 | Standard bridge on L2 | OP Stack predeploy `0x4200000000000000000000000000000000000010` |
 | `L2EDM.reportBurned` gas | at least 150,000 (`MIN_REPORT_GAS_LIMIT`) |
 | Admin hand-over delay | at most 30 days (`MAX_DEFAULT_ADMIN_DELAY`) |
-| EDSD | 6 decimals, on L2 and as `L1EDSD` on Ethereum. `EDSD.totalSupply()` on L2 is the whole supply; `L1EDSD.totalSupply()` is the part of it held in the L2 bridge's escrow, not an addition |
+| USDvf | "USD Verified", 6 decimals, on L2 (contract `EDSD`) and as `L1EDSD` ("USD Verified (bridged)", symbol USDvf) on Ethereum. `EDSD.totalSupply()` on L2 is the whole supply; `L1EDSD.totalSupply()` is the part of it held in the L2 bridge's escrow, not an addition |
 | ETT | no decimals; 1 unit = 10 kWh; 100 units = 1 CLE |
 | EDM burn cap | 400,000,000 EDM (`BurnReserve.BURN_CAP`) |
 | EDM token on Ethereum L1 | `0xf6fb036ca17ceeb345fe39dfb132d1d80ab45029`, as given in an earlier README; not checked on-chain for this file, and nothing about its contract (burn, decimals, admin powers) is known in this repository. Not present on the devnet, where a stand-in is used. |

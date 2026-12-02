@@ -88,8 +88,12 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
       expect(new Date(d.deployedAt).getTime()).to.equal((await ethers.provider.getBlock(d.blockNumber)).timestamp * 1000);
       expect(Object.keys(d)).to.deep.equal([
         "chainId", "network", "deployer", "deployedAt", "blockNumber", "contracts", "accounts", "config", "roles",
-        "fees", "trade", "energy", "burn", "export", "bridge",
+        "fees", "trade", "energy", "burn", "tokens", "export", "bridge",
       ]);
+      // the token's public name and symbol (spec D-26), read from chain into the file; the key
+      // stays the internal contract name
+      expect(d.tokens).to.deep.equal({ EDSD: { name: "USD Verified", symbol: "USDvf", decimals: 6 } });
+      expect({ name: lib.EDSD_NAME, symbol: lib.EDSD_SYMBOL, decimals: lib.EDSD_DECIMALS }).to.deep.equal(d.tokens.EDSD);
       // no L1, no bridge: the fallback mock EDM, said so in the file
       expect(d.bridge).to.equal(null);
       expect(d.burn).to.include({ edmKind: "MockBridgedEDM", edmIsMock: true });
@@ -448,6 +452,24 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
       expect(checks.every((c) => c.ok)).to.equal(true);
       expect(lines.filter((l) => l.includes("✓")).length).to.equal(checks.length);
       expect(lines.at(-1)).to.include(`${checks.length} of ${checks.length} checks passed`);
+      // the public name, symbol and decimals are read back from the chain
+      expect(checks.map((c) => c.label)).to.include.members([
+        "USDvf: EDSD contract decimals() == 6",
+        'USDvf: EDSD contract name() and symbol() are "USD Verified" / USDvf (as recorded)',
+      ]);
+    });
+
+    it("when the recorded token name or symbol differs from the chain; a file without a tokens section is checked against the decided name", async function () {
+      const f = await loadFixture(plainFixture);
+      const edit = (fn) => { const d = structuredClone(f.deployment); fn(d); return d; };
+      const label = 'USDvf: EDSD contract name() and symbol() are "USD Verified" / USDvf (as recorded)';
+      expect(await failing(edit((d) => { d.tokens.EDSD.symbol = "EDSD"; }), /name\(\) and symbol\(\)/)).to.include(label);
+      expect(await failing(edit((d) => { d.tokens.EDSD.name = "Something else"; }), /name\(\) and symbol\(\)/)).to.include(label);
+      expect(await failing(edit((d) => { d.tokens.EDSD.decimals = 18; }), /name\(\) and symbol\(\)/)).to.include(label);
+      const old = edit((d) => { delete d.tokens; });
+      const checks = await lib.verifyWiring(hre, old, { log: quiet, noThrow: true });
+      expect(checks.filter((c) => !c.ok)).to.deep.equal([]);
+      expect(checks.map((c) => c.label)).to.include('USDvf: EDSD contract name() and symbol() are "USD Verified" / USDvf');
     });
 
     it("when the file names another guardian, treasury, operator or admin", async function () {
@@ -458,7 +480,7 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
         ["treasury", /TradeSettlement\.treasury == treasury/],
         ["operator", /TradeSettlement: operator has OPERATOR_ROLE/],
         ["admin", /PoVRegistry\.networkAdmin == admin/],
-        ["redeemer", /EDSD: redeemer has REDEEMER_ROLE/],
+        ["redeemer", /EDSD contract: redeemer has REDEEMER_ROLE/],
       ]) {
         const d = structuredClone(f.deployment);
         d.accounts[field] = other;
@@ -478,7 +500,7 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
       d = structuredClone(f.deployment);
       d.contracts.EDSD = f.signers[15].address;
       const labels = await failing(d, /EDSD has code at/);
-      expect(labels).to.include("TradeSettlement.edsd == EDSD");
+      expect(labels).to.include("TradeSettlement.edsd == USDvf");
     });
 
     it("when a listed role holder does not hold the role, or a required role has no holder listed", async function () {

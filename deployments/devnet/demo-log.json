@@ -2,9 +2,9 @@
   "ok": true,
   "network": "edma_devnet",
   "chainId": 741,
-  "ranAt": "2026-12-01T17:48:32.000Z",
-  "startBlock": 383,
-  "endBlock": 425,
+  "ranAt": "2026-12-02T09:17:02.000Z",
+  "startBlock": 262,
+  "endBlock": 305,
   "contracts": {
     "PoVRegistry": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
     "OneClaimLedger": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
@@ -20,24 +20,24 @@
     "PoVExporter": "0xDC11f7E700A4c898AE5CAddB1082cFfa76512aDD"
   },
   "order": {
-    "orderId": "0xd1dc7fcbb3ef4db28bf954c1de6fc17bf6192b0cacae3b320b12bb8c58a48db9",
+    "orderId": "0xb452d90c8f2931b866dae86fa9c69de85eb2c1afe86fb1163cf075b37a4daf58",
     "corridorId": "0x4a89a8b9dd8248b70c6c65d5ebb583d3518316c19a8bb2eaacf9586a030fe6c5",
     "status": "COMPLETED",
     "total": {
       "raw": "100000000000",
       "edsd": "100000.0"
     },
-    "supplier": "0xDc35EC13269E4F76B60F9c7B328D3718475932cA",
-    "paymentRef": "0xd89a448d860a581df331846e53969322cab148535647a686b2a5fa9a8a29bfb7",
+    "supplier": "0x951c21b285fA37CDb67e2E0ae0753258f1dDD76e",
+    "paymentRef": "0xae2c77458147113cf0ee4779ab4c0ecaff1593b638f9c1dfa2bf1784a828f4a9",
     "billOfLading": {
-      "id": "EDMA-DEMO-BL-383-1796147228",
+      "id": "EDMA-DEMO-BL-262-1796202936",
       "containers": [
-        "MSKU0000383",
-        "HLXU6147228"
+        "MSKU0000262",
+        "HLXU6202936"
       ],
-      "voyage": "VOY-383"
+      "voyage": "VOY-262"
     },
-    "factHash": "0x7f079f79de120ab83bb283ce42fdb99a22a2a4b54e7e8452a478150898111355"
+    "factHash": "0x9f677f2b0e7860e91ef50d22c5874ee985b6106883d15d041c83483b9aa9ae35"
   },
   "attestors": [
     {
@@ -91,11 +91,11 @@
         "raw": "19900000000",
         "edsd": "19900.0"
       },
-      "povHash": "0x1c70c958d2a161f8946991f42d2ef8c4b5b67643fb632fc0fc198c10c2ac8eb3",
-      "uniquenessKey": "0xc6643214786e38cc926f36ec8e1aebbd956b27210cf6fbe1928e5e7c9c5cec14",
-      "recordId": "0xa23b7b51bc8fe0629464f0194d02b8d25bd2ebad49d52f63a743817796630f65",
-      "receiptId": "0x8bc1ab82bc3f42a4a7db93630e6ffe942b142ed02b0e94c0d2e9413aa41ca1c6",
-      "txHash": "0x79255a017a0b5b17d67587dac80ee3f0da187b455988c117253e2b5a98b2cec8"
+      "povHash": "0x5775830b0775bb255fdecbe3a37c68030e9a1054c490b1c37b39e8fced7429fb",
+      "uniquenessKey": "0x41ac5904c74457c9b3e9396935a53169e2a0a6fa38055b204372668151bed02e",
+      "recordId": "0x85a763d26ae5d3325b429220b396bbf817c2ce80b5a34b20dca33c00ba69bd87",
+      "receiptId": "0xafe4ecf1cb626301a82dedc56fbd39f15d68df178fe8ceafa7916a3562bfe33d",
+      "txHash": "0xd6814b4e9d31195f6bbb05925a54c58a3ca08d57c9d55af31a221821ce286504"
     },
     {
       "milestone": "CUSTOMS",
@@ -122,11 +122,11 @@
         "raw": "19900000000",
         "edsd": "19900.0"
       },
-      "povHash": "0xecf700835ad18147259907bcab785c5d07dd38ffa4213fab9f35b7e1383dfe5e",
-      "uniquenessKey": "0x9680fb3103b8860e5ba803083396a041ecd9eddf8b0f630a7de6f210ff42d4f3",
-      "recordId": "0x7a6ce1f2f5422f44bbcd71c7c2eaca627d3e440dbc6ae9132e36ea1965aaf61e",
-      "receiptId": "0x3749b48bc71c3d173fe89a1e7c97d194241501ebbd0125f1eed797be7e8fe163",
-      "txHash": "0xcf885528f235074990e9c0d9efd636ae96b7a507a49c741dd4ce9d976d46b6bf"
+      "povHash": "0x8db6c0d6c39c61ffb99689cb5345865e1e7382bf223ce4431af894132047538e",
+      "uniquenessKey": "0x7e0d15c71e2cea3f8daa9df0a0091c3748f93a2cf89cace27d8eece079f20e63",
+      "recordId": "0xa9d99e960f326740ff320a0b01ce1fa1e4a1aba95362a5fe34ad0ded32abdcbe",
+      "receiptId": "0x3ee627a1ef06b85d4daa1fa61fa2cbf7328879d77a432d80c1ec6a7f153214e6",
+      "txHash": "0x632f63085393e9a61e85681f022722a08702325a1b0f1936fee11ddbc54ed1d0"
     },
     {
       "milestone": "ARRIVAL_QA",
@@ -153,11 +153,11 @@
         "raw": "29850000000",
         "edsd": "29850.0"
       },
-      "povHash": "0x92913263b0f5fc7cd7ee5395187b6a6acf877da42381072c04df0ccb01e3ca2b",
-      "uniquenessKey": "0x0c7e360ddb574a1d7b3208332eb83c69b52c76219f65c68d541a933f5fd628e1",
-      "recordId": "0x7ae42d52f570557765c1b8a934412553a5f65da0c3591ef697c5de7dda656c0b",
-      "receiptId": "0xfbf37ab1f4e8b3d1103b57cc0e98bb1a3556c84278c02e73d1d771bd1e974826",
-      "txHash": "0x1328d1feb283a0060bd03fdf03f8d9931bc68d141d9e7ff9799e1ddfa64847c0"
+      "povHash": "0xe3d723a4160619a681da9984bcc3f53f99d8d10a8e307be925dd4bf4773b4241",
+      "uniquenessKey": "0xfef320a4a4de94f6d66e7b44caca099e78258d020eae92aafe6e324835e84218",
+      "recordId": "0xf4e95e02eed9bb665acc2054c533c12c2a2bb00343ef254f1db55a73ccfd2122",
+      "receiptId": "0x4700a6cedec90eb3aa75c661f1fe13f48c07c22746601527dd7d5a855679e556",
+      "txHash": "0x78538d8d953aa6a409f77c2d415fda1b9ddddaadc688d3e0697566550a74bf65"
     },
     {
       "milestone": "DELIVERY",
@@ -184,11 +184,11 @@
         "raw": "29850000000",
         "edsd": "29850.0"
       },
-      "povHash": "0x067de63bf80183515dcc7409bbb91a1c5eb13e946317213c92ce2db3b6399026",
-      "uniquenessKey": "0x38a799de68643d341bbb133c5a757354323400b2fd161d5a59cbc991756e442a",
-      "recordId": "0xdd5fd03903cbb7a54165b3c53c3eb5e17e0f100fa0a440324045100f00dd7e54",
-      "receiptId": "0xe17daa1752de493a91ae056b90ae9684c9ac83b021a0c38c57a88d14f0d3a6f0",
-      "txHash": "0x48c034cf8fa9fe21ee41e1708a66c3bc4195a2c1fb87212882cb9fef792b6262"
+      "povHash": "0x5ccb1a31acd528fefc3c3e05d115532e86dc2dfddfb367131850f79bdf1c1a32",
+      "uniquenessKey": "0xcce97d089989a33a82d1f1a5a82056e036e99676e705d3ebc8ebb016ddbb3e19",
+      "recordId": "0x236352c0cb6eab0c0f72755851cc50bf1bb712bfa34db54c238c2e0129324c3d",
+      "receiptId": "0xd8616a396005ed67959fa898914092a573f0f9d0c6d35eda30ca91a6903be40d",
+      "txHash": "0x6476eacb4d7ef4a681b376be827a578876b01f9f496afba6e6869b78d9495ba4"
     }
   ],
   "totals": {
@@ -211,7 +211,7 @@
       "raw": "74500000000",
       "edsd": "74500.0"
     },
-    "payoutRef": "0x44de7ce62232be7ca2b920c9d33a898a3a49d16925c7ec4894163c1cf3125a55",
+    "payoutRef": "0x77e0b7d84b0b50d8e07b0f5c9f046a4465a75efd7dfe24bb5f090ca848ad8fc8",
     "transferredTo": "0xbDA5747bFD65F08deb54cb465eB87D40e51B197E",
     "transferred": {
       "raw": "25000000000",
@@ -223,31 +223,31 @@
       "what": "trade: ON_BOARD before funding",
       "outcome": "FAIL_PENDING_FUNDS",
       "reason": "E_ORDER_NOT_FUNDED",
-      "txHash": "0x40586d81dbe6b980083e7df75e90a98d0eee59f727762336d1e3d922b3f2ad29"
+      "txHash": "0x7557c0a2527efb2b3525792860f3f70d4bd0177c69011734f9ae1d57c0b43827"
     },
     {
       "what": "trade: CUSTOMS signed by a key without the CUSTOMS role",
       "outcome": "FAIL_SIG",
       "reason": "E_ROLE_NOT_ASSIGNED",
-      "txHash": "0xde6e0d5923f9b2d395f4fe013a5ff8286071d9ecae88e771c68fe97679ca81c9"
+      "txHash": "0x46710afaa46691dc73232b02c345b36f89b02f82688fccd2c4ff4937a154afd4"
     },
     {
       "what": "trade: CUSTOMS signature made for another consumer",
       "outcome": "FAIL_SIG",
       "reason": "E_SIG_INVALID",
-      "txHash": "0xdef9d450e65f2de60d1eac15e8c953bdb4f9cb94e55df58cc8aeeafb6703f259"
+      "txHash": "0xeff4b77ffa492530dfd545be60cb12e624c9ee24dc4c6c93f67842ea28156038"
     },
     {
       "what": "trade: CUSTOMS signed by an attestor not network-approved for BILL_OF_LADING",
       "outcome": "FAIL_SIG",
       "reason": "E_ATTESTOR_NOT_NETWORK_APPROVED",
-      "txHash": "0x21be12653c0b41441dd2e3306fd71cf3c24fe6663c7ce93d7feb6b65b8e8196f"
+      "txHash": "0x231d44e70f1fea6c971e5277c9008fa6a27b720fa1527513ce9065cf184085f2"
     },
     {
       "what": "energy: meter window signed by a key that is neither approved for METER_WINDOW nor a METER_OPERATOR",
       "outcome": "FAIL_SIG",
       "reason": "E_ATTESTOR_NOT_NETWORK_APPROVED",
-      "txHash": "0x6b5a82ef8bf462929e343158deb46ed7b963dbba588cd70aef2943106466f1cd"
+      "txHash": "0xdc0e3b7d627e3bf41b280e705ee4c458299f7d24953e93a36902a13035c35248"
     }
   ],
   "protections": [
@@ -258,7 +258,7 @@
       "detail": "expected FAIL_SIG E_SIG_INVALID and nothing moved, got FAIL_SIG E_SIG_INVALID",
       "outcome": "FAIL_SIG",
       "reason": "E_SIG_INVALID",
-      "txHash": "0xdef9d450e65f2de60d1eac15e8c953bdb4f9cb94e55df58cc8aeeafb6703f259",
+      "txHash": "0xeff4b77ffa492530dfd545be60cb12e624c9ee24dc4c6c93f67842ea28156038",
       "signedFor": "0x4826533B4897376654Bb4d4AD88B7faFD0C98528",
       "presentedBy": "0x68B1D87F95878fE05B998F19b66F4baba5De1aed"
     },
@@ -269,26 +269,26 @@
       "detail": "expected FAIL_SIG E_ATTESTOR_NOT_NETWORK_APPROVED and nothing moved, got FAIL_SIG E_ATTESTOR_NOT_NETWORK_APPROVED",
       "outcome": "FAIL_SIG",
       "reason": "E_ATTESTOR_NOT_NETWORK_APPROVED",
-      "txHash": "0x21be12653c0b41441dd2e3306fd71cf3c24fe6663c7ce93d7feb6b65b8e8196f",
+      "txHash": "0x231d44e70f1fea6c971e5277c9008fa6a27b720fa1527513ce9065cf184085f2",
       "attestor": "0x2546BcD3c84621e976D8185a91A922aE77ECEc30"
     },
     {
       "name": "fee rate changed after funding",
       "kind": "unchanged",
       "ok": true,
-      "detail": "CUSTOMS fee 100.00 EDSD; at the fixed rate 100.00, at the changed rate it would be 200.00",
+      "detail": "CUSTOMS fee 100.00 USDvf; at the fixed rate 100.00, at the changed rate it would be 200.00",
       "fixedRateBps": 50,
       "changedRateBps": 100,
       "fee": "100000000",
-      "txHash": "0xcf885528f235074990e9c0d9efd636ae96b7a507a49c741dd4ce9d976d46b6bf"
+      "txHash": "0x632f63085393e9a61e85681f022722a08702325a1b0f1936fee11ddbc54ed1d0"
     },
     {
-      "name": "locked EDSD bridged to L1",
+      "name": "locked USDvf bridged to L1",
       "kind": "revert",
       "ok": true,
-      "detail": "expected InsufficientFreeBalance(0xDc35EC13269E4F76B60F9c7B328D3718475932cA, 69650000000, 99650000000) with the free part passing, got InsufficientFreeBalance(0xDc35EC13269E4F76B60F9c7B328D3718475932cA, 69650000000, 99650000000)",
-      "revert": "InsufficientFreeBalance(0xDc35EC13269E4F76B60F9c7B328D3718475932cA, 69650000000, 99650000000)",
-      "supplier": "0xDc35EC13269E4F76B60F9c7B328D3718475932cA",
+      "detail": "expected InsufficientFreeBalance(0x951c21b285fA37CDb67e2E0ae0753258f1dDD76e, 69650000000, 99650000000) with the free part passing, got InsufficientFreeBalance(0x951c21b285fA37CDb67e2E0ae0753258f1dDD76e, 69650000000, 99650000000)",
+      "revert": "InsufficientFreeBalance(0x951c21b285fA37CDb67e2E0ae0753258f1dDD76e, 69650000000, 99650000000)",
+      "supplier": "0x951c21b285fA37CDb67e2E0ae0753258f1dDD76e",
       "attempted": "99650000000",
       "free": "69650000000",
       "locked": "30000000000",
@@ -298,10 +298,10 @@
       "name": "meter window before the device's validFrom",
       "kind": "revert",
       "ok": true,
-      "detail": "got WindowBeforeValidFrom(0x7beaa4202daa25ca078e92e46d73ab3e5f2657892ca786745a068e19e9abb118, 1796115600, 1796130000)",
-      "revert": "WindowBeforeValidFrom(0x7beaa4202daa25ca078e92e46d73ab3e5f2657892ca786745a068e19e9abb118, 1796115600, 1796130000)",
-      "windowStart": 1796115600,
-      "validFrom": 1796130000
+      "detail": "got WindowBeforeValidFrom(0x76e8e38940cce521b370fd00b8a7b38e5c1d444082714563e34ed62cc4bd2abd, 1796173200, 1796187600)",
+      "revert": "WindowBeforeValidFrom(0x76e8e38940cce521b370fd00b8a7b38e5c1d444082714563e34ed62cc4bd2abd, 1796173200, 1796187600)",
+      "windowStart": 1796173200,
+      "validFrom": 1796187600
     },
     {
       "name": "non-canonical registry serial",
@@ -309,7 +309,7 @@
       "ok": true,
       "detail": "got SerialNotCanonical()",
       "revert": "SerialNotCanonical()",
-      "serial": "irec/ae/383/1796147228"
+      "serial": "irec/ae/262/1796202936"
     },
     {
       "name": "buyback beyond the period cap",
@@ -360,23 +360,23 @@
       }
     ],
     "device": {
-      "deviceId": "0x7beaa4202daa25ca078e92e46d73ab3e5f2657892ca786745a068e19e9abb118",
-      "producer": "0xcEA5029689ad121AF348acA2fEF1b421c018262a",
-      "metadataHash": "0xd57bd77a82b5671fb1fa9f4171a3532f55db6dd4ea464401aba2966bb5fdaa12",
+      "deviceId": "0x76e8e38940cce521b370fd00b8a7b38e5c1d444082714563e34ed62cc4bd2abd",
+      "producer": "0xDF1CBE177d7054f3cCB61eD28C27aB390B01BbB1",
+      "metadataHash": "0x2345cd11a2d3463bbf8ffb42614c66e364477e955832411bbaf61b44174c8ef6",
       "maxPowerWatts": 500000,
-      "validFrom": 1796130000
+      "validFrom": 1796187600
     },
     "window": {
-      "windowStart": 1796130000,
-      "windowEnd": 1796144400,
+      "windowStart": 1796187600,
+      "windowEnd": 1796202000,
       "kWh": "1250",
-      "povHash": "0xae74597824ce1ce8411f09ab66211c0bdd03f40e29ccff56943986f5af4d7790",
-      "subject": "0xf1d83869a347d3b434a7a5e9f87520a2c9a7c3899f5958cbb058fb910eb7d8dc",
-      "factHash": "0xc99eb799259fcf867c372c17bfc48d0ecc4771a3848435a496bd8a7d7603b06b",
+      "povHash": "0xcdbc78fb786d72905c33db08816734af7afbdc95411ec75e0e040a069d9eac06",
+      "subject": "0x2e6122240c01ed8a39a1a180ed7aeb52b17274db33148cbe3e26a6106e18561b",
+      "factHash": "0x4d49655a8fbf1be52ab5578f3522bf74a8950674944eeb35d4461dc743e71134",
       "schemaId": "0xd38dcce3f02e231796649079dc52810401b013d5cfc58467133384d75be87384",
       "entryId": "1",
-      "recordId": "0x68f66984868cf67cc070d93220191b38eb72880b03c6fada63104fad073934d8",
-      "txHash": "0x6934a9df85b0aa89ed00b70d6167e5155a9ed1166722ca9aa8ef0245de0bb4c1"
+      "recordId": "0x06968f67a075b007374f70a2c871e25960a5f4586023d95975985b1e18c72068",
+      "txHash": "0x4ddb9bb2e3c6de89f1838f5ef8188849f811810502f03c2bc8e72091651734ef"
     },
     "ett": {
       "minted": "125",
@@ -389,19 +389,19 @@
       "quantity": "100",
       "programmeType": "0x8ccac99876086e2e7af0156f4d6589c12c191087fd81c23a9d069db6b3709a81",
       "consumptionId": "1",
-      "owner": "0xcEA5029689ad121AF348acA2fEF1b421c018262a",
-      "txHash": "0x9f1d6670302dafd99e4f19afbef0e3f986af0b732a3c78307e1c55b9fcee9e81"
+      "owner": "0xDF1CBE177d7054f3cCB61eD28C27aB390B01BbB1",
+      "txHash": "0xce17ca174d8d35c5a9fd7223c9ec6405214596b9e074d9d1567118f074befae8"
     },
     "serial": {
       "registry": "I-REC",
       "registryId": "0x0cc371f14c2eb4f7a6766829596e134975a4377276a68edad18ca826b82ebe25",
-      "serial": "IREC-AE-383-1796147228",
-      "rejectedSpelling": "irec/ae/383/1796147228",
-      "recordId": "0x5b13f0e32a7ba3dc9ad11aa4b4f235a5fbc2db7ebf5bbaa727439a90b52af16e",
-      "povHash": "0x3ce0ddddd52ce5eec3c9cf1787113a2f6c1af444533ff6f0f23a7a2fdec2d27d",
-      "subject": "0xeccc43475226a30293db72f9b3746a77476ce1a5db61486deb6f349e9636ee86",
-      "factHash": "0x513bcee19e9811b46647f0cdfde17e23b7c8d8f5e82f5033f4add4413763187d",
-      "txHash": "0x94adf2ce1bcd5c0442878b65be387a4bc0fc8aa8dee2b991cb1870f8c6498502"
+      "serial": "IREC-AE-262-1796202936",
+      "rejectedSpelling": "irec/ae/262/1796202936",
+      "recordId": "0x191b11501f89f6a78311d00c04645e54d67c681ff66a90fe3d2eeff0b2ddcfaf",
+      "povHash": "0x0f76825fb40edec86aa1318d08025b9dba1dc3a9ec08991c0698247e62d894af",
+      "subject": "0x3a1110590f1d299067cad91bd53d76e407ec82cb6b92c6dbca6ffea015ebfdad",
+      "factHash": "0x6fd83bd600a2cb49edb0e617d27729d79e47c430b95f6af1e1805a3857c49280",
+      "txHash": "0x6772594125b96acb02a1f88f6766a9295c49acd9ea08721e145cbbba6bb0b5e4"
     }
   },
   "buyback": {
@@ -411,9 +411,9 @@
       "raw": "250000000",
       "edsd": "250.0"
     },
-    "to": "0x8878c64D2BADB5e4C57DE3C0ef9ce2a1914986C3",
-    "ref": "0x12066725e3a12151f3b2465019a2749c57d84b81fe6ea5efe82c83f149bd15c5",
-    "purchaseRef": "0x0d721d67de0fd4bbaa090318cc682542a0f17fadbcf9cc6f7307d559d668ae9d",
+    "to": "0x103AD294A1Eeb1CE7Cd6c0DAeCd56cd84c03414E",
+    "ref": "0x97571bb25089b498b11a552baa580b48e00080a80bb364e305d333287536c563",
+    "purchaseRef": "0xc132c06541377a601ff0d9c7c199ae95314903ff99521a53ed7c1d86366902a6",
     "edmBought": {
       "raw": "1000000000000000000000",
       "edm": "1000.0"
@@ -472,8 +472,8 @@
   "export": {
     "wired": true,
     "mirror": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
-    "recordId": "0xdd5fd03903cbb7a54165b3c53c3eb5e17e0f100fa0a440324045100f00dd7e54",
-    "recordHash": "0x9464d89562881fa9e71dd612687b757579c06d36f605023278c41c2725d28450",
+    "recordId": "0x236352c0cb6eab0c0f72755851cc50bf1bb712bfa34db54c238c2e0129324c3d",
+    "recordHash": "0xdad76de73dc240465a97d73d89f10f7498d2a9a7659ba082f04319ba0fb8eb6b",
     "nonce": "1",
     "attestorsExported": true,
     "mirroredOnL1": false,
@@ -481,33 +481,33 @@
     "records": [
       {
         "milestone": "DELIVERY",
-        "recordId": "0xdd5fd03903cbb7a54165b3c53c3eb5e17e0f100fa0a440324045100f00dd7e54",
-        "recordHash": "0x9464d89562881fa9e71dd612687b757579c06d36f605023278c41c2725d28450",
+        "recordId": "0x236352c0cb6eab0c0f72755851cc50bf1bb712bfa34db54c238c2e0129324c3d",
+        "recordHash": "0xdad76de73dc240465a97d73d89f10f7498d2a9a7659ba082f04319ba0fb8eb6b",
         "nonce": "1",
         "attestors": 1,
-        "txHash": "0xb2f5e80863c1984ddfafbf65e2b8a9a1984cf90337d7238fbe293ade52e0c9ff",
-        "attestorsTxHash": "0x11cf5e0b6b0e214b745484e8002fa58440f7d5e8f034bebdd2c40eec055587b1",
+        "txHash": "0x3dba8d6a3a51ff874bcc4e3721fae71cfb7c42806365109810e608c3f73a5dd6",
+        "attestorsTxHash": "0x309e29785ed6a2e8fc31bcb43e3f3ec2e440872dc626e40be127fc0b0eca0f47",
         "sentThroughMessenger": true,
         "lastExportedStatus": "VALID"
       },
       {
         "milestone": "ARRIVAL_QA",
-        "recordId": "0x7ae42d52f570557765c1b8a934412553a5f65da0c3591ef697c5de7dda656c0b",
-        "recordHash": "0x71624600d57cd0d728d81eb3a3ecddc3e4058e1696cf81bd6ec419e5722699b1",
+        "recordId": "0xf4e95e02eed9bb665acc2054c533c12c2a2bb00343ef254f1db55a73ccfd2122",
+        "recordHash": "0xe04d27f505f74fe18afb0442a6fb8655b2f419bcbe009e6dae110b0539b3b667",
         "nonce": "1",
         "attestors": 2,
-        "txHash": "0x753f81ec9b9eddf9a341a84a6e074adbea0a1ae1581b4abca7d6387d9b3224b3",
-        "attestorsTxHash": "0x823eabf20cf657e696bc2caba9b3468400cf51ec8c754b1b03b821b068bdceeb",
+        "txHash": "0xebc387d6f6635b673ba86375c4873337baa2cbc5b360ad4e166bcfb112fb1684",
+        "attestorsTxHash": "0x3c79fb6271b3ff9e9c1bad1d94de08a585b85e0d426e6569cd2956e006b8268f",
         "sentThroughMessenger": true,
         "lastExportedStatus": "VALID"
       }
     ],
     "revoked": {
       "milestone": "ARRIVAL_QA",
-      "recordId": "0x7ae42d52f570557765c1b8a934412553a5f65da0c3591ef697c5de7dda656c0b",
+      "recordId": "0xf4e95e02eed9bb665acc2054c533c12c2a2bb00343ef254f1db55a73ccfd2122",
       "reason": "demo: QA certificate withdrawn by the lab",
-      "revokeTxHash": "0x9a0fdb221829638616231d78a5fce1b9fc335372b4d4533f2da45765b9cd0d25",
-      "statusTxHash": "0x0deaa38890de1a117d67ae1dffab4c58e0019410b722cf5395a6b0261e1f15b7",
+      "revokeTxHash": "0xd0e2e17a2001980bea9e0dd7e1b2fbeb394c5630140843e6db071cd9a2989cf4",
+      "statusTxHash": "0x8ba7f05a695fc5d6c60bfb1f3f0c469ae88fc9ad7ad4df38ef3941182239be22",
       "nonce": "2",
       "staleBeforeStatusExport": true,
       "staleAfterStatusExport": false,
@@ -519,8 +519,8 @@
       "sentThroughMessenger": true
     },
     "l2Messenger": "0x4200000000000000000000000000000000000007",
-    "txHash": "0xb2f5e80863c1984ddfafbf65e2b8a9a1984cf90337d7238fbe293ade52e0c9ff",
-    "attestorsTxHash": "0x11cf5e0b6b0e214b745484e8002fa58440f7d5e8f034bebdd2c40eec055587b1",
+    "txHash": "0x3dba8d6a3a51ff874bcc4e3721fae71cfb7c42806365109810e608c3f73a5dd6",
+    "attestorsTxHash": "0x309e29785ed6a2e8fc31bcb43e3f3ec2e440872dc626e40be127fc0b0eca0f47",
     "sentThroughMessenger": true,
     "lastExportedStatus": "VALID"
   },
@@ -529,8 +529,8 @@
     "l2StandardBridge": "0x4200000000000000000000000000000000000010",
     "L1EDSD": "0xDc64a140Aa3E981100a9becA4E685f962f0cF6C9",
     "edmDeposit": {
-      "l1TxHash": "0x50000cb6c6800302af50f635a0cffbc5c2d87b4f55455e723a22e5cc48bf2a18",
-      "l1Block": 129,
+      "l1TxHash": "0xab04ffde730f3767e9f1fb13373b29e58f8fe8baa0a9ecf50f2d9eefd7ea0479",
+      "l1Block": 89,
       "from": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
       "to": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
       "amount": {
@@ -541,13 +541,13 @@
         "before": "0",
         "after": "1000000000000000000000"
       },
-      "l2TxHash": "0x81785c5f35424580e676e387881e6ced6276e082ed167ab9ca62bdc9df1ecfbd",
-      "l2Block": 389,
+      "l2TxHash": "0xd0ac46d47c6ab5c6c28bf3e982b1671bcf8d9d2e695959a72e73142915d8fd24",
+      "l2Block": 269,
       "arrived": true
     },
     "edsdOut": {
       "txHash": "0xa467db54e4886ca045254e4140cc219101c221c8fd87b491b08ba9a087660a56",
-      "block": 407,
+      "block": 287,
       "from": "0xbDA5747bFD65F08deb54cb465eB87D40e51B197E",
       "to": "0xbDA5747bFD65F08deb54cb465eB87D40e51B197E",
       "amount": {
@@ -590,7 +590,7 @@
       "pending": "proven and finalized on L1 by the relayer (script/relay --all-pending, source edsd-bridge)"
     },
     "lockedRefused": {
-      "supplier": "0xDc35EC13269E4F76B60F9c7B328D3718475932cA",
+      "supplier": "0x951c21b285fA37CDb67e2E0ae0753258f1dDD76e",
       "free": {
         "raw": "69650000000",
         "edsd": "69650.0"
@@ -603,14 +603,14 @@
         "raw": "99650000000",
         "edsd": "99650.0"
       },
-      "revert": "InsufficientFreeBalance(0xDc35EC13269E4F76B60F9c7B328D3718475932cA, 69650000000, 99650000000)",
+      "revert": "InsufficientFreeBalance(0x951c21b285fA37CDb67e2E0ae0753258f1dDD76e, 69650000000, 99650000000)",
       "freePartWouldPass": true,
       "bridge": "0x4200000000000000000000000000000000000010",
       "milestoneUnsettled": "DELIVERY"
     },
     "burn": {
       "buybackId": "1",
-      "closeTxHash": "0x7171096ca6def2461707df6688914fcf09911a5f3c718c45b1cd2c856aca639d",
+      "closeTxHash": "0xd19a02524b4f0048a05bcd610ed759dc9b5eb27e7624d2cc82e3666f4ff5f6fc",
       "supply": {
         "before": {
           "raw": "1000000000000000000000",
@@ -649,7 +649,7 @@
       },
       "report": {
         "txHash": "0xd8d07df6e5c8b883038b7e93dce4d8358cf392cce17ed9d6817a35f6f12dbbde",
-        "block": 419,
+        "block": 299,
         "minGasLimit": 150000,
         "ledger": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
         "reported": {
@@ -665,7 +665,7 @@
     },
     "toRelay": [
       {
-        "what": "EDSD withdrawal to L1EDSD",
+        "what": "USDvf withdrawal to L1EDSD",
         "l2TxHash": "0xa467db54e4886ca045254e4140cc219101c221c8fd87b491b08ba9a087660a56"
       },
       {
@@ -740,8 +740,8 @@
     "recipient": "0xbDA5747bFD65F08deb54cb465eB87D40e51B197E",
     "recipientDevIndex": 17,
     "operator": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
-    "producer": "0xcEA5029689ad121AF348acA2fEF1b421c018262a",
-    "offRamp": "0x8878c64D2BADB5e4C57DE3C0ef9ce2a1914986C3"
+    "producer": "0xDF1CBE177d7054f3cCB61eD28C27aB390B01BbB1",
+    "offRamp": "0x103AD294A1Eeb1CE7Cd6c0DAeCd56cd84c03414E"
   },
   "assertions": [
     {
@@ -749,7 +749,7 @@
       "ok": true
     },
     {
-      "label": "fees are 0.50% of the order: 500.00 EDSD",
+      "label": "fees are 0.50% of the order: 500.00 USDvf",
       "ok": true
     },
     {
@@ -781,7 +781,7 @@
       "ok": true
     },
     {
-      "label": "supplier ends with 0 EDSD; the recipient gained the transfer less the 5,000.00 EDSD it bridged to L1",
+      "label": "supplier ends with 0 USDvf; the recipient gained the transfer less the 5,000.00 USDvf it bridged to L1",
       "ok": true
     },
     {
@@ -801,7 +801,7 @@
       "ok": true
     },
     {
-      "label": "all 8 protections were shown live: signature made for another consumer; attestor not network-approved for a shared fact type; fee rate changed after funding; meter window before the device's validFrom; non-canonical registry serial; buyback beyond the period cap; buyback closed below the price bound; locked EDSD bridged to L1",
+      "label": "all 8 protections were shown live: signature made for another consumer; attestor not network-approved for a shared fact type; fee rate changed after funding; meter window before the device's validFrom; non-canonical registry serial; buyback beyond the period cap; buyback closed below the price bound; locked USDvf bridged to L1",
       "ok": true
     },
     {
@@ -817,7 +817,7 @@
       "ok": true
     },
     {
-      "label": "the certificate carries the canonical serial IREC-AE-383-1796147228 of the I-REC registry, bound by a VALID PoV record",
+      "label": "the certificate carries the canonical serial IREC-AE-262-1796202936 of the I-REC registry, bound by a VALID PoV record",
       "ok": true
     },
     {
@@ -829,7 +829,7 @@
       "ok": true
     },
     {
-      "label": "buyback #1 is CLOSED: 250.00 EDSD covered by 1000.0 EDM burned",
+      "label": "buyback #1 is CLOSED: 250.00 USDvf covered by 1000.0 EDM burned",
       "ok": true
     },
     {
@@ -837,7 +837,7 @@
       "ok": true
     },
     {
-      "label": "reserve EDSD balance is back to its starting value; the off-ramp holds the buyback's EDSD",
+      "label": "reserve USDvf balance is back to its starting value; the off-ramp holds the buyback's USDvf",
       "ok": true
     },
     {
@@ -857,11 +857,11 @@
       "ok": true
     },
     {
-      "label": "5,000.00 EDSD bridged to L1EDSD: escrowed by the L2StandardBridge, withdrawal pending for the relayer",
+      "label": "5,000.00 USDvf bridged to L1EDSD: escrowed by the L2StandardBridge, withdrawal pending for the relayer",
       "ok": true
     },
     {
-      "label": "a LOCKED balance cannot be bridged: the real L2StandardBridge's pull of the supplier's EDSD is refused by the lock",
+      "label": "a LOCKED balance cannot be bridged: the real L2StandardBridge's pull of the supplier's USDvf is refused by the lock",
       "ok": true
     },
     {
@@ -886,16 +886,16 @@
     {
       "step": 1,
       "label": "approve the L1StandardBridge for 1000.0 EDM",
-      "hash": "0xbff66f6a9d3ca5bb4ec2ac4ff5edc215d0d2b176fbe8714328120947aefcf78e",
-      "block": 128,
+      "hash": "0xdcc7289d728023f51cd67509554aad37f70582687073cc8a3f1fc65b7c53c839",
+      "block": 88,
       "gasUsed": "45983",
       "chain": "L1"
     },
     {
       "step": 1,
       "label": "L1StandardBridge.bridgeERC20To(EDM → L2EDM, to the operator, 1000.0 EDM, minGasLimit 200000)",
-      "hash": "0x50000cb6c6800302af50f635a0cffbc5c2d87b4f55455e723a22e5cc48bf2a18",
-      "block": 129,
+      "hash": "0xab04ffde730f3767e9f1fb13373b29e58f8fe8baa0a9ecf50f2d9eefd7ea0479",
+      "block": 89,
       "gasUsed": "674518",
       "chain": "L1"
     },
@@ -903,127 +903,127 @@
       "step": 2,
       "label": "admit unapproved customs broker (dev account #16, 0x2546BcD3c84621e976D8185a91A922aE77ECEc30) as CUSTOMS in the trade application",
       "hash": "0x340c5fbfbdc3519768d7656118ed3228abb40083fb53e621b5f56a92c7613f35",
-      "block": 389,
+      "block": 269,
       "gasUsed": "96575",
       "chain": "L2"
     },
     {
       "step": 3,
       "label": "createOrder  ON_BOARD 20% / CUSTOMS 20% / ARRIVAL_QA 30% / DELIVERY 30%",
-      "hash": "0x27d8fead4bb23b009bde66df2470d555918eb2668b1695eae835fa0f760ebd8c",
-      "block": 390,
+      "hash": "0xab5522f2798dc51c1a4cf221b13d3fb005617568642bc45f88e6342771354794",
+      "block": 270,
       "gasUsed": "580905",
       "chain": "L2"
     },
     {
       "step": 4,
       "label": "settle ON_BOARD with genuine evidence, order not funded",
-      "hash": "0x40586d81dbe6b980083e7df75e90a98d0eee59f727762336d1e3d922b3f2ad29",
-      "block": 391,
+      "hash": "0x7557c0a2527efb2b3525792860f3f70d4bd0177c69011734f9ae1d57c0b43827",
+      "block": 271,
       "gasUsed": "39519",
       "chain": "L2"
     },
     {
       "step": 5,
-      "label": "fundOrder  paymentRef 0xd89a448d…29bfb7",
-      "hash": "0x7ccefe991e3aa514b828abd8f754c2c52ef339c4c9a36b268271ebeacd6dd30e",
-      "block": 392,
+      "label": "fundOrder  paymentRef 0xae2c7745…28f4a9",
+      "hash": "0x2d99ac408427f3027155fe5daf6f71682fe709b71f98bd754f5227a12f98e89a",
+      "block": 272,
       "gasUsed": "436738",
       "chain": "L2"
     },
     {
       "step": 5,
       "label": "send 0.01 ETH to the supplier for gas (used in step 9)",
-      "hash": "0xa1bf84cfc79f75ace4c45315e86bd4274d12b4a9ee49384ea1fc0f283f3c6b1d",
-      "block": 393,
+      "hash": "0x096db50e36394d76c8a46b39243205f6d3f035e51f488b691bef7bbec82a3696",
+      "block": 273,
       "gasUsed": "21000",
       "chain": "L2"
     },
     {
       "step": 6,
       "label": "settle ON_BOARD  (attested by TITLE)",
-      "hash": "0x79255a017a0b5b17d67587dac80ee3f0da187b455988c117253e2b5a98b2cec8",
-      "block": 394,
+      "hash": "0xd6814b4e9d31195f6bbb05925a54c58a3ca08d57c9d55af31a221821ce286504",
+      "block": 274,
       "gasUsed": "676845",
       "chain": "L2"
     },
     {
       "step": 7,
       "label": "settle CUSTOMS signed by the title agent as CUSTOMS",
-      "hash": "0xde6e0d5923f9b2d395f4fe013a5ff8286071d9ecae88e771c68fe97679ca81c9",
-      "block": 395,
-      "gasUsed": "140641",
+      "hash": "0x46710afaa46691dc73232b02c345b36f89b02f82688fccd2c4ff4937a154afd4",
+      "block": 275,
+      "gasUsed": "140653",
       "chain": "L2"
     },
     {
       "step": 7,
       "label": "settle CUSTOMS with the broker's signature made for EnergyApplication",
-      "hash": "0xdef9d450e65f2de60d1eac15e8c953bdb4f9cb94e55df58cc8aeeafb6703f259",
-      "block": 396,
-      "gasUsed": "97452",
+      "hash": "0xeff4b77ffa492530dfd545be60cb12e624c9ee24dc4c6c93f67842ea28156038",
+      "block": 276,
+      "gasUsed": "97464",
       "chain": "L2"
     },
     {
       "step": 7,
       "label": "settle CUSTOMS signed by an attestor the network has not approved",
-      "hash": "0x21be12653c0b41441dd2e3306fd71cf3c24fe6663c7ce93d7feb6b65b8e8196f",
-      "block": 397,
-      "gasUsed": "111329",
+      "hash": "0x231d44e70f1fea6c971e5277c9008fa6a27b720fa1527513ce9065cf184085f2",
+      "block": 277,
+      "gasUsed": "111341",
       "chain": "L2"
     },
     {
       "step": 8,
       "label": "FeeRouter.setGlobalFee(MILESTONE_FEE, 100 bps, 150 bps)  — 0.50% → 1%",
       "hash": "0xd04688fe226f6406761a3bc019992a14bff6cd8eafcf07cdf7e18491ee30bf58",
-      "block": 398,
+      "block": 278,
       "gasUsed": "32205",
       "chain": "L2"
     },
     {
       "step": 8,
       "label": "settle CUSTOMS  (attested by CUSTOMS)",
-      "hash": "0xcf885528f235074990e9c0d9efd636ae96b7a507a49c741dd4ce9d976d46b6bf",
-      "block": 399,
-      "gasUsed": "574221",
+      "hash": "0x632f63085393e9a61e85681f022722a08702325a1b0f1936fee11ddbc54ed1d0",
+      "block": 279,
+      "gasUsed": "574233",
       "chain": "L2"
     },
     {
       "step": 8,
       "label": "FeeRouter.setGlobalFee(MILESTONE_FEE, 50 bps, 150 bps)  — restored",
       "hash": "0x0d5f9ea780bb957d6145f86e05f0e27df577a4cd03dad59a0cb4e7c4da672c0d",
-      "block": 400,
+      "block": 280,
       "gasUsed": "32205",
       "chain": "L2"
     },
     {
       "step": 9,
       "label": "settle ARRIVAL_QA  (attested by FORWARDER + QA_LAB)",
-      "hash": "0x1328d1feb283a0060bd03fdf03f8d9931bc68d141d9e7ff9799e1ddfa64847c0",
-      "block": 401,
+      "hash": "0x78538d8d953aa6a409f77c2d415fda1b9ddddaadc688d3e0697566550a74bf65",
+      "block": 281,
       "gasUsed": "650408",
       "chain": "L2"
     },
     {
       "step": 10,
-      "label": "supplier approves the L2StandardBridge for its whole balance (99,650.00 EDSD)",
-      "hash": "0xb79cb1dd03fc01175cc46cea531697269945c97dfc095ed3fc145f2309007a10",
-      "block": 402,
+      "label": "supplier approves the L2StandardBridge for its whole balance (99,650.00 USDvf)",
+      "hash": "0x6be636377ba9322e0cf151dc156cb5e4dde1ebafe10aa809de8738482502cd9c",
+      "block": 282,
       "gasUsed": "45817",
       "chain": "L2"
     },
     {
       "step": 11,
       "label": "settle DELIVERY  (attested by FORWARDER)",
-      "hash": "0x48c034cf8fa9fe21ee41e1708a66c3bc4195a2c1fb87212882cb9fef792b6262",
-      "block": 403,
+      "hash": "0x6476eacb4d7ef4a681b376be827a578876b01f9f496afba6e6869b78d9495ba4",
+      "block": 283,
       "gasUsed": "560673",
       "chain": "L2"
     },
     {
       "step": 12,
-      "label": "supplier transfers 25,000.00 EDSD to 0xbDA5747bFD65F08deb54cb465eB87D40e51B197E",
-      "hash": "0x6f23215445b4499bd2ce72299ee6194c4cbf1d9ac75bb45f628fbf54f4aff628",
-      "block": 404,
+      "label": "supplier transfers 25,000.00 USDvf to 0xbDA5747bFD65F08deb54cb465eB87D40e51B197E",
+      "hash": "0x297765d1258aeee9d76bf4efe20e28da08eb1bea8ae17df94463bb520fec6ab1",
+      "block": 284,
       "gasUsed": "56499",
       "chain": "L2"
     },
@@ -1031,111 +1031,111 @@
       "step": 12,
       "label": "send 0.01 ETH to the recipient for gas",
       "hash": "0x77f739be552e4120e9c6d801460a4e6b923d505a40c9803ff3cd340641277f84",
-      "block": 405,
+      "block": 285,
       "gasUsed": "21000",
       "chain": "L2"
     },
     {
       "step": 12,
-      "label": "recipient approves the L2StandardBridge for 5,000.00 EDSD",
+      "label": "recipient approves the L2StandardBridge for 5,000.00 USDvf",
       "hash": "0x5ac697965e405ccff32afcdea4dfccca7dc698567844872f808b225d61313614",
-      "block": 406,
+      "block": 286,
       "gasUsed": "45805",
       "chain": "L2"
     },
     {
       "step": 12,
-      "label": "L2StandardBridge.bridgeERC20To(EDSD → L1EDSD 0xDc64a140Aa3E981100a9becA4E685f962f0cF6C9, to 0xbDA5747bFD65F08deb54cb465eB87D40e51B197E on L1, 5,000.00 EDSD, minGasLimit 200000)",
+      "label": "L2StandardBridge.bridgeERC20To(USDvf → L1EDSD 0xDc64a140Aa3E981100a9becA4E685f962f0cF6C9, to 0xbDA5747bFD65F08deb54cb465eB87D40e51B197E on L1, 5,000.00 USDvf, minGasLimit 200000)",
       "hash": "0xa467db54e4886ca045254e4140cc219101c221c8fd87b491b08ba9a087660a56",
-      "block": 407,
+      "block": 287,
       "gasUsed": "224865",
       "chain": "L2"
     },
     {
       "step": 12,
-      "label": "supplier requests redemption of 74,500.00 EDSD",
-      "hash": "0x23dca93301553b0f26baedc14c07e59afef65167f3f2fce3ee1f906268fdeddf",
-      "block": 408,
+      "label": "supplier requests redemption of 74,500.00 USDvf",
+      "hash": "0x22074d04fe9c5af1e5b89932b936940d6d8e17cfbe21445a44594608d79fabda",
+      "block": 288,
       "gasUsed": "189580",
       "chain": "L2"
     },
     {
       "step": 12,
-      "label": "redeemer settles redemption #1 (payout made off-chain → EDSD burned)",
+      "label": "redeemer settles redemption #1 (payout made off-chain → USDvf burned)",
       "hash": "0x3e9eeaa3c08cf2c6836836655c3159362b65a98b26afce7a3776225e027ba09e",
-      "block": 409,
+      "block": 289,
       "gasUsed": "69716",
       "chain": "L2"
     },
     {
       "step": 13,
-      "label": "registerDevice 0x7beaa420…abb118 → producer 0xcEA5029689ad121AF348acA2fEF1b421c018262a, max power 500 kW, valid from 2026-12-01T13:00:00.000Z",
-      "hash": "0x4a9e9fde8e2f88220a9fc68a100c7afb3f9b3f3edb848f31df6c9f29c47a2ed7",
-      "block": 410,
-      "gasUsed": "207267",
+      "label": "registerDevice 0x76e8e389…bd2abd → producer 0xDF1CBE177d7054f3cCB61eD28C27aB390B01BbB1, max power 500 kW, valid from 2026-12-02T05:00:00.000Z",
+      "hash": "0x9416d167ea7fe3a73cf2b78f742a0c2f02a38224f238e8438ff9a4f5bcd3d5e7",
+      "block": 290,
+      "gasUsed": "207255",
       "chain": "L2"
     },
     {
       "step": 13,
       "label": "submitMeterWindow signed by the carbon verifier as METER_OPERATOR",
-      "hash": "0x6b5a82ef8bf462929e343158deb46ed7b963dbba588cd70aef2943106466f1cd",
-      "block": 411,
-      "gasUsed": "103402",
+      "hash": "0xdc0e3b7d627e3bf41b280e705ee4c458299f7d24953e93a36902a13035c35248",
+      "block": 291,
+      "gasUsed": "103354",
       "chain": "L2"
     },
     {
       "step": 13,
       "label": "submitMeterWindow  (attested by METER_OPERATOR)",
-      "hash": "0x6934a9df85b0aa89ed00b70d6167e5155a9ed1166722ca9aa8ef0245de0bb4c1",
-      "block": 412,
-      "gasUsed": "679649",
+      "hash": "0x4ddb9bb2e3c6de89f1838f5ef8188849f811810502f03c2bc8e72091651734ef",
+      "block": 292,
+      "gasUsed": "679637",
       "chain": "L2"
     },
     {
       "step": 14,
       "label": "send 0.01 ETH to the producer for gas",
-      "hash": "0x3f4a4bfaeb506271d68dd87b172d9c30e44beda539bb8fa4499cc279d13307ee",
-      "block": 413,
+      "hash": "0x0a73eb67df0bda82c1257048af47e35633c745758727a2e4c2de273244790aff",
+      "block": 293,
       "gasUsed": "21000",
       "chain": "L2"
     },
     {
       "step": 14,
       "label": "producer mints 1 CLE (programme type REC, declared)",
-      "hash": "0x9f1d6670302dafd99e4f19afbef0e3f986af0b732a3c78307e1c55b9fcee9e81",
-      "block": 414,
+      "hash": "0xce17ca174d8d35c5a9fd7223c9ec6405214596b9e074d9d1567118f074befae8",
+      "block": 294,
       "gasUsed": "392913",
       "chain": "L2"
     },
     {
       "step": 15,
-      "label": "bindSerial #1 ← I-REC IREC-AE-383-1796147228  (attested by REGISTRY)",
-      "hash": "0x94adf2ce1bcd5c0442878b65be387a4bc0fc8aa8dee2b991cb1870f8c6498502",
-      "block": 415,
-      "gasUsed": "545792",
+      "label": "bindSerial #1 ← I-REC IREC-AE-262-1796202936  (attested by REGISTRY)",
+      "hash": "0x6772594125b96acb02a1f88f6766a9295c49acd9ea08721e145cbbba6bb0b5e4",
+      "block": 295,
+      "gasUsed": "545816",
       "chain": "L2"
     },
     {
       "step": 16,
-      "label": "openBuyback 250.00 EDSD → off-ramp 0x8878c64D2BADB5e4C57DE3C0ef9ce2a1914986C3",
-      "hash": "0x5e151ffc6d72ecfcf7b929f80b02594ab6d779179fae4e10897fd1a8a81a6ea3",
-      "block": 416,
-      "gasUsed": "283259",
+      "label": "openBuyback 250.00 USDvf → off-ramp 0x103AD294A1Eeb1CE7Cd6c0DAeCd56cd84c03414E",
+      "hash": "0xadaba3bced4fa734032b9c7cb47b4317d2f4b8e67fe05e65492c570af34e7418",
+      "block": 296,
+      "gasUsed": "283247",
       "chain": "L2"
     },
     {
       "step": 16,
       "label": "approve the reserve for the EDM",
       "hash": "0x8bef9459e4a7d4fd8190b9357e15a2ab04c43a94a04008e2face32886a94c627",
-      "block": 417,
+      "block": 297,
       "gasUsed": "46024",
       "chain": "L2"
     },
     {
       "step": 16,
       "label": "closeBuyback #1: burn 1000.0 EDM",
-      "hash": "0x7171096ca6def2461707df6688914fcf09911a5f3c718c45b1cd2c856aca639d",
-      "block": 418,
+      "hash": "0xd19a02524b4f0048a05bcd610ed759dc9b5eb27e7624d2cc82e3666f4ff5f6fc",
+      "block": 298,
       "gasUsed": "247993",
       "chain": "L2"
     },
@@ -1143,55 +1143,55 @@
       "step": 16,
       "label": "L2EDM.reportBurned(150000) → L1EDMBurnLedger 0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512 (totalBurned 1000.0 EDM)",
       "hash": "0xd8d07df6e5c8b883038b7e93dce4d8358cf392cce17ed9d6817a35f6f12dbbde",
-      "block": 419,
+      "block": 299,
       "gasUsed": "126394",
       "chain": "L2"
     },
     {
       "step": 17,
-      "label": "exportRecord 0xdd5fd039…dd7e54 (the DELIVERY record) → mirror 0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
-      "hash": "0xb2f5e80863c1984ddfafbf65e2b8a9a1984cf90337d7238fbe293ade52e0c9ff",
-      "block": 420,
-      "gasUsed": "171276",
+      "label": "exportRecord 0x236352c0…324c3d (the DELIVERY record) → mirror 0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
+      "hash": "0x3dba8d6a3a51ff874bcc4e3721fae71cfb7c42806365109810e608c3f73a5dd6",
+      "block": 300,
+      "gasUsed": "171288",
       "chain": "L2"
     },
     {
       "step": 17,
       "label": "exportAttestors of the DELIVERY record (who signed, with roles)",
-      "hash": "0x11cf5e0b6b0e214b745484e8002fa58440f7d5e8f034bebdd2c40eec055587b1",
-      "block": 421,
-      "gasUsed": "126535",
+      "hash": "0x309e29785ed6a2e8fc31bcb43e3f3ec2e440872dc626e40be127fc0b0eca0f47",
+      "block": 301,
+      "gasUsed": "126547",
       "chain": "L2"
     },
     {
       "step": 17,
-      "label": "exportRecord 0x7ae42d52…656c0b (the ARRIVAL_QA record) → mirror 0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
-      "hash": "0x753f81ec9b9eddf9a341a84a6e074adbea0a1ae1581b4abca7d6387d9b3224b3",
-      "block": 422,
+      "label": "exportRecord 0xf4e95e02…fd2122 (the ARRIVAL_QA record) → mirror 0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
+      "hash": "0xebc387d6f6635b673ba86375c4873337baa2cbc5b360ad4e166bcfb112fb1684",
+      "block": 302,
       "gasUsed": "176712",
       "chain": "L2"
     },
     {
       "step": 17,
       "label": "exportAttestors of the ARRIVAL_QA record (who signed, with roles)",
-      "hash": "0x823eabf20cf657e696bc2caba9b3468400cf51ec8c754b1b03b821b068bdceeb",
-      "block": 423,
+      "hash": "0x3c79fb6271b3ff9e9c1bad1d94de08a585b85e0d426e6569cd2956e006b8268f",
+      "block": 303,
       "gasUsed": "133591",
       "chain": "L2"
     },
     {
       "step": 17,
-      "label": "PoVGate.revoke 0x7ae42d52…656c0b",
-      "hash": "0x9a0fdb221829638616231d78a5fce1b9fc335372b4d4533f2da45765b9cd0d25",
-      "block": 424,
+      "label": "PoVGate.revoke 0xf4e95e02…fd2122",
+      "hash": "0xd0e2e17a2001980bea9e0dd7e1b2fbeb394c5630140843e6db071cd9a2989cf4",
+      "block": 304,
       "gasUsed": "100188",
       "chain": "L2"
     },
     {
       "step": 17,
       "label": "exportStatus (callable by anyone) → the mirror learns REVOKED",
-      "hash": "0x0deaa38890de1a117d67ae1dffab4c58e0019410b722cf5395a6b0261e1f15b7",
-      "block": 425,
+      "hash": "0x8ba7f05a695fc5d6c60bfb1f3f0c469ae88fc9ad7ad4df38ef3941182239be22",
+      "block": 305,
       "gasUsed": "143104",
       "chain": "L2"
     }

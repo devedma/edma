@@ -199,8 +199,8 @@ groups:
         for: 0m
         labels: { severity: critical, component: bridge }
         annotations:
-          summary: "L1EDSD supply exceeds the EDSD escrowed on L2"
-          description: "L1EDSD.totalSupply() > L2StandardBridge.deposits(EDSD, L1EDSD): unbacked EDSD exists on L1."
+          summary: "USDvf (bridged) supply on Ethereum exceeds the USDvf escrowed on L2"
+          description: "L1EDSD.totalSupply() > L2StandardBridge.deposits(EDSD, L1EDSD): unbacked USDvf (bridged) exists on Ethereum."
           runbook_url: ops/runbooks/EdmaBridgeSupplyInvariantViolated.md
 
       - alert: EdmaBurnLedgerInvariantViolated

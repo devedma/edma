@@ -2,15 +2,15 @@
   "ok": true,
   "network": "edma_devnet",
   "chainId": 741,
-  "ranAt": "2026-12-01T17:53:52.000Z",
+  "ranAt": "2026-12-02T09:20:16.000Z",
   "appId": "0x892b10d0973aab46acb59d8cd19cdc6dbc2d64f2e790e1e49db7a17b78112b4f",
   "schemaId": "0xbc509bce070a503b619d64d0f10c41b69b1fc946d7edd93935d67fc5e56b16c0",
   "consumer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
-  "recordId": "0xde687500fbdecd9e82f6a53fa38781b0e721b95749b40bcf2dbce4f95fba1303",
-  "recordHash": "0xc1bc9a01ccad07a0d1c0307527449d77af046650c17e007844f9ff5f19fc6650",
-  "subject": "0xd59dfe66c2a02b18cf4cdd7d58578dab071a64d07d8afe9c59cb67d854e05601",
-  "povHash": "0x4d274aef5599d2940b67c646d1f5254db7cfb1c5f75dc57dcbe386063171d451",
-  "factHash": "0x54a183c558ba056430d010160e5ec4f0163e5fa2e781921c137bc4538bfaec9b",
+  "recordId": "0xcf4da739ebfc0dbbbb6d826a761d88cec2ded92e65b2e025f14e9a8c7ae81b2a",
+  "recordHash": "0xc27991745282dd268f7fa29e7c807626ea9041f0281b0fabf3ef71aa2c818353",
+  "subject": "0x9057174c44b45c821abb1380cdf37a6f76b0790127a061efd5961f50b756769d",
+  "povHash": "0x9e0078a0032bee9683b78999707ace5d07645dedd615f26a48b56a35cd3f6218",
+  "factHash": "0xcd391e4d9ffe6ce7ec1015ca34f91fadf1a4fc0473011a2682f013b201eb231f",
   "attestorCount": 16,
   "attestors": [
     {
@@ -130,15 +130,15 @@
     "mirror": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
     "l2Messenger": "0x4200000000000000000000000000000000000007",
     "nonce": "1",
-    "txHash": "0x4ecb1d933c99528992777a960698600fb8293b3f39c3371d80f940db601e5d8c",
-    "attestorsTxHash": "0x12004857aaae94b8e52085a5389ff541e619388951605734c1d6a7a74a8a3151",
+    "txHash": "0xf1f39a108c33fe4796549ad66d93586dbdab8e1461cba9cb88d2c5d4259774e9",
+    "attestorsTxHash": "0xf6924ee82d7208901b738a5dfd7e7cca424712bbb62a1b37d9b21a2e16e70927",
     "attestorsMinGasLimit": 1200000,
     "mirroredOnL1": false
   },
   "gas": {
-    "verify": "1538665",
-    "exportRecord": "252639",
-    "exportAttestors": "232250"
+    "verify": "1538689",
+    "exportRecord": "252651",
+    "exportAttestors": "232262"
   },
   "assertions": [
     {
@@ -167,134 +167,134 @@
     {
       "label": "registerApplication(\"EDMA demo: sixteen signers\")",
       "hash": "0xdf0ca6a02b9018e7b6ffa7ca82f70eb34ec8df089c4282089a7929e6dec9f8e0",
-      "block": 564,
+      "block": 381,
       "gasUsed": "52993"
     },
     {
       "label": "setConsumer(sixteen-signers app, deployer)",
       "hash": "0x02db8606665d78e7ed0b99bf8fdeaba43195c5242b979471c2ab23593efaad0c",
-      "block": 565,
+      "block": 382,
       "gasUsed": "48742"
     },
     {
       "label": "setSchema(DEMO_SIXTEEN_SIGNERS_V1)  16 required roles, local fact",
       "hash": "0x3257dea433b12e1d22c06fe64ae144ae4c30a14b120cdcbdefd16a8ff189b786",
-      "block": 566,
+      "block": 383,
       "gasUsed": "574186"
     },
     {
       "label": "admit signer DEMO_SIGNER_01 (dev account #20, 0x09DB0a93B389bEF724429898f539AEB7ac2Dd55f)",
       "hash": "0x4614892de23fe7c8f27efbf145f5da504d446ddcf73f7f0cbe1049ce76d14550",
-      "block": 567,
+      "block": 384,
       "gasUsed": "96575"
     },
     {
       "label": "admit signer DEMO_SIGNER_02 (dev account #21, 0x02484cb50AAC86Eae85610D6f4Bf026f30f6627D)",
       "hash": "0xfeb003be8972952649b98303f2639b0e0c5fd477ca5fc84f93ba4614f317d9a8",
-      "block": 568,
+      "block": 385,
       "gasUsed": "96587"
     },
     {
       "label": "admit signer DEMO_SIGNER_03 (dev account #22, 0x08135Da0A343E492FA2d4282F2AE34c6c5CC1BbE)",
       "hash": "0x7b58855c19e1f764b258b4a7133f9ceef815661a8c83412c37091a3902181a5c",
-      "block": 569,
+      "block": 386,
       "gasUsed": "96587"
     },
     {
       "label": "admit signer DEMO_SIGNER_04 (dev account #23, 0x5E661B79FE2D3F6cE70F5AAC07d8Cd9abb2743F1)",
       "hash": "0x97634cd25fa7fec7c18c40cc3b8e90d3b39c8062afb71c5368195c01f32c1446",
-      "block": 570,
+      "block": 387,
       "gasUsed": "96587"
     },
     {
       "label": "admit signer DEMO_SIGNER_05 (dev account #24, 0x61097BA76cD906d2ba4FD106E757f7Eb455fc295)",
       "hash": "0x864bf740e52c53a68f78bfbd777107ed16c5f067e8dd28edebd3e43208b9ab9d",
-      "block": 571,
+      "block": 388,
       "gasUsed": "96587"
     },
     {
       "label": "admit signer DEMO_SIGNER_06 (dev account #25, 0xDf37F81dAAD2b0327A0A50003740e1C935C70913)",
       "hash": "0x09c67dcf7bf9d95fb7fd52b0aa664e5909e93855008dade7a5d6be18d0893651",
-      "block": 572,
+      "block": 389,
       "gasUsed": "96575"
     },
     {
       "label": "admit signer DEMO_SIGNER_07 (dev account #26, 0x553BC17A05702530097c3677091C5BB47a3a7931)",
       "hash": "0x8dfb2cd5aeb24c8e06ab6e03212c1be0331f8e10cddd6334812dcb909f088a02",
-      "block": 573,
+      "block": 390,
       "gasUsed": "96587"
     },
     {
       "label": "admit signer DEMO_SIGNER_08 (dev account #27, 0x87BdCE72c06C21cd96219BD8521bDF1F42C78b5e)",
       "hash": "0xd848de8166a34e2ca09fa2c23a2badcb8913568814a20095b3606360966b3a8d",
-      "block": 574,
+      "block": 391,
       "gasUsed": "96587"
     },
     {
       "label": "admit signer DEMO_SIGNER_09 (dev account #28, 0x40Fc963A729c542424cD800349a7E4Ecc4896624)",
       "hash": "0xc72df78a3cf6faf5a036ee810782f8c388caf7943d0e5363cdb1a69c6bece086",
-      "block": 575,
+      "block": 392,
       "gasUsed": "96575"
     },
     {
       "label": "admit signer DEMO_SIGNER_10 (dev account #29, 0x9DCCe783B6464611f38631e6C851bf441907c710)",
       "hash": "0x159a628ded554de6141c6c15c1e4563b6cfb9e72115b314e334fc630ab9e5cfb",
-      "block": 576,
+      "block": 393,
       "gasUsed": "96587"
     },
     {
       "label": "admit signer DEMO_SIGNER_11 (dev account #30, 0x1BcB8e569EedAb4668e55145Cfeaf190902d3CF2)",
       "hash": "0x15a8200a7d0d19819a2c26f7786fb2297de8d9b423c243ae095b0c3c1e57f3b6",
-      "block": 577,
+      "block": 394,
       "gasUsed": "96587"
     },
     {
       "label": "admit signer DEMO_SIGNER_12 (dev account #31, 0x8263Fce86B1b78F95Ab4dae11907d8AF88f841e7)",
       "hash": "0x8c0fff35cb6ffde96d67def4ca37bb7f25f10a996a306d4d22d32d7821a1a819",
-      "block": 578,
+      "block": 395,
       "gasUsed": "96575"
     },
     {
       "label": "admit signer DEMO_SIGNER_13 (dev account #32, 0xcF2d5b3cBb4D7bF04e3F7bFa8e27081B52191f91)",
       "hash": "0x74f370935855cf061ea6658f04a6901af945353fef5297c11fb2657f1a7ce1c6",
-      "block": 579,
+      "block": 396,
       "gasUsed": "96587"
     },
     {
       "label": "admit signer DEMO_SIGNER_14 (dev account #33, 0x86c53Eb85D0B7548fea5C4B4F82b4205C8f6Ac18)",
       "hash": "0xb7c2fc70ed7a853ec470fa5f71237be9a4082907644131de938b597f99a9b3fa",
-      "block": 580,
+      "block": 397,
       "gasUsed": "96587"
     },
     {
       "label": "admit signer DEMO_SIGNER_15 (dev account #34, 0x1aac82773CB722166D7dA0d5b0FA35B0307dD99D)",
       "hash": "0x0326e6f27d7a01a5f0557b62338462bb3b19642d2c4ec0018c5d9529dd135cab",
-      "block": 581,
+      "block": 398,
       "gasUsed": "96575"
     },
     {
       "label": "admit signer DEMO_SIGNER_16 (dev account #35, 0x2f4f06d218E426344CFE1A83D53dAd806994D325)",
       "hash": "0x322799b8cdd56fc72393be12b2fd3a38e752beb9ffb1058748d91ddec6077848",
-      "block": 582,
+      "block": 399,
       "gasUsed": "96587"
     },
     {
       "label": "PoVGate.verify with 16 attestations",
-      "hash": "0xade12ecb0b4d1ca74098a312477888fa49df8eccee8cb38c1893737c9daa356e",
-      "block": 583,
-      "gasUsed": "1538665"
+      "hash": "0x3ebda0f6a4ee770abd93f1a9bb211010063855c10dc30613b6dba0d84242ad1b",
+      "block": 400,
+      "gasUsed": "1538689"
     },
     {
-      "label": "exportRecord 0xde687500…ba1303 → mirror 0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
-      "hash": "0x4ecb1d933c99528992777a960698600fb8293b3f39c3371d80f940db601e5d8c",
-      "block": 584,
-      "gasUsed": "252639"
+      "label": "exportRecord 0xcf4da739…e81b2a → mirror 0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
+      "hash": "0xf1f39a108c33fe4796549ad66d93586dbdab8e1461cba9cb88d2c5d4259774e9",
+      "block": 401,
+      "gasUsed": "252651"
     },
     {
       "label": "exportAttestors (16 attestors, minGasLimit 1200000)",
-      "hash": "0x12004857aaae94b8e52085a5389ff541e619388951605734c1d6a7a74a8a3151",
-      "block": 585,
-      "gasUsed": "232250"
+      "hash": "0xf6924ee82d7208901b738a5dfd7e7cca424712bbb62a1b37d9b21a2e16e70927",
+      "block": 402,
+      "gasUsed": "232262"
     }
   ]
 }

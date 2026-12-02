@@ -13,7 +13,7 @@ In phase 1 the respected game type is **5** (`SuperPermissionedDisputeGame` 1.1.
 op-contracts v9.0.0). Only EDMA's proposer key can create games, and a type-5 game **resolves
 DEFENDER_WINS in the transaction that creates it**: it has no claims, no clock and cannot be
 challenged (`testnet/README.md` §6.4) [local]. A wrong root (proposer bug, compromised proposer
-key) is therefore "won" at once. What stands between it and a forged withdrawal — EDSD minted on
+key) is therefore "won" at once. What stands between it and a forged withdrawal — USDvf minted on
 L1, a PoV record or status forged on the mirror, a burn report inflated on the ledger — is:
 
 - `AnchorStateRegistry.isGameClaimValid(<game>)` must be true for the portal to finalize a
@@ -52,7 +52,7 @@ stage 1: a game whose recomputed root differs is skipped). Any mismatch is this 
    up to now in one call: `AnchorStateRegistry.updateRetirementTimestamp()` (Guardian). Every game
    with `createdAt <= AnchorStateRegistry.retirementTimestamp()` stops being proper. Consequence:
    **every pending withdrawal must be proven again** against a later game and waits its full
-   proof maturity again (EDSD withdrawals, exports, revocations, burn reports). The relayer and
+   proof maturity again (USDvf withdrawals, exports, revocations, burn reports). The relayer and
    the keeper re-prove by themselves ("game retired by the AnchorStateRegistry").
 3. **Stop the proposer** (it is EDMA's own service): stop op-proposer until the cause is
    understood. Rotating the proposer key needs a new permissioned game implementation registered

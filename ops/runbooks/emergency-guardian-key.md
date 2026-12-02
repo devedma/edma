@@ -40,7 +40,7 @@ unpauses).
 ## While there is no guardian
 
 Only the network admin can pause the gate (`PoVGate.pause()` accepts the network admin), and
-no one else can pause EDSD, settlement, energy or the reserve — the Safe must first grant
+no one else can pause USDvf, settlement, energy or the reserve — the Safe must first grant
 `PAUSER_ROLE` to some key (it holds none itself; `verifyWiring` asserts "admin does not hold
 PAUSER_ROLE"). Restore a guardian before anything else.
 

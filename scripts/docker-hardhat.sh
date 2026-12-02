@@ -61,6 +61,9 @@
 # The repository's ops/ directory (runbooks, monitoring) is mounted read-only at /ops, with
 # EDMA_OPS_DIR=/ops and EDMA_RUNBOOKS_DIR=/ops/runbooks (read by test/ops/00-runbooks.meta.test.js).
 #
+# The whole checkout is mounted read-only at /repo with EDMA_REPO_DIR=/repo (read by
+# test/naming/public-name.test.js, the guard on the token's public name).
+#
 # The SDK: packages/sdk is mounted read-only at /sdk and EDMA_SDK_DIR=/sdk is set (only when
 # packages/sdk exists). It is the live directory, not a copy: /sdk/dist is whatever
 # packages/sdk/scripts/build.sh last built, /sdk/src the sources. NODE_PATH is
@@ -178,6 +181,10 @@ fi
 if [ -d "$ROOT/ops" ]; then
   DOCKER_ARGS+=(-v "$ROOT/ops":/ops:ro -e EDMA_OPS_DIR=/ops -e EDMA_RUNBOOKS_DIR=/ops/runbooks)
 fi
+
+# The whole checkout, read-only at /repo (EDMA_REPO_DIR=/repo): test/naming/public-name.test.js
+# scans the human-facing surfaces (docs, READMEs, runbooks, dashboards, SDK, testnet scripts).
+DOCKER_ARGS+=(-v "$ROOT":/repo:ro -e EDMA_REPO_DIR=/repo)
 
 SDK_DIR="$ROOT/packages/sdk"
 if [ -d "$SDK_DIR" ]; then

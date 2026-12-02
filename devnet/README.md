@@ -107,7 +107,7 @@ Do not remove the quarantine attribute from anything; run the tool in a containe
 
 Options: `--no-contracts`, `--no-explorer`, `--no-mirror` (no L1 step: no `PoVMirror`, no bridge
 tokens, EDM is the fallback `MockBridgedEDM`), `--demo` (the end-to-end demo and the 16-attestor
-export), `--relay` (after the demo, relay every pending L2→L1 message — exports, the demo's EDSD
+export), `--relay` (after the demo, relay every pending L2→L1 message — exports, the demo's USDvf
 withdrawal to `L1EDSD`, the `L2EDM` burn report — check the mirror against the gate, and check on
 L1 that `L1EDSD.totalSupply()` equals `L2StandardBridge.deposits(EDSD, L1EDSD)` and
 `L1EDMBurnLedger.burnedOnL2()` equals `L2EDM.totalBurned()`).

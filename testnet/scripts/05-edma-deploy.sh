@@ -130,7 +130,7 @@ else
   clean_env
   export L1_STANDARD_BRIDGE="$L1_BRIDGE"
   export EDSD_ADDRESS; EDSD_ADDRESS="$(jq -r .contracts.EDSD "$RUN_DIR/edma/addresses.json")"
-  export L1_EDSD_NAME="Bridged EDSD (EDMA testnet rehearsal)" L1_EDSD_SYMBOL="bEDSD"
+  export L1_EDSD_NAME="USD Verified (bridged)" L1_EDSD_SYMBOL="USDvf"
   # Rehearsal: no Safe on the local L1, so the L1 owner EOA is the admin (ALLOW_EOA_ADMIN=1);
   # real launch: a Safe on Sepolia and no ALLOW_EOA_ADMIN.
   export ADMIN_ADDRESS="$L1_PROXY_ADMIN_OWNER_ADDRESS" ALLOW_EOA_ADMIN=1 ADMIN_DELAY="$EDMA_ADMIN_DELAY"

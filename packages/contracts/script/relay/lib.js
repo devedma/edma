@@ -516,7 +516,7 @@ function describeWithdrawal({ withdrawal, message, payload, bridge, known = {} }
   if (bridge && bridge.kind === "bridge-erc20") {
     const isEdsd = known.edsd && same(bridge.l2Token, known.edsd);
     const isEdm = known.l2Edm && same(bridge.l2Token, known.l2Edm);
-    const amount = isEdsd ? `${formatUnits(bridge.amount, 6)} EDSD` : isEdm ? `${formatUnits(bridge.amount, 18)} EDM` : `${bridge.amount} units of L2 token ${shortHex(bridge.l2Token)}`;
+    const amount = isEdsd ? `${formatUnits(bridge.amount, 6)} USDvf` : isEdm ? `${formatUnits(bridge.amount, 18)} EDM` : `${bridge.amount} units of L2 token ${shortHex(bridge.l2Token)}`;
     const wrongPair = isEdsd && known.l1Edsd && !same(bridge.l1Token, known.l1Edsd) ? ` (L1 token ${bridge.l1Token} is NOT L1EDSD)` : "";
     return { source: isEdsd ? "edsd-bridge" : "bridge", label: `bridge withdrawal of ${amount} to ${shortHex(bridge.to)}${wrongPair}` };
   }

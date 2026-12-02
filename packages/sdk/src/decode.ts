@@ -83,7 +83,7 @@ export const REASONS: { readonly [code: string]: string } = {
   E_ORDER_NOT_FUNDED: "the order is not funded",
   E_MILESTONE_FROZEN: "the milestone is frozen",
   E_LOCK_RECLAIMED:
-    "the milestone's EDSD lock was reclaimed by EDSD's admin (reclaimFor, after TradeSettlement lost CONTROLLER_ROLE): the tranche no longer exists; the operator cancels the milestone",
+    "the milestone's USDvf lock was reclaimed by the admin of the EDSD contract (reclaimFor, after TradeSettlement lost CONTROLLER_ROLE): the tranche no longer exists; the operator cancels the milestone",
   E_WINDOW_ALREADY_MINTED: "this exact meter window of the device was already minted",
 };
 

@@ -87,7 +87,7 @@ const PROTECTIONS = [
   "buyback closed below the price bound",
 ];
 // The protection added when the deployment has a bridge section.
-const BRIDGE_PROTECTIONS = ["locked EDSD bridged to L1"];
+const BRIDGE_PROTECTIONS = ["locked USDvf bridged to L1"];
 // How long the demo waits for the EDM deposit to arrive on L2 (devnet; default 10 minutes).
 const DEPOSIT_WAIT_MS = 600_000;
 
@@ -261,7 +261,7 @@ async function runDemo(hre, deployment, options = {}) {
     }
   }
   if (!(await edsd.hasRole(await edsd.REDEEMER_ROLE(), deployer.address))) {
-    throw new Error(`${deployer.address} is not a redeemer of EDSD`);
+    throw new Error(`${deployer.address} is not a redeemer of USDvf`);
   }
   // The demo changes the fee rate and back, admits and approves attestors and revokes a record:
   // it needs the admin of FeeRouter, the network admin and the owner of both applications.
@@ -336,7 +336,7 @@ async function runDemo(hre, deployment, options = {}) {
   line(`  addresses from   ${addressFile}`);
   line(`  TradeSettlement  ${c.TradeSettlement}`);
   line(`  PoVGate          ${c.PoVGate}`);
-  line(`  EDSD             ${c.EDSD}`);
+  line(`  USDvf             ${c.EDSD}`);
   line(`  BurnReserve      ${c.BurnReserve}  (EDM ${c.EDM})`);
   line(`  EnergyApp        ${c.EnergyApplication}`);
   line(`  operator         ${deployer.address}  (signer #0, also application owner and redeemer)`);
@@ -345,7 +345,7 @@ async function runDemo(hre, deployment, options = {}) {
   line(`  recipient        ${recipient}  (dev account #${RECIPIENT_INDEX}, receives a transfer${bridge ? " and bridges part of it to L1" : ""})`);
   if (bridge) {
     line(`  bridge           L2StandardBridge ${bridge.l2StandardBridge} ↔ L1StandardBridge ${bridge.l1StandardBridge} (L1 chain ${bridge.l1ChainId})`);
-    line(`                   EDSD → L1EDSD ${bridge.L1EDSD}; EDM ${edmBridged ? `= L2EDM, bridged from ${bridge.edm.l1Token}` : "not bridged in this deployment"}`);
+    line(`                   USDvf → L1EDSD ${bridge.L1EDSD}; EDM ${edmBridged ? `= L2EDM, bridged from ${bridge.edm.l1Token}` : "not bridged in this deployment"}`);
   }
   line(`  treasury         ${treasury}`);
   line(`  order id         ${orderId}`);
@@ -382,7 +382,7 @@ async function runDemo(hre, deployment, options = {}) {
   });
   const showBalances = async (label, who) => {
     const b = await balances(who);
-    line(`     ${label}: total ${usd(b.total)}  locked ${usd(b.locked)}  free ${usd(b.free)}  EDSD`);
+    line(`     ${label}: total ${usd(b.total)}  locked ${usd(b.locked)}  free ${usd(b.free)}  USDvf`);
     return b;
   };
 
@@ -460,7 +460,7 @@ async function runDemo(hre, deployment, options = {}) {
     const l1Signer = options.l1Signer;
     const from = await l1Signer.getAddress();
     line(`     ${E.formatUnits(EDM_BOUGHT, 18)} EDM ${bridge.edm.l1Token} on L1 chain ${bridge.l1ChainId}, from ${from} to the operator ${deployer.address} on L2`);
-    line("     (stands for the EDM the off-ramp desk buys with the buyback's EDSD; the operator closes the buyback with it)");
+    line("     (stands for the EDM the off-ramp desk buys with the buyback's USDvf; the operator closes the buyback with it)");
     const l1Bridge = new ethers.Contract(bridge.l1StandardBridge, B.BRIDGE_ABI, l1Signer);
     await send(`approve the L1StandardBridge for ${E.formatUnits(EDM_BOUGHT, 18)} EDM`, l1Edm.approve(bridge.l1StandardBridge, EDM_BOUGHT), "L1");
     const operatorBefore = await edm.balanceOf(deployer.address);
@@ -550,7 +550,7 @@ async function runDemo(hre, deployment, options = {}) {
   );
   for (const m of MILESTONES) {
     const ms = await settlement.getMilestone(orderId, PURPOSES[m.name]);
-    line(`     ${m.name.padEnd(11)} ${String(m.weightBps / 100).padStart(3)}%  ${usd(ms.amount).padStart(11)} EDSD   signed by ${SCHEMA_ROLES[m.name].join(" + ")}`);
+    line(`     ${m.name.padEnd(11)} ${String(m.weightBps / 100).padStart(3)}%  ${usd(ms.amount).padStart(11)} USDvf   signed by ${SCHEMA_ROLES[m.name].join(" + ")}`);
   }
 
   // ── 3 ─────────────────────────────────────────────────────────────────────
@@ -560,13 +560,13 @@ async function runDemo(hre, deployment, options = {}) {
     const r = await settleTx("settle ON_BOARD with genuine evidence, order not funded", "ON_BOARD", claim, await attest(claim, signersOf.ON_BOARD));
     line(`     verdict: ${r.outcome} ${r.reason}  — recorded on-chain (SettlementRejected), nothing moved`);
     expect("unfunded settlement is rejected with FAIL_PENDING_FUNDS", !r.settled && r.outcome === "FAIL_PENDING_FUNDS", `got ${r.outcome} ${r.reason}`);
-    expect("no EDSD exists for the order yet", (await edsd.balanceOf(supplier.address)) === 0n);
+    expect("no USDvf exists for the order yet", (await edsd.balanceOf(supplier.address)) === 0n);
     expect("no receipt was written", (await settlement.receiptCount()) === before.receiptCount);
     rejected.push({ what: "trade: ON_BOARD before funding", outcome: r.outcome, reason: r.reason, txHash: r.txHash });
   }
 
   // ── 4 ─────────────────────────────────────────────────────────────────────
-  step("Fund the order: $100,000 minted as LOCKED EDSD in the supplier's wallet");
+  step("Fund the order: $100,000 minted as LOCKED USDvf in the supplier's wallet");
   const paymentRef = id(`payment:SWIFT-MT103:${runTag}`);
   const termsAtStart = await feeRouter.feeTerms(corridorId, FEE_MILESTONE);
   await send(`fundOrder  paymentRef ${short(paymentRef)}`, settlement.fundOrder(orderId, paymentRef));
@@ -576,20 +576,20 @@ async function runDemo(hre, deployment, options = {}) {
     fixedTerms.fixed_ && fixedTerms.rateBps === termsAtStart.rateBps && fixedTerms.cumulativeCapBps === termsAtStart.cumulativeCapBps);
   {
     const lock = await edsd.getLock(c.TradeSettlement, subjectOf(orderId, PURPOSES.ON_BOARD));
-    line(`     lock of ON_BOARD (controller TradeSettlement): ${usd(lock.amount)} EDSD held for ${lock.holder}`);
+    line(`     lock of ON_BOARD (controller TradeSettlement): ${usd(lock.amount)} USDvf held for ${lock.holder}`);
     expect("the ON_BOARD tranche is a lock of TradeSettlement for the supplier",
       same(lock.controller, c.TradeSettlement) && same(lock.holder, supplier.address) && lock.amount === (ORDER_TOTAL * 2000n) / 10_000n,
       `controller ${lock.controller}, holder ${lock.holder}, amount ${lock.amount}`);
   }
   {
     const b = await showBalances("supplier", supplier.address);
-    expect("supplier holds 100,000 EDSD, all locked, 0 free", b.total === ORDER_TOTAL && b.locked === ORDER_TOTAL && b.free === 0n);
+    expect("supplier holds 100,000 USDvf, all locked, 0 free", b.total === ORDER_TOTAL && b.locked === ORDER_TOTAL && b.free === 0n);
     const reason = await mustRevert(
-      "transfer of locked EDSD",
+      "transfer of locked USDvf",
       () => edsd.connect(supplier).transfer.staticCall(recipient, ethers.parseUnits("1", 6)),
       known
     );
-    line(`     transfer of 1 locked EDSD (simulated, not sent) reverts: ${reason}`);
+    line(`     transfer of 1 locked USDvf (simulated, not sent) reverts: ${reason}`);
   }
   await send(`send ${ethers.formatEther(GAS_FUNDS)} ETH to the supplier for gas (used in step 9)`, deployer.sendTransaction({ to: supplier.address, value: GAS_FUNDS }));
 
@@ -617,7 +617,7 @@ async function runDemo(hre, deployment, options = {}) {
       net: rc.netToSupplier,
     };
     line(`     PASS → receipt ${short(r.receiptId)}, PoV record ${short(rc.recordId)}`);
-    line(`     gross ${usd(rc.trancheGross)}  fee ${usd(rc.fee)} (treasury ${usd(rc.treasuryAmount)} + burn reserve ${usd(rc.burnReserveAmount)})  net ${usd(rc.netToSupplier)} EDSD`);
+    line(`     gross ${usd(rc.trancheGross)}  fee ${usd(rc.fee)} (treasury ${usd(rc.treasuryAmount)} + burn reserve ${usd(rc.burnReserveAmount)})  net ${usd(rc.netToSupplier)} USDvf`);
     await showBalances("supplier", supplier.address);
     return r;
   };
@@ -721,7 +721,7 @@ async function runDemo(hre, deployment, options = {}) {
       const feeAtChanged = (gross * BigInt(changedRate)) / 10_000n;
       settledAtOldRate = Number(routerNow.rateBps) === changedRate && orderNow.rateBps === fixedTerms.rateBps &&
         results.CUSTOMS.fee === feeAtFixed && results.CUSTOMS.fee !== feeAtChanged;
-      detail = `CUSTOMS fee ${usd(results.CUSTOMS.fee)} EDSD; at the fixed rate ${usd(feeAtFixed)}, at the changed rate it would be ${usd(feeAtChanged)}`;
+      detail = `CUSTOMS fee ${usd(results.CUSTOMS.fee)} USDvf; at the fixed rate ${usd(feeAtFixed)}, at the changed rate it would be ${usd(feeAtChanged)}`;
       line(`     ${detail}`);
     } finally {
       // Put the rate back whatever happened, so a later run starts from the deployed terms.
@@ -739,12 +739,12 @@ async function runDemo(hre, deployment, options = {}) {
   step(bridge ? "Settle ARRIVAL_QA (two attestors, two organisations)" : "Settle ARRIVAL_QA (two attestors, two organisations) and DELIVERY");
   await settleMilestone("ARRIVAL_QA");
   if (bridge) {
-    step("DELIVERY is still unsettled: the supplier tries to bridge its LOCKED EDSD to Ethereum (must be refused)");
+    step("DELIVERY is still unsettled: the supplier tries to bridge its LOCKED USDvf to Ethereum (must be refused)");
     const b = await balances(supplier.address);
-    line(`     supplier: ${usd(b.free)} EDSD free (released tranches), ${usd(b.locked)} EDSD locked (the DELIVERY tranche)`);
+    line(`     supplier: ${usd(b.free)} USDvf free (released tranches), ${usd(b.locked)} USDvf locked (the DELIVERY tranche)`);
     // The real L2StandardBridge pulls the tokens with transferFrom: the allowance is given, so the
     // only thing that can stop the transfer is EDSD's lock check.
-    await send(`supplier approves the L2StandardBridge for its whole balance (${usd(b.total)} EDSD)`,
+    await send(`supplier approves the L2StandardBridge for its whole balance (${usd(b.total)} USDvf)`,
       edsd.connect(supplier).approve(bridge.l2StandardBridge, b.total));
     const asSupplier = l2Bridge.connect(supplier);
     const reason = await mustRevert(
@@ -752,7 +752,7 @@ async function runDemo(hre, deployment, options = {}) {
       () => asSupplier.bridgeERC20To.staticCall(c.EDSD, bridge.L1EDSD, supplier.address, b.total, B.BRIDGE_GAS_LIMIT, "0x"),
       known
     );
-    line(`     L2StandardBridge.bridgeERC20To(EDSD → L1EDSD, ${usd(b.total)} EDSD) from the supplier (simulated, not sent) reverts:`);
+    line(`     L2StandardBridge.bridgeERC20To(USDvf → L1EDSD, ${usd(b.total)} USDvf) from the supplier (simulated, not sent) reverts:`);
     line(`       ${reason}`);
     // The same call for the free part alone goes through: the refusal is the lock, nothing else.
     let freePasses = false;
@@ -762,14 +762,14 @@ async function runDemo(hre, deployment, options = {}) {
     } catch (error) {
       line(`     ! the free part alone was refused too: ${describeRevert(error, known)}`);
     }
-    line(`     the same call for the ${usd(b.free)} free EDSD alone (simulated, not sent): ${freePasses ? "would go through" : "refused"}`);
+    line(`     the same call for the ${usd(b.free)} free USDvf alone (simulated, not sent): ${freePasses ? "would go through" : "refused"}`);
     const expected = `InsufficientFreeBalance(${supplier.address}, ${b.free}, ${b.total})`;
     const escrowNow = await l2Bridge.deposits(c.EDSD, bridge.L1EDSD);
     bridgeInfo.lockedRefused = {
       supplier: supplier.address, free: u(b.free), locked: u(b.locked), attempted: u(b.total), revert: reason, freePartWouldPass: freePasses,
       bridge: bridge.l2StandardBridge, milestoneUnsettled: "DELIVERY",
     };
-    protection("locked EDSD bridged to L1", "revert", reason === expected && freePasses && b.locked > 0n,
+    protection("locked USDvf bridged to L1", "revert", reason === expected && freePasses && b.locked > 0n,
       `expected ${expected} with the free part passing, got ${reason}${freePasses ? "" : " (free part refused too)"}`,
       { revert: reason, supplier: supplier.address, attempted: b.total.toString(), free: b.free.toString(), locked: b.locked.toString(), freePartWouldPass: freePasses });
     expect("nothing was escrowed by the refused attempt and the supplier's balance is whole",
@@ -778,7 +778,7 @@ async function runDemo(hre, deployment, options = {}) {
   }
   await settleMilestone("DELIVERY");
   const order = await settlement.getOrder(orderId);
-  line(`     order status: ${ORDER_STATUS[Number(order.status)]}  (fees charged ${usd(order.feesCharged)} EDSD)`);
+  line(`     order status: ${ORDER_STATUS[Number(order.status)]}  (fees charged ${usd(order.feesCharged)} USDvf)`);
   expect("order is COMPLETED", ORDER_STATUS[Number(order.status)] === "COMPLETED");
   // Read now: the export step later revokes one of these records on purpose.
   const allSettledAndValid = await (async () => {
@@ -794,20 +794,20 @@ async function runDemo(hre, deployment, options = {}) {
   const afterFees = { treasury: await edsd.balanceOf(treasury), burnReserve: await edsd.balanceOf(burnReserve) };
 
   // ── 8 ─────────────────────────────────────────────────────────────────────
-  step("Free EDSD is an ordinary ERC-20: transfer part, redeem the rest");
+  step("Free USDvf is an ordinary ERC-20: transfer part, redeem the rest");
   const freeAfterSettlement = (await balances(supplier.address)).free;
-  await send(`supplier transfers ${usd(TRANSFER_AMOUNT)} EDSD to ${recipient}`, edsd.connect(supplier).transfer(recipient, TRANSFER_AMOUNT));
+  await send(`supplier transfers ${usd(TRANSFER_AMOUNT)} USDvf to ${recipient}`, edsd.connect(supplier).transfer(recipient, TRANSFER_AMOUNT));
   if (bridge) {
     // Free EDSD crosses to Ethereum: escrowed by the L2StandardBridge, minted as L1EDSD on L1 once
     // the withdrawal is proven and finalized there (the relayer's job; this demo leaves it pending).
-    line(`   The recipient (dev account #${RECIPIENT_INDEX}) bridges ${usd(BRIDGE_OUT_AMOUNT)} of its free EDSD to L1EDSD on Ethereum`);
+    line(`   The recipient (dev account #${RECIPIENT_INDEX}) bridges ${usd(BRIDGE_OUT_AMOUNT)} of its free USDvf to L1EDSD on Ethereum`);
     await send(`send ${ethers.formatEther(GAS_FUNDS)} ETH to the recipient for gas`, deployer.sendTransaction({ to: recipient, value: GAS_FUNDS }));
     const escrowBefore = await l2Bridge.deposits(c.EDSD, bridge.L1EDSD);
     const bridgeHeldBefore = await edsd.balanceOf(bridge.l2StandardBridge);
     const recipientBefore = await edsd.balanceOf(recipient);
-    await send(`recipient approves the L2StandardBridge for ${usd(BRIDGE_OUT_AMOUNT)} EDSD`, edsd.connect(recipientWallet).approve(bridge.l2StandardBridge, BRIDGE_OUT_AMOUNT));
+    await send(`recipient approves the L2StandardBridge for ${usd(BRIDGE_OUT_AMOUNT)} USDvf`, edsd.connect(recipientWallet).approve(bridge.l2StandardBridge, BRIDGE_OUT_AMOUNT));
     const out = await send(
-      `L2StandardBridge.bridgeERC20To(EDSD → L1EDSD ${bridge.L1EDSD}, to ${recipient} on L1, ${usd(BRIDGE_OUT_AMOUNT)} EDSD, minGasLimit ${B.BRIDGE_GAS_LIMIT})`,
+      `L2StandardBridge.bridgeERC20To(USDvf → L1EDSD ${bridge.L1EDSD}, to ${recipient} on L1, ${usd(BRIDGE_OUT_AMOUNT)} USDvf, minGasLimit ${B.BRIDGE_GAS_LIMIT})`,
       l2Bridge.connect(recipientWallet).bridgeERC20To(c.EDSD, bridge.L1EDSD, recipient, BRIDGE_OUT_AMOUNT, B.BRIDGE_GAS_LIMIT, "0x")
     );
     const escrowAfter = await l2Bridge.deposits(c.EDSD, bridge.L1EDSD);
@@ -827,15 +827,15 @@ async function runDemo(hre, deployment, options = {}) {
       recipient: { before: u(recipientBefore), after: u(await edsd.balanceOf(recipient)) }, initiatedEvent: initiated,
       l1BalanceAtDemoEnd: l1Balance, pending: "proven and finalized on L1 by the relayer (script/relay --all-pending, source edsd-bridge)",
     };
-    bridgeInfo.toRelay.push({ what: "EDSD withdrawal to L1EDSD", l2TxHash: out.hash });
-    line(`     escrowed by the L2StandardBridge for L1EDSD: ${usd(escrowBefore)} → ${usd(escrowAfter)} EDSD; the withdrawal waits for the relayer`);
-    expect("the bridge escrows exactly the bridged EDSD (deposits and its balance), taken from the recipient",
+    bridgeInfo.toRelay.push({ what: "USDvf withdrawal to L1EDSD", l2TxHash: out.hash });
+    line(`     escrowed by the L2StandardBridge for L1EDSD: ${usd(escrowBefore)} → ${usd(escrowAfter)} USDvf; the withdrawal waits for the relayer`);
+    expect("the bridge escrows exactly the bridged USDvf (deposits and its balance), taken from the recipient",
       escrowAfter - escrowBefore === BRIDGE_OUT_AMOUNT && bridgeHeldAfter - bridgeHeldBefore === BRIDGE_OUT_AMOUNT &&
         recipientBefore - (await edsd.balanceOf(recipient)) === BRIDGE_OUT_AMOUNT && initiated);
   }
   const redeemAmount = freeAfterSettlement - TRANSFER_AMOUNT;
   const payoutRef = id(`payout:IBAN-demo:${runTag}`);
-  await send(`supplier requests redemption of ${usd(redeemAmount)} EDSD`, edsd.connect(supplier).requestRedemption(redeemAmount, payoutRef));
+  await send(`supplier requests redemption of ${usd(redeemAmount)} USDvf`, edsd.connect(supplier).requestRedemption(redeemAmount, payoutRef));
   const redemptionId = await edsd.redemptionCount();
   {
     const red = await edsd.getRedemption(redemptionId);
@@ -843,8 +843,8 @@ async function runDemo(hre, deployment, options = {}) {
       throw new Error(`redemption #${redemptionId} is not the supplier's (another redemption was requested at the same time)`);
     }
   }
-  line(`     redemption #${redemptionId} pending: ${usd(await edsd.pendingRedemptions())} EDSD held in escrow by the token contract`);
-  await send(`redeemer settles redemption #${redemptionId} (payout made off-chain → EDSD burned)`, edsd.connect(deployer).settleRedemption(redemptionId));
+  line(`     redemption #${redemptionId} pending: ${usd(await edsd.pendingRedemptions())} USDvf held in escrow by the token contract`);
+  await send(`redeemer settles redemption #${redemptionId} (payout made off-chain → USDvf burned)`, edsd.connect(deployer).settleRedemption(redemptionId));
   await showBalances("supplier ", supplier.address);
   await showBalances("recipient", recipient);
 
@@ -1012,38 +1012,38 @@ async function runDemo(hre, deployment, options = {}) {
   cle = await certificate.getCertificate(cleTokenId);
 
   // ── 11 ────────────────────────────────────────────────────────────────────
-  step("Buyback and burn: the reserve's EDSD buys EDM, which is destroyed on L2");
+  step("Buyback and burn: the reserve's USDvf buys EDM, which is destroyed on L2");
   const feesToReserve = afterFees.burnReserve - before.burnReserve;
   const buybackRef = id(`buyback:${runTag}`);
   const purchaseRef = id(`purchase:${runTag}`);
-  line(`     reserve holds ${usd(await edsd.balanceOf(c.BurnReserve))} EDSD (+${usd(feesToReserve)} from this order's fees)`);
-  await send(`openBuyback ${usd(feesToReserve)} EDSD → off-ramp ${offRamp}`, reserve.openBuyback(feesToReserve, offRamp, buybackRef));
+  line(`     reserve holds ${usd(await edsd.balanceOf(c.BurnReserve))} USDvf (+${usd(feesToReserve)} from this order's fees)`);
+  await send(`openBuyback ${usd(feesToReserve)} USDvf → off-ramp ${offRamp}`, reserve.openBuyback(feesToReserve, offRamp, buybackRef));
   const buybackId = await reserve.buybackCount();
   {
     const b = await reserve.getBuyback(buybackId);
     if (b.ref !== buybackRef || b.edsdAmount !== feesToReserve) {
       throw new Error(`buyback #${buybackId} is not this run's (another buyback was opened at the same time)`);
     }
-    line(`     buyback #${buybackId} OPEN: ${usd(await reserve.edsdOutstanding())} EDSD outstanding, due ${new Date(Number(b.dueAt) * 1000).toISOString()}`);
+    line(`     buyback #${buybackId} OPEN: ${usd(await reserve.edsdOutstanding())} USDvf outstanding, due ${new Date(Number(b.dueAt) * 1000).toISOString()}`);
   }
   {
     // (a) The period cap: everything OPENED in the last period counts, closed or not.
     const [cap, length, used, maxOne] = [await reserve.periodCap(), await reserve.periodLength(), await reserve.withdrawnInPeriod(), await reserve.maxBuybackAmount()];
     const allowance = cap - used;
     const tooMuch = allowance + 1n;
-    line(`   (a) period cap ${usd(cap)} EDSD per ${Number(length) / 86400} days: ${usd(used)} used, ${usd(allowance)} left`);
+    line(`   (a) period cap ${usd(cap)} USDvf per ${Number(length) / 86400} days: ${usd(used)} used, ${usd(allowance)} left`);
     if (tooMuch > maxOne) {
       protection("buyback beyond the period cap", "revert", false,
         `not demonstrable on this configuration: the period allowance (${usd(allowance)}) is not below the most one buyback may take out (${usd(maxOne)})`);
     } else {
       const reason = await mustRevert("openBuyback beyond the period cap", () => reserve.openBuyback.staticCall(tooMuch, offRamp, id(`buyback-over-cap:${runTag}`)), known);
-      line(`     openBuyback of ${usd(tooMuch)} EDSD (simulated, not sent) reverts: ${reason}`);
+      line(`     openBuyback of ${usd(tooMuch)} USDvf (simulated, not sent) reverts: ${reason}`);
       protection("buyback beyond the period cap", "revert", reason === `PeriodCapExceeded(${cap - allowance}, ${tooMuch}, ${cap})`, `got ${reason}`,
         { revert: reason, periodCap: cap.toString(), usedInPeriod: (cap - allowance).toString(), requested: tooMuch.toString() });
     }
     // (b) The price bound: a close must bring at least minEdmPerEdsd EDM for every EDSD taken out.
     const minEdm = await reserve.minEdmFor(feesToReserve);
-    line(`   (b) price bound ${ethers.formatUnits(await reserve.minEdmPerEdsd(), 18)} EDM per EDSD: closing ${usd(feesToReserve)} EDSD needs at least ${ethers.formatUnits(minEdm, 18)} EDM`);
+    line(`   (b) price bound ${ethers.formatUnits(await reserve.minEdmPerEdsd(), 18)} EDM per USDvf: closing ${usd(feesToReserve)} USDvf needs at least ${ethers.formatUnits(minEdm, 18)} EDM`);
     if (EDM_BOUGHT < minEdm) {
       throw new Error(`the demo's purchase (${ethers.formatUnits(EDM_BOUGHT, 18)} EDM) is below the reserve's price bound (${ethers.formatUnits(minEdm, 18)} EDM); buyback #${buybackId} stays OPEN — cancel it with cancelBuyback`);
     }
@@ -1084,7 +1084,7 @@ async function runDemo(hre, deployment, options = {}) {
   const closeReceipt = await send(`closeBuyback #${buybackId}: burn ${ethers.formatUnits(EDM_BOUGHT, 18)} EDM`, reserve.closeBuyback(buybackId, EDM_BOUGHT, purchaseRef));
   const buyback = await reserve.getBuyback(buybackId);
   const expectedPrice = (feesToReserve * 10n ** 30n) / EDM_BOUGHT;
-  line(`     buyback #${buybackId} ${BUYBACK_STATE[Number(buyback.state)]}: ${ethers.formatUnits(buyback.edmBurned, 18)} EDM burned for ${usd(buyback.edsdAmount)} EDSD → ${ethers.formatUnits(buyback.priceE18, 18)} EDSD per EDM`);
+  line(`     buyback #${buybackId} ${BUYBACK_STATE[Number(buyback.state)]}: ${ethers.formatUnits(buyback.edmBurned, 18)} EDM burned for ${usd(buyback.edsdAmount)} USDvf → ${ethers.formatUnits(buyback.priceE18, 18)} USDvf per EDM`);
   if (edmBridged) {
     const supplyAfterClose = await edm.totalSupply();
     const burnedAfterClose = await edm.totalBurned();
@@ -1243,19 +1243,19 @@ async function runDemo(hre, deployment, options = {}) {
     line(`   ${m.name.padEnd(11)} ${col(usd(r.gross), 13)} ${col(usd(r.fee), 9)} ${col(usd(r.net), 13)}   ${r.recordId}`);
   }
   line(`   ${"─".repeat(11)} ${"─".repeat(13)} ${"─".repeat(9)} ${"─".repeat(13)}`);
-  line(`   ${"TOTAL".padEnd(11)} ${col(usd(sumGross), 13)} ${col(usd(sumFee), 9)} ${col(usd(sumNet), 13)}   EDSD`);
+  line(`   ${"TOTAL".padEnd(11)} ${col(usd(sumGross), 13)} ${col(usd(sumFee), 9)} ${col(usd(sumNet), 13)}   USDvf`);
   line("");
   const treasuryDelta = after.treasury - before.treasury;
   const burnDelta = afterFees.burnReserve - before.burnReserve; // fees received, before the buyback took them out
   const supplyDelta = after.totalSupply - before.totalSupply;
   const edmBurnedDelta = after.edmBurned - before.edmBurned;
-  line(`   supplier        ${col(usd(after.supplier.total), 13)} EDSD  (received net ${usd(sumNet)}, transferred ${usd(TRANSFER_AMOUNT)}, redeemed ${usd(redeemAmount)})`);
-  line(`   recipient       ${col(usd(after.recipient), 13)} EDSD${bridge ? `  (${usd(BRIDGE_OUT_AMOUNT)} bridged to L1EDSD, escrowed by the L2StandardBridge: ${usd(after.edsdEscrow)} EDSD in all)` : ""}`);
-  line(`   treasury        ${col(usd(after.treasury), 13)} EDSD  (+${usd(treasuryDelta)} in this run)`);
-  line(`   burn reserve    ${col(usd(after.burnReserve), 13)} EDSD  (+${usd(burnDelta)} fees in this run, −${usd(feesToReserve)} taken out by buyback #${buybackId})`);
-  line(`   off-ramp        ${col(usd(after.offRamp), 13)} EDSD  (the buyback's EDSD, to be redeemed off-chain)`);
-  line(`   total supply    ${col(usd(after.totalSupply), 13)} EDSD  (${supplyDelta >= 0n ? "+" : "-"}${usd(supplyDelta >= 0n ? supplyDelta : -supplyDelta)} in this run: minted ${usd(ORDER_TOTAL)}, burned ${usd(redeemAmount)})`);
-  line(`   total locked    ${col(usd(after.totalLocked), 13)} EDSD  (${usd(before.totalLocked)} before this run)`);
+  line(`   supplier        ${col(usd(after.supplier.total), 13)} USDvf  (received net ${usd(sumNet)}, transferred ${usd(TRANSFER_AMOUNT)}, redeemed ${usd(redeemAmount)})`);
+  line(`   recipient       ${col(usd(after.recipient), 13)} USDvf${bridge ? `  (${usd(BRIDGE_OUT_AMOUNT)} bridged to L1EDSD, escrowed by the L2StandardBridge: ${usd(after.edsdEscrow)} USDvf in all)` : ""}`);
+  line(`   treasury        ${col(usd(after.treasury), 13)} USDvf  (+${usd(treasuryDelta)} in this run)`);
+  line(`   burn reserve    ${col(usd(after.burnReserve), 13)} USDvf  (+${usd(burnDelta)} fees in this run, −${usd(feesToReserve)} taken out by buyback #${buybackId})`);
+  line(`   off-ramp        ${col(usd(after.offRamp), 13)} USDvf  (the buyback's USDvf, to be redeemed off-chain)`);
+  line(`   total supply    ${col(usd(after.totalSupply), 13)} USDvf  (${supplyDelta >= 0n ? "+" : "-"}${usd(supplyDelta >= 0n ? supplyDelta : -supplyDelta)} in this run: minted ${usd(ORDER_TOTAL)}, burned ${usd(redeemAmount)})`);
+  line(`   total locked    ${col(usd(after.totalLocked), 13)} USDvf  (${usd(before.totalLocked)} before this run)`);
   line(`   EDM burned      ${col(ethers.formatUnits(after.edmBurned, 18), 13)} EDM   (+${ethers.formatUnits(edmBurnedDelta, 18)} in this run; ${ethers.formatUnits(after.edmSink, 18)} in the sink)`);
   line(`   producer        ${col(after.ettProducer, 13)} ETT   (minted ${after.ettMintedProducer}, consumed ${after.ettConsumedProducer}) and ${after.certificatesProducer} CLE certificate (#${cleTokenId})`);
   line("");
@@ -1272,7 +1272,7 @@ async function runDemo(hre, deployment, options = {}) {
   };
   // trade
   assertThat("sum of nets + fees = order total", sumNet + sumFee === ORDER_TOTAL && sumGross === ORDER_TOTAL, `${sumNet} + ${sumFee} vs ${ORDER_TOTAL}`);
-  assertThat(`fees are ${(Number(fixedTerms.rateBps) / 100).toFixed(2)}% of the order: ${usd((ORDER_TOTAL * BigInt(fixedTerms.rateBps)) / 10_000n)} EDSD`,
+  assertThat(`fees are ${(Number(fixedTerms.rateBps) / 100).toFixed(2)}% of the order: ${usd((ORDER_TOTAL * BigInt(fixedTerms.rateBps)) / 10_000n)} USDvf`,
     sumFee === (ORDER_TOTAL * BigInt(fixedTerms.rateBps)) / 10_000n, `${sumFee}`);
   assertThat("treasury + burn reserve received = total fees, half each", treasuryDelta + burnDelta === sumFee && sumTreasury + sumBurn === sumFee && treasuryDelta === burnDelta, `${treasuryDelta} + ${burnDelta} vs ${sumFee}`);
   assertThat("order fees charged on-chain = total fees", order.feesCharged === sumFee);
@@ -1281,13 +1281,13 @@ async function runDemo(hre, deployment, options = {}) {
   assertThat("total locked = 0 for this order (supplier locked 0, total locked back to its starting value)",
     after.supplier.locked === 0n && after.totalLocked === before.totalLocked, `supplier ${after.supplier.locked}, total ${after.totalLocked} vs ${before.totalLocked} before`);
   if (before.totalLocked === 0n) assertThat("total locked = 0 chain-wide", after.totalLocked === 0n);
-  else line(`   ! total locked was already ${usd(before.totalLocked)} EDSD before this run (other open orders); chain-wide zero not asserted`);
+  else line(`   ! total locked was already ${usd(before.totalLocked)} USDvf before this run (other open orders); chain-wide zero not asserted`);
   assertThat("order is COMPLETED and every milestone SETTLED with a VALID PoV record (read when the order completed)", allSettledAndValid);
   assertThat(`every milestone paid the fee fixed at funding (${(Number(fixedTerms.rateBps) / 100).toFixed(2)}%), also the one settled while the router said otherwise`,
     MILESTONES.every((m) => results[m.name].fee === (results[m.name].gross * BigInt(fixedTerms.rateBps)) / 10_000n));
   assertThat("four distinct uniqueness keys from ONE bill of lading (fact + purpose)", new Set(MILESTONES.map((m) => results[m.name].uniquenessKey)).size === 4);
   const bridgedOut = bridge ? BRIDGE_OUT_AMOUNT : 0n;
-  assertThat(`supplier ends with 0 EDSD; the recipient gained the transfer${bridge ? ` less the ${usd(BRIDGE_OUT_AMOUNT)} EDSD it bridged to L1` : ""}`,
+  assertThat(`supplier ends with 0 USDvf; the recipient gained the transfer${bridge ? ` less the ${usd(BRIDGE_OUT_AMOUNT)} USDvf it bridged to L1` : ""}`,
     after.supplier.total === 0n && after.recipient - before.recipient === TRANSFER_AMOUNT - bridgedOut,
     `supplier ${after.supplier.total}, recipient +${after.recipient - before.recipient}`);
   assertThat("total supply changed by minted − redeemed", supplyDelta === ORDER_TOTAL - redeemAmount, `${supplyDelta} vs ${ORDER_TOTAL - redeemAmount}`);
@@ -1325,14 +1325,14 @@ async function runDemo(hre, deployment, options = {}) {
       Number(cle.family) === 1 && cle.quantity === 100n && !cle.retired && cle.sourceConsumptionId === cleConsumptionId &&
       after.cleCount - before.cleCount === CLE_COUNT && after.certificateCount - before.certificateCount === CLE_COUNT);
   // burn
-  assertThat(`buyback #${buybackId} is CLOSED: ${usd(feesToReserve)} EDSD covered by ${ethers.formatUnits(EDM_BOUGHT, 18)} EDM burned`,
+  assertThat(`buyback #${buybackId} is CLOSED: ${usd(feesToReserve)} USDvf covered by ${ethers.formatUnits(EDM_BOUGHT, 18)} EDM burned`,
     BUYBACK_STATE[Number(buyback.state)] === "CLOSED" && buyback.edsdAmount === feesToReserve && buyback.edmBought === EDM_BOUGHT &&
       buyback.edmBurned === EDM_BOUGHT && buyback.priceE18 === expectedPrice && same(buyback.to, offRamp));
   assertThat("reserve accounting: received +fees, covered +fees, nothing outstanding from this run",
     after.edsdReceived - before.edsdReceived === feesToReserve && after.edsdCovered - before.edsdCovered === feesToReserve &&
       after.edsdOutstanding === before.edsdOutstanding,
     `received +${after.edsdReceived - before.edsdReceived}, covered +${after.edsdCovered - before.edsdCovered}`);
-  assertThat("reserve EDSD balance is back to its starting value; the off-ramp holds the buyback's EDSD",
+  assertThat("reserve USDvf balance is back to its starting value; the off-ramp holds the buyback's USDvf",
     after.burnReserve === before.burnReserve && after.offRamp === feesToReserve, `reserve ${after.burnReserve} vs ${before.burnReserve}, off-ramp ${after.offRamp}`);
   // The operator ends where it started when this run brought the EDM in itself (deposited from L1,
   // or minted for the mock) and EDM_BOUGHT lower with a token already in its wallet.
@@ -1358,10 +1358,10 @@ async function runDemo(hre, deployment, options = {}) {
       bb.report.reported !== null && bb.report.reported.raw === after.edmTotalBurned.toString() && bb.report.lastReportedBurned.raw === after.edmTotalBurned.toString());
   }
   if (bridge) {
-    assertThat(`${usd(BRIDGE_OUT_AMOUNT)} EDSD bridged to L1EDSD: escrowed by the L2StandardBridge, withdrawal pending for the relayer`,
+    assertThat(`${usd(BRIDGE_OUT_AMOUNT)} USDvf bridged to L1EDSD: escrowed by the L2StandardBridge, withdrawal pending for the relayer`,
       bridgeInfo.edsdOut !== null && after.edsdEscrow - before.edsdEscrow === BRIDGE_OUT_AMOUNT && bridgeInfo.edsdOut.initiatedEvent);
-    assertThat("a LOCKED balance cannot be bridged: the real L2StandardBridge's pull of the supplier's EDSD is refused by the lock",
-      bridgeInfo.lockedRefused !== null && protections.some((p) => p.name === "locked EDSD bridged to L1" && p.ok));
+    assertThat("a LOCKED balance cannot be bridged: the real L2StandardBridge's pull of the supplier's USDvf is refused by the lock",
+      bridgeInfo.lockedRefused !== null && protections.some((p) => p.name === "locked USDvf bridged to L1" && p.ok));
   }
   // export
   if (exportInfo.wired) {

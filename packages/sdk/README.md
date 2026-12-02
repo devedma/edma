@@ -1,23 +1,24 @@
 # @edma/sdk
 
-TypeScript client (ethers v6) for the EDMA L2 contracts. Version 0.5.0 adds the bridge tokens
-(EDSD on Ethereum, EDM on EDMA L2) and follows the contracts after the second and third internal
-reviews; see [Changes from 0.4.0](#changes-from-040). For exchanges and wallets:
-[Integrating EDSD on Ethereum](#integrating-edsd-on-ethereum).
+TypeScript client (ethers v6) for the EDMA L2 contracts. Version 0.5.1 follows the public rename of
+the settlement token to USD Verified (USDvf); see [Changes in 0.5.1](#changes-in-051). Version
+0.5.0 added the bridge tokens (USDvf on Ethereum, EDM on EDMA L2) and follows the contracts after
+the second and third internal reviews; see [Changes from 0.4.0](#changes-from-040). For exchanges
+and wallets: [Integrating USDvf on Ethereum](#integrating-usdvf-on-ethereum).
 
 | Module | What it does |
 | --- | --- |
 | `evidence.ts` | Deterministic hashing. Evidence: `povHashOf` (canonical JSON → keccak256), `billOfLadingFactHash`. Trade: `subjectOf`, `uniquenessKeyOf`, `receiptIdOf`. Records: `attestorsHashOf`, `recordHashOf`, `recordIdOf`, `RECORD_TYPEHASH`. Energy: `meterSubjectOf`, `meterFactOf`, `bindSubjectOf`, `carbonSubjectOf`, `serialKeyOf`. Registry serials: `canonicalSerial`, `isCanonicalSerial`, `serialProblem`, `assertCanonicalSerial`. Burn: `impliedPrice`, `minEdmFor` |
 | `signer.ts` | `AttestorSigner`: EIP-712 attestations in the gate's domain (`"EDMA PoV"`, version `"1"`), signed for ONE consumer contract; `attestationDigest`, `recoverAttestor`, `isSignedFor` |
 | `decode.ts` | Readable outcomes: `describeOutcome` (the `Outcome` enum + the `E_*` reason), `decodeError` (every custom error of every contract), `decodeLogs` (every event), `EdmaRevertError` |
-| `roles.ts` | `RoleAdmin`: the AccessControl roles of EDSD, TradeSettlement, FeeRouter, BurnReserve and EnergyApplication — `hasRole` / `grantRole` / `revokeRole` / `renounceRole` by role name, the two-step default-admin hand-over with its delay, and who holds what (`holdersOf`, `roleHolders`, `rolesOf`) |
-| `client.ts` | `EdmaClient`: TradeSettlement, EDSD and FeeRouter — order lifecycle, `settle` in one transaction, `simulateSettle` with the reason, locks (per controller), redemption, pause state, fee terms fixed at funding and fee quoting, fee-router administration, `settlementRoles` / `edsdRoles` / `feeRouterRoles()` |
+| `roles.ts` | `RoleAdmin`: the AccessControl roles of `EDSD`, TradeSettlement, FeeRouter, BurnReserve and EnergyApplication — `hasRole` / `grantRole` / `revokeRole` / `renounceRole` by role name, the two-step default-admin hand-over with its delay, and who holds what (`holdersOf`, `roleHolders`, `rolesOf`) |
+| `client.ts` | `EdmaClient`: TradeSettlement, `EDSD` (USDvf) and FeeRouter — order lifecycle, `settle` in one transaction, `simulateSettle` with the reason, locks (per controller), redemption, pause state, fee terms fixed at funding and fee quoting, fee-router administration, `settlementRoles` / `edsdRoles` / `feeRouterRoles()` |
 | `gate.ts` | `GateClient`: records and their attestors, pause / unpause, revoke, `checkRecordHash`, `simulateVerifyAs` (the gate's full result for a consumer contract) |
 | `registry.ts` | `RegistryClient`: applications (two-step transfer), consumers, schemas, attestors and their active period, guardian, shared fact types (allow-list, purposes, network-approved attestors) |
 | `burn.ts` | `BurnReserveClient`: buyback (open / close / cancel), burn, totals, the period limit and the price bound, preflight checks (`checkOpenBuyback`, `checkCloseBuyback`, `checkCancelBuyback`), `roles` |
 | `energy.ts` | `EnergyClient`: devices (validity interval, retirement, hand-over), meter-window claims and submission (with the `prevEntryId` hint lookup), ETT, CLE mint, canonical serials, registry and programme allow-lists, serial binding, carbon claims, simulations with the reason, `roles` |
 | `export.ts` | `ExporterClient` (L2) and `MirrorClient` (L1): export a record and its attestors, find and send stale statuses (`isStatusStale`, `staleRecords`, `exportStaleStatuses`), read the mirrored record (`statusDetail`: reported and stored status at one block), recompute and check its hash |
-| `bridge.ts` | `EdsdBridgeClient`: EDSD ↔ L1EDSD through the canonical StandardBridge, every documented foot-gun refused before sending, escrow vs L1 supply (`supplyCheck`). `EdmClient`: L2EDM (balances, holder `burn` / `burnFrom`, counters, `reportBurned` with the gas floor read from chain) and the L1EDMBurnLedger (`burnedOnL2`, `escrowed`, `effectiveTotalSupply`), `checkConsistency` across the two chains |
+| `bridge.ts` | `EdsdBridgeClient`: USDvf between EDMA L2 and Ethereum (`EDSD` ↔ `L1EDSD`) through the canonical StandardBridge, every documented foot-gun refused before sending, escrow vs L1 supply (`supplyCheck`). `EdmClient`: L2EDM (balances, holder `burn` / `burnFrom`, counters, `reportBurned` with the gas floor read from chain) and the L1EDMBurnLedger (`burnedOnL2`, `escrowed`, `effectiveTotalSupply`), `checkConsistency` across the two chains |
 | `opstack.ts` | The OP Stack contracts the bridge tokens use (StandardBridge, CrossDomainMessenger, L2ToL1MessagePasser, OptimismPortal2; hand-written fragments, decoded like the EDMA ones); withdrawal hashing (`hashWithdrawal`, `parseWithdrawals`, `hashCrossDomainMessage`) and `withdrawalStatus`: the stage of an L2 withdrawal on L1 |
 | `deployment.ts` | Reading `deployments/<network>/addresses.json`: every client's `fromDeployment`, `DeploymentKeyError` naming a missing key |
 | `abis.ts` | The ABIs of the fifteen EDMA contracts (the twelve core ones and `L1EDSD`, `L2EDM`, `L1EDMBurnLedger`), generated from the compiled artifacts |
@@ -248,18 +249,18 @@ label on its list of energy programmes (`setEnergyProgramme`).
 ```ts
 const burn = new BurnReserveClient(burnReserveAddress, operator);
 // After deployment the admin MUST set the price bound once, or no buyback can be opened:
-await burnAsAdmin.setMinEdmPerEdsd(4n * 10n ** 18n);        // at least 4 EDM per EDSD (EDM costs at most 0.25)
+await burnAsAdmin.setMinEdmPerEdsd(4n * 10n ** 18n);        // at least 4 EDM per USDvf (EDM costs at most 0.25)
 
 const check = await burn.checkOpenBuyback(amount, offRampWallet, ticketRef);
 if (!check.ok) throw new Error(`${check.errorName}: ${check.reason}`);
-//   "PeriodCapExceeded: 400.0 EDSD was already opened in the last 2592000 seconds; 201.0 more would pass
-//    the period cap of 600.0 EDSD (still available: 200.0 EDSD)"
+//   "PeriodCapExceeded: 400.0 USDvf was already opened in the last 2592000 seconds; 201.0 more would pass
+//    the period cap of 600.0 USDvf (still available: 200.0 USDvf)"
 const { id } = await burn.openBuyback(amount, offRampWallet, ticketRef);
 
 const close = await burn.checkCloseBuyback(id, edmBought, purchaseRef);
 close.minEdm;        // least EDM the close must declare (minEdmFor): below it → PriceAboveBound
 close.edmToBurn;     // what will be pulled and burned
-close.edsdToReturn;  // non-zero only on the close that reaches the burn cap (approve that EDSD too)
+close.edsdToReturn;  // non-zero only on the close that reaches the burn cap (approve that USDvf too)
 ```
 
 When the period rule (`TooManyBuybacksInPeriod` / `PeriodCapExceeded`) blocks an opening only
@@ -306,7 +307,7 @@ d.revocationDelivered;   // the record's own revocation reached L1
 d.revokedBySupersession; // REVOKED only because a later record of the subject is mirrored
 ```
 
-## Example: EDSD to Ethereum and back
+## Example: USDvf to Ethereum and back
 
 ```ts
 import { EdsdBridgeClient, EdmClient } from "@edma/sdk";
@@ -328,15 +329,15 @@ the transfer would revert or be lost:
 
 | `errorName` | When | What the chain does if it is sent anyway (`{ skipChecks: true }`) |
 | --- | --- | --- |
-| `WrongRemoteToken` | the L1 token is not an OptimismMintableERC20 paired with this EDSD, not minted by this L1 bridge, or that bridge is not paired with this L2 bridge | L2 → L1: accepted on L2, escrowed under another pair, the finalize fails on L1 at every relay: lost. L1 → L2: the L1 bridge reverts ("wrong remote token …", `errorName` `Error`) |
+| `WrongRemoteToken` | the L1 token is not an OptimismMintableERC20 paired with this `EDSD`, not minted by this L1 bridge, or that bridge is not paired with this L2 bridge | L2 → L1: accepted on L2, escrowed under another pair, the finalize fails on L1 at every relay: lost. L1 → L2: the L1 bridge reverts ("wrong remote token …", `errorName` `Error`) |
 | `RemoteTokenNotVerified` | the client has no L1 runner, so the pair cannot be checked | — |
-| `UnsafeRecipient` | recipient is zero, the EDSD contract, L1EDSD or a bridge | zero: the mint / release on the other side reverts `ERC20InvalidReceiver` at every replay; EDSD on the return leg: `InvalidRecipient`; the others: tokens stuck in the contract |
-| `InsufficientFreeBalance` / `ERC20InsufficientBalance` | more than the FREE balance (`freeBalanceOf`; locked EDSD cannot leave), or more L1EDSD than held | the same revert |
-| `EnforcedPause` | EDSD paused (out), L1EDSD paused (back) | the same revert |
+| `UnsafeRecipient` | recipient is zero, the EDSD contract, L1EDSD or a bridge | zero: the mint / release on the other side reverts `ERC20InvalidReceiver` at every replay; the `EDSD` contract on the return leg: `InvalidRecipient`; the others: tokens stuck in the contract |
+| `InsufficientFreeBalance` / `ERC20InsufficientBalance` | more than the FREE balance (`freeBalanceOf`; locked USDvf cannot leave), or more L1EDSD than held | the same revert |
+| `EnforcedPause` | USDvf paused (out), L1EDSD paused (back) | the same revert |
 | `Error` (onlyEOA) | `bridgeERC20` from a contract | "StandardBridge: function can only be called from an EOA"; give `to` (`bridgeERC20To`) |
 
 Not refused, reported in `warnings`: L1EDSD paused while bridging out (the mint fails on L1 and is
-replayable after the unpause), EDSD paused while bridging back (the release fails on L2, replayable).
+replayable after the unpause), USDvf paused while bridging back (the release fails on L2, replayable).
 
 `withdrawalStatus(l2TxHash)` (also a free function: `withdrawalStatus(receiptOrHash, l1, l2?)`)
 reads only views: the withdrawal hash is recomputed from the `MessagePassed` log (and checked
@@ -359,29 +360,30 @@ c.escrow;   // L1 escrow vs L2 supply + burned: "equal" | "in-transit" | "violat
 await edm.effectiveTotalSupply();           // EDM.totalSupply() on Ethereum − burnedOnL2
 ```
 
-## Integrating EDSD on Ethereum
+## Integrating USDvf on Ethereum
 
 For exchanges, wallets and explorers. Sources: `packages/contracts/script/bridge/README.md` and
 `src/bridge/L1EDSD.sol`.
 
-- **The token.** EDSD on Ethereum is `L1EDSD` at the published address only: a standard ERC-20
-  with **6 decimals** (as EDSD; the bridge moves raw amounts and never converts), no `permit`,
-  no Permit2 pre-approval. Anyone can create another L1 token whose remote is EDSD; it is not
-  EDSD and cannot touch L1EDSD's escrow.
-- **How supply is backed.** EDSD is native on EDMA L2; bridging neither mints nor burns EDSD.
-  Each L1EDSD is backed by one EDSD held by the `L2StandardBridge` for the pair:
+- **The token.** USDvf on Ethereum is `L1EDSD` at the published address only: a standard ERC-20
+  with **6 decimals** (as USDvf; the bridge moves raw amounts and never converts), no `permit`,
+  no Permit2 pre-approval. Anyone can create another L1 token whose remote is USDvf; it is not
+  USDvf and cannot touch L1EDSD's escrow.
+- **How supply is backed.** USDvf is native on EDMA L2; bridging neither mints nor burns USDvf.
+  Each L1EDSD is backed by one USDvf held by the `L2StandardBridge` for the pair:
   `L1EDSD.totalSupply() <= L2StandardBridge.deposits(EDSD, L1EDSD)`, equal once nothing is in
-  transit (`EdsdBridgeClient.supplyCheck`). **EDSD's whole supply is `EDSD.totalSupply()` on L2**;
+  transit (`EdsdBridgeClient.supplyCheck`). **USDvf's whole supply is `EDSD.totalSupply()` on L2**;
   L1EDSD is part of it, never an addition. Only the `L1StandardBridge` can mint or burn L1EDSD
   (fixed at construction); the supply is as trustworthy as the rollup's bridge contracts and the
-  key that can upgrade them. The escrowed EDSD cannot be moved by any EDMA role.
+  key that can upgrade them. The escrowed USDvf cannot be moved by any EDMA role.
 - **Redemption.** L1EDSD has none: bridge back to EDMA L2, then `EDSD.requestRedemption` there.
-- **Deposit / withdraw.** L1 → L2: `L1StandardBridge.bridgeERC20To(L1EDSD, EDSD, to, amount,
-  200000, "")`, no approval. L2 → L1: `approve` + `L2StandardBridge.bridgeERC20To(EDSD, L1EDSD,
-  to, amount, 200000, "")`, then prove and finalize on Ethereum. Never pass another remote-token
-  address; never send to the token or bridge contracts or to the zero address (lost for good).
-  Only free (unlocked) EDSD can be bridged. The legacy `withdraw` / `withdrawTo` do not work for
-  EDSD.
+- **Deposit / withdraw.** L1 → L2:
+  `L1StandardBridge.bridgeERC20To(L1EDSD, EDSD, to, amount, 200000, "")`, no approval. L2 → L1:
+  `approve` + `L2StandardBridge.bridgeERC20To(EDSD, L1EDSD, to, amount, 200000, "")`,
+  then prove and finalize on Ethereum. Never pass another remote-token address; never send to
+  the token or bridge contracts or to the zero address (lost for good).
+  Only free (unlocked) USDvf can be bridged. The legacy `withdraw` / `withdrawTo` do not work for
+  USDvf.
 - **Withdrawal delay.** An L2 → L1 withdrawal can be finalized only after it is proven and the
   rollup's delays have passed. On public networks with permissioned proofs (op-contracts v9,
   dispute game type 5) and the standard values (7 days proof maturity, 3.5 days dispute-game
@@ -389,13 +391,13 @@ For exchanges, wallets and explorers. Sources: `packages/contracts/script/bridge
   2026). The local devnet uses seconds. L1 → L2 deposits arrive in minutes.
 - **Pause.** A guardian (`PAUSER_ROLE`) can pause L1EDSD; only the default admin (a multisig,
   handed over in two steps with a delay, never renounced) unpauses. While paused nothing moves:
-  transfers, mint and burn revert. EDSD on L2 has its own pause with the same rules.
+  transfers, mint and burn revert. USDvf on L2 has its own pause with the same rules.
 - **Failed messages are replayed, not lost.** A withdrawal finalized while L1EDSD is paused:
-  the mint reverts, the L1CrossDomainMessenger records the message as failed, the EDSD waits in
+  the mint reverts, the L1CrossDomainMessenger records the message as failed, the USDvf waits in
   the L2 escrow, and anyone can replay it (`relayMessage` on the L1 messenger with the same six
   arguments) after the unpause; `withdrawalStatus` reports `failed-replayable`. A deposit landing
-  while EDSD is paused on L2: the same on the L2 messenger. Bridging back while L1EDSD is paused
-  reverts at once (nothing is sent). A message to an address the token refuses (zero, the EDSD
+  while USDvf is paused on L2: the same on the L2 messenger. Bridging back while L1EDSD is paused
+  reverts at once (nothing is sent). A message to an address the token refuses (zero, the `EDSD`
   contract) fails at every replay.
 - **Events.** On L1EDSD, `Mint` / `Burn` are the bridge's (with a `Transfer` from / to zero);
   on L2EDM, `Mint` / `Burn` are bridge deposits / withdrawals and `PermanentBurn` is a holder's
@@ -410,7 +412,7 @@ The chain's own computation is the oracle for every hash, subject, digest, quote
 | --- | --- |
 | `Parity.test.js` | every hash, digest, key and role id the SDK computes equals the contract's own computation |
 | `Abi.test.js` | `abis.ts` equals the compiled artifacts (fifteen contracts, the bridge tokens included); every custom error and every event decodes; the OP Stack events decode; every `E_*` code in the Solidity sources has an explanation |
-| `Trade.test.js` | `EdmaClient`: order lifecycle, settle, EDSD, pause state, fee terms and quotes, roles, `simulateSettle` for every reason code, wrong consumer, rejected claims, reverts |
+| `Trade.test.js` | `EdmaClient`: order lifecycle, settle, USDvf, pause state, fee terms and quotes, roles, `simulateSettle` for every reason code, wrong consumer, rejected claims, reverts |
 | `Registry.test.js` | `RegistryClient` and `GateClient` |
 | `Burn.test.js` | `BurnReserveClient`: limits, price bound, every preflight against the real revert, roles |
 | `Energy.test.js` | `EnergyClient`: devices, windows, serials (client-side and forced), allow-lists, simulations, roles |
@@ -458,6 +460,20 @@ packages/sdk/scripts/build.sh
 
 With a working `npm install` on the host, `npm run build` (`tsc`) and `npm run typecheck` do the same.
 
+## Changes in 0.5.1
+
+The settlement token's public name and symbol changed: it is **USD Verified**, symbol **USDvf**
+(6 decimals, unchanged) on EDMA L2, and **USD Verified (bridged)**, symbol **USDvf**, on Ethereum
+(both were formerly displayed under the internal name `EDSD`). `name()` and `symbol()` of the
+deployed contracts return the new values. Reason texts, thrown error messages and doc comments say
+USDvf; new constants `TOKEN_NAME`, `TOKEN_SYMBOL` and `BRIDGED_TOKEN_NAME` carry the public names.
+
+**Not changed:** identifiers. Contract names (`EDSD`, `L1EDSD`), the ABIs, classes and methods
+(`EdsdBridgeClient`, `edsdRoles`, `approveEdsd`, `setMinEdmPerEdsd`, …), fields (`edsd`,
+`edsdAmount`, …), types (`EdsdTotals`, `EdsdBridgeAddresses`, …) and deployment keys
+(`contracts.EDSD`, `bridge.L1EDSD`, `bridge.edsd.*`) keep the internal name. Code that compares a
+reason or error message text containing the old token name must be updated.
+
 ## Changes from 0.4.0
 
 0.5.0 adds the bridge tokens and follows the contracts after the second review. **Breaking or
@@ -488,14 +504,14 @@ an optional `fieldCount` on `serialKeyHashOf` / `serialKeyOf` / `bindFactOf` / `
 `sameSerialKey` (default 0: unchanged), `SerialNotCanonicalError.errorName` may be
 `SerialFormatMismatch`; `EdmaClient.isRetiredController`; `simulateSettle` derives the new
 TradeSettlement reason `E_LOCK_RECLAIMED`; the ABIs carry the new functions, events and errors
-(EDSD `isRetiredController`, `ControllerRetired`, `ControllerRetiredForGood`; TradeSettlement
+(`EDSD`: `isRetiredController`, `ControllerRetired`, `ControllerRetiredForGood`; TradeSettlement
 `SupplierNotAllowed`; EnergyApplication / EnergyCertificate `setRegistryFormat`,
 `registryFormat`, `registryFormatOf`, `RegistryFormatSet`, `RegistryFormatLocked`,
 `SerialFormatMismatch`).
 
 `fromDeployment` reads these keys of `addresses.json` (the first one present wins; a missing one
-throws `DeploymentKeyError` naming it): `contracts.{TradeSettlement, PoVGate, EDSD, FeeRouter,
-PoVRegistry, BurnReserve, EnergyApplication, EnergyLedger, EnergyCertificate, PoVExporter}`,
+throws `DeploymentKeyError` naming it):
+`contracts.{TradeSettlement, PoVGate, EDSD, FeeRouter, PoVRegistry, BurnReserve, EnergyApplication, EnergyLedger, EnergyCertificate, PoVExporter}`,
 `trade.burnReserve`, `export.mirror` / `export.l1.PoVMirror`, `export.exporter`, and in the
 `bridge` section (script/lib/bridge.js): `L1EDSD` / `edsd.l1Token`, `edsd.l2Token`,
 `l2StandardBridge`, `l1StandardBridge`, `L2EDM` / `edm.l2Token`, `L1EDMBurnLedger` / `edm.ledger`.
@@ -506,11 +522,11 @@ The contracts changed again after the second internal review; the SDK follows.
 
 - Registry: `setAttestorStatus(…, ACTIVE, …)` on a SUSPENDED key reverts `ReinstatementNotAllowed` (admit a new key instead). New reads `approvedSince(factType, attestor)`, `networkSuspensionLiftedAt(attestor)`, `earliestIssuedAt(appId, attestor, sharedFactType?)`. `attestorContext(…).activeSince` for a shared fact type is the later of `activeSince` and `approvedSince`.
 - Serials: a leading, trailing or doubled `-` is not canonical; `serialKeyOf` / `bindFactOf` / `carbonFactOf` ignore hyphens (new `serialKeyHashOf`); `canonicalSerial` collapses and trims hyphens. Values computed with the earlier rule differ for every serial that contains a hyphen.
-- EDSD (`EdmaClient`): `reclaimFor(controller, lockId, refundRef)` (admin; only for a controller without CONTROLLER_ROLE), `lockedByController(controller?)`; error `ControllerStillActive`.
+- `EDSD` (`EdmaClient`): `reclaimFor(controller, lockId, refundRef)` (admin; only for a controller without CONTROLLER_ROLE), `lockedByController(controller?)`; error `ControllerStillActive`.
 - BurnReserve: errors `BuybackTooSmall`, `OutstandingAboveCap`; `minBuybackAmount()`, `openedInPeriod()`; `BurnTotals.minBuybackAmount`; `periodAllowance` is now `periodCap − max(withdrawnInPeriod, edsdOutstanding)` (0 below the minimum buyback); `checkOpenBuyback` reports the two new errors.
 - TradeSettlement: `createOrder` reverts `SchemaNotGlobal` for a milestone on a local schema.
 - Export: `MirrorClient.storedStatusOf`, `isSuperseded`; `statusOf` / `isValid` / `getRecord` report a superseded record REVOKED. `ExporterClient.setMirror` is for the registry's network admin (`NotNetworkAdmin`; `NotDeployer` is gone).
-- Admin delay: `changeDefaultAdminDelay` above 30 days reverts `DefaultAdminDelayTooLong`; `MAX_DEFAULT_ADMIN_DELAY()` on EDSD, TradeSettlement, FeeRouter, BurnReserve and EnergyApplication.
+- Admin delay: `changeDefaultAdminDelay` above 30 days reverts `DefaultAdminDelayTooLong`; `MAX_DEFAULT_ADMIN_DELAY()` on `EDSD`, TradeSettlement, FeeRouter, BurnReserve and EnergyApplication.
 
 ## Changes from 0.3.0
 
@@ -527,7 +543,7 @@ Registry
 - A global schema needs its purpose registered by the network (`registerFactPurpose`) and its attestors approved (`setFactTypeAttestor`).
 - Errors `NotNetworkAdmin` and `SchemaNotFound` now carry arguments.
 
-Trade, EDSD, fees
+Trade, USDvf, fees
 - `Lock` gained `controller`; `getLock(lockId, controller = settlement)` reads `EDSD.getLock(controller, lockId)`. Events `LockedMint`, `Released`, `Reclaimed` gained `controller`.
 - `quoteMilestoneFee` uses the order's fixed terms for a funded order (it used the router's current configuration) and returns `MilestoneFeeQuote` (adds `rateBps`, `cumulativeCapBps`, `trancheCap`, `termsFrom`).
 - `simulateSettle` returns `SimulatedSettle` (adds `reason`, `explanation`, `reasonFrom`, `blockNumber`).

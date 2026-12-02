@@ -10,32 +10,32 @@ The deploy gives **one** operator key `OPERATOR_ROLE` on three contracts: `Trade
 ## Blast radius (from the contracts' limits)
 
 **Trade operator** (`TradeSettlement`):
-- `TradeSettlement.createOrder` + `TradeSettlement.fundOrder` mint **locked** EDSD to any
+- `TradeSettlement.createOrder` + `TradeSettlement.fundOrder` mint **locked** USDvf to any
   supplier it names: up to 2^160 − 1 base units per order, any number of orders — funding is the
-  operator's statement that money arrived and nothing checks it. Locked EDSD cannot be
+  operator's statement that money arrived and nothing checks it. Locked USDvf cannot be
   transferred, bridged or redeemed (`InsufficientFreeBalance`), and is released only by
   `TradeSettlement.settle` with attestations of network-approved keys covering every role of the
-  milestone's global schema. So the stolen key **alone** creates no spendable EDSD; with
+  milestone's global schema. So the stolen key **alone** creates no spendable USDvf; with
   colluding or stolen attestor keys it can (then see `emergency-attestor-compromise.md`).
   Inflated `EDSD.totalSupply()` and `EDSD.totalLocked()` must be reconciled with the bank
   (`routine-weekly-checks.md`, "When a supply identity of items 4–6 does not hold").
 - `TradeSettlement.cancelOrder` / `TradeSettlement.cancelMilestone` on genuine orders: burns the
-  suppliers' locked EDSD (denial of service; the buyer's money is still in EDMA's bank, refunds
+  suppliers' locked USDvf (denial of service; the buyer's money is still in EDMA's bank, refunds
   off-chain). `TradeSettlement.setFrozen` blocks settlements.
-- It cannot release a tranche, take back released EDSD, or touch another controller's locks.
+- It cannot release a tranche, take back released USDvf, or touch another controller's locks.
 
 **Energy operator** (`EnergyApplication`): registers devices for any producer with any power and
 a `validFrom` in the past (not bounded: accepted limit), retires devices (final), re-rates them.
 It mints nothing by itself: ETT needs a meter attestor's signature.
 
-**Buyback operator** (`BurnReserve`): can take EDSD out with `BurnReserve.openBuyback` —
+**Buyback operator** (`BurnReserve`): can take USDvf out with `BurnReserve.openBuyback` —
 at most `BurnReserve.maxBuybackAmount()` per buyback, `BurnReserve.periodCap()` per
 `BurnReserve.periodLength()`, never more than the reserve holds, and never while any buyback is
-overdue. Worst case: **one period cap** kept by never coming back (default deploy: 10,000 EDSD
+overdue. Worst case: **one period cap** kept by never coming back (default deploy: 10,000 USDvf
 per 30 days), after which the overdue buyback shuts the reserve. It can also burn a period's cap
 at no cost by opening and cancelling (accepted limit L-3).
 
-**Redeemer** (`EDSD`): `EDSD.settleRedemption` burns escrowed EDSD of a pending redemption
+**Redeemer** (`EDSD`): `EDSD.settleRedemption` burns escrowed USDvf of a pending redemption
 without the payout having been made; blast radius = `EDSD.pendingRedemptions()`. It cannot touch
 free balances.
 
@@ -56,7 +56,7 @@ free balances.
 3. **Clean up (new operator):**
    - list the orders the old key created/funded after the suspected time (`OrderCreated`,
      `OrderFunded` events) and compare with the bank; cancel every fake one:
-     `TradeSettlement.cancelOrder(<orderId>, <refundRef "INC-<n> no funds received">)` — the EDSD
+     `TradeSettlement.cancelOrder(<orderId>, <refundRef "INC-<n> no funds received">)` — the USDvf
      is burned, supply returns to what the bank backs;
    - unfreeze genuine milestones the thief froze: `TradeSettlement.setFrozen(…, false, …)`;
    - genuine orders the thief cancelled cannot be revived: create and fund a new order (the
@@ -74,15 +74,15 @@ free balances.
    `script/ops/run.sh --out /tmp/ops verify-deployment -- --operator <new> --write-current /out/addresses.json`
    (`--redeemer <new>` for the redeemer) runs `verifyWiring` and reports every holder of
    `OPERATOR_ROLE` / `REDEEMER_ROLE` that is not the new key, from the role events, on all three
-   contracts (or EDSD); exit 0 = done, and the written file is the new address file. By hand:
+   contracts (or `EDSD`); exit 0 = done, and the written file is the new address file. By hand:
    `TradeSettlement.hasRole(TradeSettlement.OPERATOR_ROLE(), <old>)` false, and the same on the
-   other two (or on EDSD for the redeemer); `verifyWiring` alone does not catch a forgotten grant.
+   other two (or on `EDSD` for the redeemer); `verifyWiring` alone does not catch a forgotten grant.
 
 ## An open buyback that will not come back
 
 After the rotation only the **new** operator can resolve it, and both ways cost EDMA:
 `BurnReserve.cancelBuyback(<id>, <reason>)` pulls the buyback's whole `edsdAmount` from the
-caller (approve the reserve first; EDMA supplies the EDSD), or `BurnReserve.closeBuyback(<id>, <edm ≥ BurnReserve.minEdmFor(edsdAmount)>, <ref>)`
+caller (approve the reserve first; EDMA supplies the USDvf), or `BurnReserve.closeBuyback(<id>, <edm ≥ BurnReserve.minEdmFor(edsdAmount)>, <ref>)`
 burns EDM EDMA bought. Until then, once `dueAt` passes, every `BurnReserve.openBuyback` reverts
 `BuybackOverdue`. There is no write-off (accepted limit). The period cap keeps counting the
 stolen buyback until it is `periodLength` old (drill asserts it).

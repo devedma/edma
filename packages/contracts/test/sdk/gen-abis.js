@@ -22,7 +22,7 @@ const CONTRACTS = [
   "EnergyApplication",
   "PoVExporter",
   "PoVMirror",
-  // Bridge tokens (src/bridge): EDSD on Ethereum, EDM on EDMA L2 and its L1 burn ledger.
+  // Bridge tokens (src/bridge): USDvf on Ethereum (L1EDSD), EDM on EDMA L2 and its L1 burn ledger.
   "L1EDSD",
   "L2EDM",
   "L1EDMBurnLedger",

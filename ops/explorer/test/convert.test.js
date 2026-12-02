@@ -21,7 +21,7 @@ const bridge = () => ({
     l1Bridge: A(0x15), l2Bridge: '0x4200000000000000000000000000000000000010',
     l1Messenger: A(0x11), l2Messenger: '0x4200000000000000000000000000000000000007',
   },
-  l1Edsd: { l1ChainId: 7409, l2ChainId: 7410, address: A(0x16), remoteToken: A(2), name: 'Bridged EDSD', symbol: 'bEDSD', l1Bridge: A(0x15) },
+  l1Edsd: { l1ChainId: 7409, l2ChainId: 7410, address: A(0x16), remoteToken: A(2), name: 'USD Verified (bridged)', symbol: 'USDvf', l1Bridge: A(0x15) },
 });
 
 test('adds the bridge section in bridgeSection shape and marks EDM as L2EDM', () => {

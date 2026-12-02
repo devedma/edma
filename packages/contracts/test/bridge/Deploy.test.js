@@ -130,7 +130,7 @@ describe("bridge / deployment scripts (script/bridge/lib.js)", function () {
 
     it("deploys, grants the guardian, verifies; the result bridges real EDSD both ways", async function () {
       const f = await loadFixture(deployBridgeFixture);
-      const r = await B.deployL1EDSD(hre, options(f, { name: "Bridged EDSD", symbol: "bEDSD" }));
+      const r = await B.deployL1EDSD(hre, options(f, { name: "USD Verified (bridged)", symbol: "USDvf" }));
       expect(r.checks.every((c) => c.ok)).to.equal(true);
       expect(r.pending).to.deep.equal([]);
       expect(r.remoteToken).to.equal(f.addr.edsd);
@@ -195,7 +195,7 @@ describe("bridge / deployment scripts (script/bridge/lib.js)", function () {
       const f = await loadFixture(deployBridgeFixture);
       const F = await ethers.getContractFactory("L1EDSD", f.admin);
       // deployed as the old script did with a foreign admin: nobody granted PAUSER_ROLE
-      const bare = await F.deploy(f.addr.l1Bridge, f.addr.edsd, "Bridged EDSD", "bEDSD", f.admin.address, 3600);
+      const bare = await F.deploy(f.addr.l1Bridge, f.addr.edsd, "USD Verified (bridged)", "USDvf", f.admin.address, 3600);
       await bare.beginDefaultAdminTransfer(f.newAdmin.address);
       const expected = {
         l1Bridge: f.addr.l1Bridge, edsd: f.addr.edsd, admin: f.admin.address, pendingAdmin: f.newAdmin.address,
@@ -219,7 +219,7 @@ describe("bridge / deployment scripts (script/bridge/lib.js)", function () {
       await rejects(B.deployL1EDSD(hre, options(f, { l1Bridge: await lone.getAddress() })), /otherBridge\(\) is .* expected the L2StandardBridge/);
       await rejects(B.deployL1EDSD(hre, options(f, { l1Bridge: f.stranger.address })), /has no code on L1/);
       await rejects(B.deployL1EDSD(hre, options(f, { l2Bridge: f.stranger.address })), /has no code on L2/);
-      await rejects(B.deployL1EDSD(hre, options(f, { edsd: f.stranger.address })), /EDSD \(L2\) .* has no code/);
+      await rejects(B.deployL1EDSD(hre, options(f, { edsd: f.stranger.address })), /USDvf \(L2\) .* has no code/);
       await rejects(B.deployL1EDSD(hre, options(f, { edsd: f.addr.l1Edm })), /has 18 decimals, expected 6/);
       // A bridge-mintable token (here L1EDSD itself) would be burned by the L2 bridge, not escrowed.
       await rejects(B.deployL1EDSD(hre, options(f, { edsd: f.addr.l1Edsd })), /claims IOptimismMintableERC20/);

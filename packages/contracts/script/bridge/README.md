@@ -1,4 +1,4 @@
-# EDMA bridge tokens: EDSD to Ethereum, EDM to EDMA L2
+# EDMA bridge tokens: USDvf to Ethereum, EDM to EDMA L2
 
 Both tokens cross through the rollup's own (canonical) OP Stack `StandardBridge`. Nothing here
 is a bridge: these are the two token contracts the standard bridge needs, one small L1 ledger,
@@ -6,36 +6,36 @@ the scripts that deploy them, and a proof on the local devnet's real bridge cont
 
 | Contract | Chain | What it is |
 |---|---|---|
-| `src/bridge/L1EDSD.sol` | Ethereum | EDSD on Ethereum. Minted and burned only by the `L1StandardBridge`; pausable by a guardian. |
+| `src/bridge/L1EDSD.sol` | Ethereum | USDvf on Ethereum. Minted and burned only by the `L1StandardBridge`; pausable by a guardian. |
 | `src/bridge/L2EDM.sol` | EDMA L2 | EDM on L2. Minted and burned by the `L2StandardBridge` like any bridged token, plus `burn(uint256)` / `burnFrom` for holders. |
 | `src/bridge/L1EDMBurnLedger.sol` | Ethereum | Receives `L2EDM.totalBurned` through the rollup's messenger; publishes `EDM.totalSupply() − burnedOnL2`. |
 
 Nothing that already exists was changed. `EDSD` and `BurnReserve` work with these contracts as
 they are (proved in `test/bridge`).
 
-## 1. How EDSD crosses (Part A)
+## 1. How USDvf crosses (Part A)
 
-EDSD is native on L2, so the standard bridge works "backwards":
+USDvf is native on L2, so the standard bridge works "backwards":
 
 - **L2 → L1.** The holder approves the `L2StandardBridge` (`0x4200…0010`) and calls
   `bridgeERC20(EDSD, L1EDSD, amount, minGasLimit, "")` or `bridgeERC20To(…, to, …)`. The bridge
-  takes the EDSD with `transferFrom` and keeps it (`deposits[EDSD][L1EDSD]`). The withdrawal
+  takes the USDvf with `transferFrom` and keeps it (`deposits[EDSD][L1EDSD]`). The withdrawal
   must then be proven and finalized on Ethereum (anyone can; see `script/relay`), which makes
   the `L1StandardBridge` call `L1EDSD.mint(to, amount)`.
 - **L1 → L2.** The holder calls `bridgeERC20[To](L1EDSD, EDSD, …)` on the `L1StandardBridge`.
   No approval: the bridge burns L1EDSD from its caller. A minute or two later the
-  `L2StandardBridge` transfers the escrowed EDSD to the recipient.
+  `L2StandardBridge` transfers the escrowed USDvf to the recipient.
 
-EDSD's own rules apply unchanged, because the bridge moves EDSD with an ordinary
+USDvf's own rules apply unchanged, because the bridge moves USDvf with an ordinary
 `transferFrom` / `transfer`:
 
-- **Locked EDSD cannot be bridged.** An amount above the free balance reverts in EDSD
+- **Locked USDvf cannot be bridged.** An amount above the free balance reverts in `EDSD`
   (`InsufficientFreeBalance`), inside the bridge call.
-- **EDSD paused: bridging out stops** (`EnforcedPause`).
-- **EDSD paused when a deposit from L1 lands:** the transfer out of the escrow reverts, the
+- **USDvf paused: bridging out stops** (`EnforcedPause`).
+- **USDvf paused when a deposit from L1 lands:** the transfer out of the escrow reverts, the
   `L2CrossDomainMessenger` records the message as failed, and anyone can replay it after the
   unpause by calling `relayMessage` on the L2 messenger with the same six arguments. Nothing
-  is lost; the EDSD waits in the escrow.
+  is lost; the USDvf waits in the escrow.
 - **L1EDSD paused when a withdrawal is finalized:** the mint reverts, the
   `L1CrossDomainMessenger` records the message as failed, same replay after the unpause.
 - **L1EDSD paused:** bridging back cannot start (the burn reverts on L1).
@@ -47,7 +47,7 @@ The L1 `OptimismMintableERC20Factory` can create the L1 representation with 6 de
 and in current releases). **Recommended: the custom `L1EDSD`, not the factory token**, because:
 
 - the factory token has no pause and no admin at all. A dollar token on Ethereum that nobody
-  can stop during an incident on L2 (a compromised controller minting free EDSD and bridging it
+  can stop during an incident on L2 (a compromised controller minting free USDvf and bridging it
   out) was not acceptable under D-17 (multisig + pause);
 - the factory token gives Permit2 an unlimited allowance over every holder's balance
   (`allowance()` returns `type(uint256).max` for the Permit2 address). `L1EDSD` does not;
@@ -61,34 +61,34 @@ custom token has to be listed (token list entry naming both addresses).
 
 - L1EDSD has no redemption. **To redeem, bridge back to EDMA L2, then `EDSD.requestRedemption`.**
   KYC stays where it is: off-chain, at redemption (D-22).
-- Holding and transferring L1EDSD is unrestricted, exactly as free EDSD on L2. There is **no
-  blocklist or freeze of a single holder** in EDSD today, so there is nothing of that kind to
-  bypass through Ethereum. If one is ever added to EDSD, it must be added to `L1EDSD` as well
+- Holding and transferring L1EDSD is unrestricted, exactly as free USDvf on L2. There is **no
+  blocklist or freeze of a single holder** in USDvf today, so there is nothing of that kind to
+  bypass through Ethereum. If one is ever added to USDvf, it must be added to `L1EDSD` as well
   (a new L1 token), and a frozen L2 holder who had already bridged out would be beyond it.
-- The optional holder-verifier hook of EDSD is checked only in `requestRedemption`. It does not
+- The optional holder-verifier hook of USDvf is checked only in `requestRedemption`. It does not
   apply to transfers, and so not to bridging, in either direction.
-- For reserves and legal: bridging does not mint or burn EDSD. **EDSD total supply on L2 is the
-  whole supply**; the part that circulates on Ethereum is the EDSD held by the
+- For reserves and legal: bridging does not mint or burn USDvf. **USDvf total supply on L2 is the
+  whole supply**; the part that circulates on Ethereum is the USDvf held by the
   `L2StandardBridge` for the pair, `L2StandardBridge.deposits(EDSD, L1EDSD)`, and equals
   `L1EDSD.totalSupply()` once every message in transit has been delivered. Reserves back
   `EDSD.totalSupply()`; L1EDSD must never be added to it.
-- The escrowed EDSD cannot be redeemed, reclaimed or moved by any EDMA role. It can be released
+- The escrowed USDvf cannot be redeemed, reclaimed or moved by any EDMA role. It can be released
   only by the L2 bridge on a message from the L1 bridge. It follows that the L1 supply is as
   trustworthy as the rollup's bridge contracts and the key that can upgrade them.
 
-### Hazards of the standard bridge (not specific to EDSD; integrators must know)
+### Hazards of the standard bridge (not specific to USDvf; integrators must know)
 
 - **A wrong `_remoteToken` on L2 strands the funds.** For a native token the L2 bridge does not
-  check the L1 address the user passes. EDSD bridged out with any address other than L1EDSD is
+  check the L1 address the user passes. USDvf bridged out with any address other than L1EDSD is
   escrowed under another pair and can never be released. Always pass the published L1EDSD address.
-- **Bridging back to an address EDSD refuses** (the EDSD contract itself, or the zero address)
+- **Bridging back to an address `EDSD` refuses** (the EDSD contract itself, or the zero address)
   burns the L1EDSD and can never land on L2. Bridging out to the zero address likewise can
   never be minted on L1. The bridge checks no recipient.
-- `L2StandardBridge.withdraw` / `withdrawTo` (the legacy functions) do **not** work for EDSD;
+- `L2StandardBridge.withdraw` / `withdrawTo` (the legacy functions) do **not** work for USDvf;
   use `bridgeERC20` / `bridgeERC20To`.
 - `bridgeERC20` is refused when called by a contract; contracts and Safes use `bridgeERC20To`.
-- Anyone can create another L1 token whose remote is EDSD. It has its own escrow account in the
-  bridge and cannot touch L1EDSD's; it is simply not EDSD. Publish the one address.
+- Anyone can create another L1 token whose remote is `EDSD`. It has its own escrow account in the
+  bridge and cannot touch L1EDSD's; it is simply not USDvf. Publish the one address.
 - Use a `minGasLimit` of 200,000 for both directions (on the devnet the L1 bridge's finalize
   call, including the first mint to an address, used 93,999 gas).
 
@@ -170,12 +170,12 @@ native where they must be), deploys, reads everything back, and writes
 | `L1_STANDARD_BRIDGE` | both | The rollup's `L1StandardBridge` **proxy** on L1. Required. |
 | `EDMA_L1_DEPLOYER_KEY` | both | Pays on L1. Required on a public network (local: dev account `BRIDGE_DEV_INDEX`, default 27). |
 | `BRIDGE_L2_DEPLOYER_KEY` | EDM | Pays on L2. Same rule. |
-| `EDSD_ADDRESS` | EDSD | EDSD on L2 (default: the deployment file of the network). |
-| `L1_EDSD_NAME`, `L1_EDSD_SYMBOL` | EDSD | Name and symbol on Ethereum. Required on a public network (local default: "Bridged EDSD (EDMA L2)" / "bEDSD"). |
-| `ADMIN_ADDRESS` | EDSD | Final default admin of L1EDSD **on Ethereum** (default: the deployer). When it is not the deployer, the deployer is the first admin and starts the two-step hand-over to it; it must call `acceptDefaultAdminTransfer()` on L1 after `ADMIN_DELAY` (printed as STILL TO DO). |
-| `ADMIN_DELAY` | EDSD | Seconds a handover of the admin must wait. |
-| `GUARDIAN_ADDRESS` | EDSD | Gets `PAUSER_ROLE`, granted by the deployer in the same run whoever the admin is. **Required on every network**; must not be the deployer when the admin is handed over. The run fails if L1EDSD ends without this pauser. |
-| `ALLOW_EOA_ADMIN` | EDSD | `1`: accept an admin without code on a public network. |
+| `EDSD_ADDRESS` | USDvf | USDvf on L2 (default: the deployment file of the network). |
+| `L1_EDSD_NAME`, `L1_EDSD_SYMBOL` | USDvf | Name and symbol on Ethereum. Local default (devnet, rehearsal): "USD Verified (bridged)" / "USDvf". Required on a public network, where they must be given explicitly as the owner decided them (spec D-26): `L1_EDSD_NAME="USD Verified (bridged)"`, `L1_EDSD_SYMBOL="USDvf"`. |
+| `ADMIN_ADDRESS` | USDvf | Final default admin of L1EDSD **on Ethereum** (default: the deployer). When it is not the deployer, the deployer is the first admin and starts the two-step hand-over to it; it must call `acceptDefaultAdminTransfer()` on L1 after `ADMIN_DELAY` (printed as STILL TO DO). |
+| `ADMIN_DELAY` | USDvf | Seconds a handover of the admin must wait. |
+| `GUARDIAN_ADDRESS` | USDvf | Gets `PAUSER_ROLE`, granted by the deployer in the same run whoever the admin is. **Required on every network**; must not be the deployer when the admin is handed over. The run fails if L1EDSD ends without this pauser. |
+| `ALLOW_EOA_ADMIN` | USDvf | `1`: accept an admin without code on a public network. |
 | `L1_EDM_ADDRESS` | EDM | EDM on Ethereum. Required on a public network (local: a stand-in is deployed). |
 | `ALLOW_STANDIN_L1_EDM` | EDM | `1`: without `L1_EDM_ADDRESS`, deploy the stand-in L1 EDM on an L1 that is not local but is **not a public Ethereum network** (a private rehearsal L1, e.g. `testnet/`'s anvil chain 7409). Refused on L1 chains 1, 11155111, 17000, 560048 whatever else is set. Read only by `deploy-edm.js` (the main deployment refuses it). |
 | `L2_EDM_NAME`, `L2_EDM_SYMBOL` | EDM | Required on a public network (local default: the L1 token's). |
@@ -208,7 +208,7 @@ admin until it accepts.
 
 **Order on a new network.** (1) the rollup and its bridge exist; (2) `deploy-edm.js` (needs L1
 EDM); (3) the main deployment with `EDM_ADDRESS=<L2EDM>` (BurnReserve's EDM is immutable);
-(4) `deploy-l1-edsd.js` (needs EDSD); (5) publish both L1 addresses; (6) after each buyback
+(4) `deploy-l1-edsd.js` (needs USDvf); (5) publish both L1 addresses; (6) after each buyback
 close, anyone calls `L2EDM.reportBurned(150000)` and relays it.
 
 ## 4. Devnet proof
@@ -218,15 +218,15 @@ close, anyone calls `L2EDM.reportBurned(150000)` and relays it.
 
 Runs against the running devnet's real `L1StandardBridge`, `L2StandardBridge`, messengers and
 portal. It resets and redeploys nothing; it uses dev account #27 for every transaction
-(including the relayer's), borrows 100 EDSD from the devnet treasury (public dev account #5)
-and returns it at the end. Steps: bridge EDSD out and relay; bridge part back; refuse an amount
+(including the relayer's), borrows 100 USDvf from the devnet treasury (public dev account #5)
+and returns it at the end. Steps: bridge USDvf out and relay; bridge part back; refuse an amount
 above the balance; bridge out with L1EDSD paused (the message fails on L1), unpause and replay;
 deploy a stand-in EDM, the ledger and L2EDM, deposit, burn on L2, withdraw, report the counter
 and relay; bridge everything back and return the loan. Results: `<out>/bridge-proof.json`.
 
 The relayer (`script/relay`) handles bridge withdrawals: give it the L2 transaction hash and
 `--l1-messenger`, or use `--all-pending`, which scans three sources — the exporter's events,
-`L2StandardBridge` `ERC20BridgeInitiated` of EDSD (`edsd-bridge`) and `L2EDM` `BurnReported`
+`L2StandardBridge` `ERC20BridgeInitiated` of USDvf (`edsd-bridge`) and `L2EDM` `BurnReported`
 (`edm-burn`) — and labels each message (`script/relay/README.md`, "Sources of `--all-pending`").
 
 **Run of 1 Dec 2026** (devnet L1 chain 900, L2 chain 741; contracts of that run: L1EDSD
@@ -237,21 +237,21 @@ The relayer (`script/relay`) handles bridge withdrawals: give it the L2 transact
 
 | What | Result |
 |---|---|
-| 60 EDSD L2 → L1 through the real bridges and portal | escrowed on L2, 60 L1EDSD minted on L1 after prove + finalize; L1 supply == escrow |
+| 60 USDvf L2 → L1 through the real bridges and portal | escrowed on L2, 60 L1EDSD minted on L1 after prove + finalize; L1 supply == escrow |
 | 25 back L1 → L2 | burned on L1 without allowance, landed on L2 in seconds; supply == escrow == 35 |
-| More than the balance | refused by EDSD inside the bridge's `transferFrom` |
-| 10 out with L1EDSD paused | finalized on L1, `FailedRelayedMessage` (inner revert `EnforcedPause`), nothing minted, 10 EDSD waiting in the L2 escrow; bridging back refused meanwhile |
+| More than the balance | refused by USDvf inside the bridge's `transferFrom` |
+| 10 out with L1EDSD paused | finalized on L1, `FailedRelayedMessage` (inner revert `EnforcedPause`), nothing minted, 10 USDvf waiting in the L2 escrow; bridging back refused meanwhile |
 | Unpause, replay | `relayMessage` on the L1 messenger succeeded; supply == escrow == 45 |
 | EDM: 1,000 deposited, 400 burned on L2, 100 withdrawn, counter reported | L2 supply 500, `totalBurned` 400, L1 escrow 900, ledger `burnedOnL2` 400, `effectiveTotalSupply` 499,999,600, L1 `totalSupply` 500,000,000 |
-| Clean-up | everything bridged back, loan returned; treasury, bridge balance, EDSD supply as before |
+| Clean-up | everything bridged back, loan returned; treasury, bridge balance, USDvf supply as before |
 
 Gas on the real L1 contracts: prove 240,839; finalize 258,627 (the bridge's mint call 93,999);
 replay 146,780; ledger update 70,241 (the reason `MIN_REPORT_GAS_LIMIT` is 150,000; the L2EDM
 of this run was built with 100,000). L1 deposit 617,564–657,419.
 
-Not shown on the devnet: a LOCKED balance offered to the bridge (no locked EDSD existed and
+Not shown on the devnet: a LOCKED balance offered to the bridge (no locked USDvf existed and
 none can be made without a new funded order; covered by `test/bridge/L1EDSD.test.js`), and a
-deposit landing while EDSD is paused (pausing the devnet's EDSD would have stopped the other
+deposit landing while USDvf is paused (pausing the devnet's USDvf would have stopped the other
 users of the devnet; covered by the same test file).
 
 ## 5. Tests
@@ -266,8 +266,8 @@ port of the ERC-20 paths of `StandardBridge` / `L1StandardBridge` / `L2StandardB
 
 ## 6. To be decided by the owner
 
-1. Name and symbol of EDSD on Ethereum (must say it is bridged; suggested "Bridged EDSD (EDMA
-   L2)" / "bEDSD" — plain "EDSD" on L1 would be read as the native token).
+1. Name and symbol of USDvf on Ethereum: **decided 2 Dec 2026** (spec D-26): "USD Verified (bridged)",
+   symbol "USDvf". On a public network give them explicitly (`L1_EDSD_NAME`, `L1_EDSD_SYMBOL`).
 2. Admin (a multisig **on Ethereum**) and guardian of L1EDSD, and the admin delay.
 3. The EDM option (1 as built, or 3 if EDM on Ethereum has a public burn), and the facts about
    L1 EDM listed in section 2.
@@ -279,13 +279,13 @@ port of the ERC-20 paths of `StandardBridge` / `L1StandardBridge` / `L2StandardB
 
 ## 7. What integrators (exchanges, wallets, explorers) need
 
-- EDSD on Ethereum is `L1EDSD` at the published address: 6 decimals, a standard ERC-20, no
+- USDvf on Ethereum is `L1EDSD` at the published address: 6 decimals, a standard ERC-20, no
   permit, pausable. It is redeemable only by bridging back to EDMA L2.
 - Deposit to L2: `L1StandardBridge.bridgeERC20To(L1EDSD, EDSD, to, amount, 200000, "")`; no
   approval. Withdraw from L2: `approve` + `L2StandardBridge.bridgeERC20To(EDSD, L1EDSD, to,
   amount, 200000, "")`, then prove and finalize (the rollup's withdrawal delay applies).
 - Never pass any other remote-token address; never send to the token contracts themselves.
-- Supply: EDSD's supply is `EDSD.totalSupply()` on EDMA L2. `L1EDSD.totalSupply()` is the part
+- Supply: USDvf's supply is `EDSD.totalSupply()` on EDMA L2. `L1EDSD.totalSupply()` is the part
   of it that is on Ethereum, not an addition.
 - EDM on L2 is `L2EDM`. Events: `Mint` / `Burn` are bridge deposits / withdrawals;
   `PermanentBurn` is a real burn. `burn` has two overloads (`burn(uint256)` holder,

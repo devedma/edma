@@ -57,7 +57,7 @@ async function phaseOut(c, d, b, out) {
   out.edmDeposit = { l1Tx: dep.hash, l1Gas: dep.gasUsed, seconds: Math.round((Date.now() - t) / 1000) };
   console.log(`     ✓ 10,000 EDM on L2 after ${out.edmDeposit.seconds} s`);
 
-  console.log("[J2] A buyback with L2EDM: EDSD into the reserve, open, close → EDM burned in supply");
+  console.log("[J2] A buyback with L2EDM: USDvf into the reserve, open, close → EDM burned in supply");
   if ((await c.l2.getBalance(supplier)) < ethers.parseEther("0.005")) {
     await send("L2 gas money for TEST_SUPPLIER", deployerL2.sendTransaction({ to: supplier, value: ethers.parseEther("0.01") }));
   }
@@ -67,12 +67,12 @@ async function phaseOut(c, d, b, out) {
   const reserveHas = await edsd.balanceOf(d.contracts.BurnReserve);
   if (reserveHas < amount) {
     const top = amount - reserveHas;
-    if (free < top + ethers.parseUnits("100", 6)) throw new Error(`the supplier has ${ethers.formatUnits(free, 6)} free EDSD; ${ethers.formatUnits(top, 6)} are needed for the reserve plus 100 for the bridge`);
-    await send(`supplier tops the reserve up with ${ethers.formatUnits(top, 6)} EDSD (fees alone are below the minimum buyback)`, edsd.transfer(d.contracts.BurnReserve, top));
+    if (free < top + ethers.parseUnits("100", 6)) throw new Error(`the supplier has ${ethers.formatUnits(free, 6)} free USDvf; ${ethers.formatUnits(top, 6)} are needed for the reserve plus 100 for the bridge`);
+    await send(`supplier tops the reserve up with ${ethers.formatUnits(top, 6)} USDvf (fees alone are below the minimum buyback)`, edsd.transfer(d.contracts.BurnReserve, top));
   }
   const supplyBefore = await l2Edm.totalSupply();
   const ref = common.id(`rehearsal-buyback:${Date.now()}`);
-  const opened = await send(`openBuyback(${ethers.formatUnits(amount, 6)} EDSD → treasury as off-ramp)`, reserve.openBuyback(amount, c.address("EDMA_TREASURY"), ref));
+  const opened = await send(`openBuyback(${ethers.formatUnits(amount, 6)} USDvf → treasury as off-ramp)`, reserve.openBuyback(amount, c.address("EDMA_TREASURY"), ref));
   const id = eventsOf(reserve, opened).find((e) => e.name === "BuybackOpened").args.id;
   const edm = await reserve.minEdmFor(amount);
   await send(`approve BurnReserve for ${ethers.formatUnits(edm, 18)} L2EDM`, l2Edm.approve(reserve.target, edm));
@@ -87,13 +87,13 @@ async function phaseOut(c, d, b, out) {
   };
   console.log(`     ✓ ${ethers.formatUnits(ev.args.edmBurned, 18)} EDM burned in supply; L2EDM.totalBurned ${ethers.formatUnits(out.buyback.totalBurned, 18)} (reported so far: ${ethers.formatUnits(out.buyback.lastReportedBurned, 18)}); the keeper reports it`);
 
-  console.log("[I1] EDSD L2→L1: the supplier bridges 100 EDSD to its own L1 address (L2StandardBridge.bridgeERC20To)");
+  console.log("[I1] USDvf L2→L1: the supplier bridges 100 USDvf to its own L1 address (L2StandardBridge.bridgeERC20To)");
   const l2Bridge = new ethers.Contract(PREDEPLOYS.L2StandardBridge, BRIDGE, supplierL2);
   const amt = ethers.parseUnits("100", 6);
-  await send("approve L2StandardBridge for 100 EDSD", edsd.approve(l2Bridge.target, amt));
-  const w = await send("bridgeERC20To(EDSD → L1EDSD, 100)", l2Bridge.bridgeERC20To(d.contracts.EDSD, b.l1Edsd.address, supplier, amt, GAS, "0x"));
+  await send("approve L2StandardBridge for 100 USDvf", edsd.approve(l2Bridge.target, amt));
+  const w = await send("bridgeERC20To(USDvf → L1EDSD, 100)", l2Bridge.bridgeERC20To(d.contracts.EDSD, b.l1Edsd.address, supplier, amt, GAS, "0x"));
   out.edsdOut = { l2Tx: w.hash, l2Gas: w.gasUsed, amount: amt, escrow: await l2Bridge.deposits(d.contracts.EDSD, b.l1Edsd.address) };
-  console.log(`     ✓ withdrawal initiated (L2 tx ${w.hash}); EDSD held by the L2 bridge for L1EDSD: ${ethers.formatUnits(out.edsdOut.escrow, 6)}`);
+  console.log(`     ✓ withdrawal initiated (L2 tx ${w.hash}); USDvf held by the L2 bridge for L1EDSD: ${ethers.formatUnits(out.edsdOut.escrow, 6)}`);
 }
 
 async function phaseBack(c, d, b, out) {
@@ -108,17 +108,17 @@ async function phaseBack(c, d, b, out) {
   if ((await c.l1.getBalance(supplier)) < ethers.parseEther("0.01")) {
     await send("L1 gas money for TEST_SUPPLIER", c.wallet("EDMA_DEPLOYER", c.l1).sendTransaction({ to: supplier, value: ethers.parseEther("0.05") }));
   }
-  console.log("[I3] 40 L1EDSD back L1→L2 (L1StandardBridge.bridgeERC20To; the bridge burns L1EDSD, the L2 bridge releases EDSD)");
+  console.log("[I3] 40 L1EDSD back L1→L2 (L1StandardBridge.bridgeERC20To; the bridge burns L1EDSD, the L2 bridge releases USDvf)");
   const back = ethers.parseUnits("40", 6);
   const before = await edsd.balanceOf(supplier);
   const l1Bridge = new ethers.Contract(c.l1Addresses.L1StandardBridgeProxy, BRIDGE, supplierL1);
-  const r = await send("bridgeERC20To(L1EDSD → EDSD, 40)", l1Bridge.bridgeERC20To(b.l1Edsd.address, d.contracts.EDSD, supplier, back, GAS, "0x"));
+  const r = await send("bridgeERC20To(L1EDSD → USDvf, 40)", l1Bridge.bridgeERC20To(b.l1Edsd.address, d.contracts.EDSD, supplier, back, GAS, "0x"));
   const t = Date.now();
-  await waitFor("the EDSD deposit on L2", async () => (await edsd.balanceOf(supplier)) >= before + back, { timeout: 240 });
+  await waitFor("the USDvf deposit on L2", async () => (await edsd.balanceOf(supplier)) >= before + back, { timeout: 240 });
   const supply = await l1Edsd.totalSupply(), escrow = await l2Bridge.deposits(d.contracts.EDSD, b.l1Edsd.address);
   if (supply !== escrow) throw new Error(`L1EDSD supply ${supply} differs from the L2 escrow ${escrow}`);
   out.edsdBack = { l1Tx: r.hash, l1Gas: r.gasUsed, amount: back, seconds: Math.round((Date.now() - t) / 1000), l1EdsdSupply: supply, escrow };
-  console.log(`     ✓ 40 EDSD back on L2 after ${out.edsdBack.seconds} s; L1EDSD supply ${ethers.formatUnits(supply, 6)} = L2 escrow ${ethers.formatUnits(escrow, 6)}`);
+  console.log(`     ✓ 40 USDvf back on L2 after ${out.edsdBack.seconds} s; L1EDSD supply ${ethers.formatUnits(supply, 6)} = L2 escrow ${ethers.formatUnits(escrow, 6)}`);
 }
 
 async function main() {

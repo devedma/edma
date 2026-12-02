@@ -107,7 +107,7 @@ function billOfLadingFactHash(bl) {
 function normalizeBillOfLading(bl) {
     return { blId: bl.blId, containerIds: sortedSet(bl.containerIds), voyageId: bl.voyageId };
 }
-/** PoV subject and EDSD lock id of a milestone: `keccak256(abi.encode(orderId, milestoneId))`. */
+/** PoV subject and USDvf lock id of a milestone: `keccak256(abi.encode(orderId, milestoneId))`. */
 function subjectOf(orderId, milestoneId) {
     return ethers_1.ethers.keccak256(coder.encode(["bytes32", "bytes32"], [orderId, milestoneId]));
 }
@@ -437,7 +437,7 @@ function assertCanonicalSerial(serial, maxLength = exports.MAX_SERIAL_LENGTH) {
 }
 // ─── Burn reserve ─────────────────────────────────────────────────────────────
 /**
- * Implied purchase price of a buyback: EDSD (6 decimals) per 1 EDM (18 decimals), scaled by
+ * Implied purchase price of a buyback: USDvf (6 decimals) per 1 EDM (18 decimals), scaled by
  * 1e18, i.e. `edsdAmount × 1e30 / edmAmount` rounded down. Equals `BurnReserve.impliedPrice`.
  */
 function impliedPrice(edsdAmount, edmAmount) {
@@ -446,8 +446,8 @@ function impliedPrice(edsdAmount, edmAmount) {
     return (edsdAmount * 10n ** 30n) / edmAmount;
 }
 /**
- * Least EDM (18 decimals) a close must declare for `edsdAmount` EDSD (6 decimals) under a price
- * bound of `minEdmPerEdsd` EDM base units per whole EDSD: `ceil(edsdAmount × minEdmPerEdsd / 1e6)`.
+ * Least EDM (18 decimals) a close must declare for `edsdAmount` USDvf (6 decimals) under a price
+ * bound of `minEdmPerEdsd` EDM base units per whole USDvf: `ceil(edsdAmount × minEdmPerEdsd / 1e6)`.
  * Equals `BurnReserve.minEdmFor` with that bound in force.
  */
 function minEdmFor(edsdAmount, minEdmPerEdsd) {

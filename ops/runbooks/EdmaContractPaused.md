@@ -33,7 +33,7 @@ See the table in `emergency-pause.md`: what stops and what keeps working per con
 - Done by an address that should not hold PAUSER_ROLE: an unlisted role holder exists —
   `routine-weekly-checks.md` item 2; revoke it (Safe) and investigate how it was granted (Safe
   compromise? `emergency-admin-safe.md`).
-- L1EDSD paused: withdrawals of EDSD finalized meanwhile fail and must be replayed after the
+- L1EDSD paused: withdrawals of USDvf finalized meanwhile fail and must be replayed after the
   unpause (`emergency-stuck-funds.md` §2; `KeeperBridgeAlert.md`).
 
 ## Verify

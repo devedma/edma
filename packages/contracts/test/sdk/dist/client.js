@@ -25,7 +25,7 @@ const signer_1 = require("./signer");
 const types_1 = require("./types");
 class EdmaClient {
     /**
-     * @param addresses TradeSettlement, PoVGate and EDSD (and optionally the FeeRouter)
+     * @param addresses TradeSettlement, PoVGate and the EDSD contract (and optionally the FeeRouter)
      * @param runner    a Provider (read-only client) or a Signer connected to a provider
      */
     constructor(addresses, runner) {
@@ -48,7 +48,7 @@ class EdmaClient {
         if (addresses.feeRouter)
             this.useFeeRouter(addresses.feeRouter);
     }
-    /** Build a client from the TradeSettlement address alone; gate, EDSD and fee router are read from it. */
+    /** Build a client from the TradeSettlement address alone; gate, EDSD contract and fee router are read from it. */
     static async connect(settlementAddress, runner) {
         const settlement = (0, base_1.contractOf)("TradeSettlement", settlementAddress, runner);
         const [gate, edsd, feeRouter] = await Promise.all([settlement.gate(), settlement.edsd(), settlement.feeRouter()]);
@@ -162,7 +162,7 @@ class EdmaClient {
         return this.cachedChainId;
     }
     // ─── Reads: EDSD ────────────────────────────────────────────────────────────
-    /** EDSD balances of a holder: total, locked and free (`total = locked + free`). */
+    /** USDvf balances of a holder: total, locked and free (`total = locked + free`). */
     async balancesOf(holder) {
         const [total, locked] = (await Promise.all([
             this.readEdsd("balanceOf", holder),
@@ -184,14 +184,14 @@ class EdmaClient {
         return this.readEdsd("lockedByController", controller);
     }
     /**
-     * True once EDSD's admin used `reclaimFor` on `controller` (default: this TradeSettlement):
+     * True once the admin of the EDSD contract used `reclaimFor` on `controller` (default: this TradeSettlement):
      * CONTROLLER_ROLE can never be granted to it again (`ControllerRetired`).
      */
     async isRetiredController(controller = this.addresses.settlement) {
         return this.readEdsd("isRetiredController", controller);
     }
     /**
-     * A lock by its id. EDSD locks are per controller: `controller` is the contract that minted
+     * A lock by its id. USDvf locks are per controller: `controller` is the contract that minted
      * the lock and defaults to this TradeSettlement. All zero (state NONE, controller zero) when
      * that controller never minted the id — in particular for an id only another controller used.
      */
@@ -213,7 +213,7 @@ class EdmaClient {
     // ─── Reads: pause state ─────────────────────────────────────────────────────
     /**
      * Which of the three contracts a settlement goes through are paused. `settle` reverts while
-     * any of them is: `EnforcedPause` (TradeSettlement or EDSD) or `GatePaused` (the gate).
+     * any of them is: `EnforcedPause` (TradeSettlement or the EDSD contract) or `GatePaused` (the gate).
      */
     async pauseState() {
         const [settlement, edsd, gate] = await Promise.all([
@@ -298,7 +298,7 @@ class EdmaClient {
         return { fixed: r.fixed_, rateBps: Number(r.rateBps), cumulativeCapBps: Number(r.cumulativeCapBps) };
     }
     /**
-     * The most the fee of one milestone can be (EDSD base units), fixed at funding; zero until the
+     * The most the fee of one milestone can be (USDvf base units), fixed at funding; zero until the
      * order is funded and for an unknown milestone.
      */
     async trancheFeeCapOf(orderId, milestoneId) {
@@ -380,19 +380,19 @@ class EdmaClient {
         return this.write("createOrder", orderId, supplier, corridorId, totalValue, milestones);
     }
     /**
-     * Operator: record that the buyer's funds arrived; mints the order as locked EDSD and fixes
+     * Operator: record that the buyer's funds arrived; mints the order as locked USDvf and fixes
      * the order's fee terms (event `OrderFeeTermsFixed`; read them back with `feeTermsOf`).
      */
     async fundOrder(orderId, paymentRef) {
         return this.write("fundOrder", orderId, paymentRef);
     }
     /**
-     * Verify the evidence of a milestone and, on PASS, release its EDSD — ONE transaction.
+     * Verify the evidence of a milestone and, on PASS, release its USDvf — ONE transaction.
      * A rejected claim does not revert: the transaction is mined, the rejection is recorded
      * on-chain, and this returns `settled: false` with the outcome, its E_* reason and a sentence
      * explaining it. It does revert (an `EdmaRevertError`) for caller errors — unknown order or
      * milestone, milestone already settled or cancelled, order cancelled — and while
-     * TradeSettlement, EDSD or the gate is paused.
+     * TradeSettlement, the EDSD contract or the gate is paused.
      */
     async settle(orderId, milestoneId, povHash, factHash, attestations) {
         const tx = await this.write("settle", orderId, milestoneId, povHash, factHash, attestations);
@@ -427,7 +427,7 @@ class EdmaClient {
      * `settle` itself returns only the outcome (the reason goes into events, which a simulation
      * does not have). The reason is derived, at the same block, the way the contract derives it:
      *   - order not FUNDED → E_ORDER_NOT_FUNDED; milestone frozen → E_MILESTONE_FROZEN; the
-     *     milestone's EDSD lock RECLAIMED (`EDSD.reclaimFor`) → E_LOCK_RECLAIMED
+     *     milestone's USDvf lock RECLAIMED (`EDSD.reclaimFor`) → E_LOCK_RECLAIMED
      *     (TradeSettlement answers these itself, before asking the gate);
      *   - otherwise the claim TradeSettlement would build is sent to `PoVGate.verify` in an
      *     `eth_call` made AS the TradeSettlement contract (`from` = its address), which returns
@@ -484,7 +484,7 @@ class EdmaClient {
             blockNumber,
         };
     }
-    /** Operator: cancel one PENDING milestone of a FUNDED order (its locked EDSD is burned). Works while paused. */
+    /** Operator: cancel one PENDING milestone of a FUNDED order (its locked USDvf is burned). Works while paused. */
     async cancelMilestone(orderId, milestoneId, refundRef) {
         return this.write("cancelMilestone", orderId, milestoneId, refundRef);
     }
@@ -498,8 +498,8 @@ class EdmaClient {
     }
     /**
      * Default admin: set the recipient of the treasury half of every fee (not the zero address,
-     * not the EDSD contract). It must not be the supplier of an open order: EDSD refuses a fee
-     * paid to the lock's holder (`FeeRecipientIsHolder`), so that supplier's milestones could not settle.
+     * not the EDSD contract). It must not be the supplier of an open order: the EDSD contract
+     * refuses a fee paid to the lock's holder (`FeeRecipientIsHolder`), so that supplier's milestones could not settle.
      */
     async setTreasury(treasury) {
         return this.write("setTreasury", treasury);
@@ -517,11 +517,11 @@ class EdmaClient {
         return this.write("unpause");
     }
     // ─── Writes: EDSD ───────────────────────────────────────────────────────────
-    /** Holder: transfer free EDSD. */
+    /** Holder: transfer free USDvf. */
     async transfer(to, amount) {
         return this.writeEdsd("transfer", to, amount);
     }
-    /** Holder: ask to redeem free EDSD. The amount is escrowed until the redemption is settled or rejected. */
+    /** Holder: ask to redeem free USDvf. The amount is escrowed until the redemption is settled or rejected. */
     async requestRedemption(amount, payoutRef) {
         const tx = await this.writeEdsd("requestRedemption", amount, payoutRef);
         const event = (0, decode_1.findEvent)(tx.events, "RedemptionRequested", "EDSD");
@@ -529,29 +529,29 @@ class EdmaClient {
             throw new Error(`requestRedemption: transaction ${tx.txHash} has no RedemptionRequested event`);
         return { ...tx, redemptionId: event.args.redemptionId };
     }
-    /** REDEEMER_ROLE: the payout was made; burn the escrowed EDSD. */
+    /** REDEEMER_ROLE: the payout was made; burn the escrowed USDvf. */
     async settleRedemption(redemptionId) {
         return this.writeEdsd("settleRedemption", redemptionId);
     }
-    /** REDEEMER_ROLE: the payout cannot be made; return the escrowed EDSD. Works while EDSD is paused. */
+    /** REDEEMER_ROLE: the payout cannot be made; return the escrowed USDvf. Works while USDvf is paused. */
     async rejectRedemption(redemptionId, reason) {
         return this.writeEdsd("rejectRedemption", redemptionId, reason);
     }
     /**
-     * Default admin of EDSD: burn the LOCKED lock (`controller`, `lockId`) of a controller that
+     * Default admin of the EDSD contract: burn the LOCKED lock (`controller`, `lockId`) of a controller that
      * no longer holds CONTROLLER_ROLE — the way to unwind the locks a retired settlement contract
-     * left behind (same effect and event as the controller's own reclaim; works while EDSD is
+     * left behind (same effect and event as the controller's own reclaim; works while USDvf is
      * paused). Reverts `ControllerStillActive` while `controller` holds the role. `refundRef`
      * is the reference of the off-chain refund (non-zero).
      */
     async reclaimFor(controller, lockId, refundRef) {
         return this.writeEdsd("reclaimFor", controller, lockId, refundRef);
     }
-    /** PAUSER_ROLE: stop every EDSD movement except reclaim, reclaimFor and rejectRedemption. */
+    /** PAUSER_ROLE: stop every USDvf movement except reclaim, reclaimFor and rejectRedemption. */
     async pauseEdsd() {
         return this.writeEdsd("pause");
     }
-    /** Default admin only: resume EDSD. */
+    /** Default admin only: resume USDvf. */
     async unpauseEdsd() {
         return this.writeEdsd("unpause");
     }

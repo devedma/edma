@@ -25,7 +25,7 @@ took "$T" "07b-smoke-energy"; T=$(t0)
 say "7 H. smoke-max.js (16 attestors)"
 node_net -- smoke/smoke-max.js
 took "$T" "07c-smoke-max"; T=$(t0)
-say "7 J/I. smoke-bridge.js out (EDM in, buyback burn, EDSD out)"
+say "7 J/I. smoke-bridge.js out (EDM in, buyback burn, USDvf out)"
 node_net -- smoke/smoke-bridge.js out
 took "$T" "07d-smoke-bridge-out"; T=$(t0)
 
@@ -44,7 +44,7 @@ unset EDMA_KEEPER_KEY
 sleep 5
 docker logs "$KEEPER_NAME" 2>&1 | head -12 | cut -c1-220
 
-say "7 R. script/relay/relay.js on op-contracts v9: exports and the EDSD withdrawal → prove → finalize → verify"
+say "7 R. script/relay/relay.js on op-contracts v9: exports and the USDvf withdrawal → prove → finalize → verify"
 step_begin relay
 export EDMA_L1_RELAYER_KEY; EDMA_L1_RELAYER_KEY="$(key_of RELAYER)"
 : > "$RUN_DIR/smoke/relay-output.txt"
@@ -68,7 +68,7 @@ $relayed || { tail -30 "$RUN_DIR/smoke/relay-output.txt" | cut -c1-240 >&2; die 
 grep -E "L1 contracts|Stage|super-root|✓ (proved|finalized)|RelayedMessage|gas used|isKnown|storedStatus|Bridge|L1EDSD|total  |all .* withdrawal" "$RUN_DIR/smoke/relay-output.txt" | cut -c12-220
 took "$T" "07e-relay"; T=$(t0)
 
-say "7 I. smoke-bridge.js back (L1EDSD → EDSD)"
+say "7 I. smoke-bridge.js back (USDvf: L1EDSD → L2)"
 node_net -- smoke/smoke-bridge.js back
 took "$T" "07f-smoke-bridge-back"; T=$(t0)
 
@@ -92,4 +92,4 @@ step_end smoke
 say "7 gas. L1 gas of every relayed message type against its floor"
 node_net -- smoke/message-gas.js | tee "$RUN_DIR/smoke/message-gas.txt" || echo "   (message gas report failed; the smoke test itself passed)"
 echo
-echo "SMOKE TEST PASSED: trade, energy, 16-attestor export, EDSD both ways with L1EDSD, L2EDM burn reported to L1, revocation by the keeper."
+echo "SMOKE TEST PASSED: trade, energy, 16-attestor export, USDvf both ways with L1EDSD, L2EDM burn reported to L1, revocation by the keeper."

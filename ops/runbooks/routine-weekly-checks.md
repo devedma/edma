@@ -24,11 +24,11 @@ too), 3 = a chain read failed. Other networks, and keeping the keys in an `expec
 | 1 wiring, pending hand-overs | yes (`verifyWiring` on the expected deployment) | — |
 | 2 extra role holders | yes (the `RoleGranted` / `RoleRevoked` scan of `verify-deployment`, L2 and L1EDSD; registry powers) | — |
 | 3 pauses | yes, including `L1EDSD.paused()` | — |
-| 4 EDSD supply | the on-chain identities, stranded controllers, `L1EDSD.totalSupply()` ≤ L2 escrow, L1 EDM escrow ≥ `L2EDM.totalSupply()` + `L2EDM.totalBurned()` | reconciliation of `EDSD.totalSupply()` with the bank |
+| 4 USDvf supply | the on-chain identities, stranded controllers, `L1EDSD.totalSupply()` ≤ L2 escrow, L1 EDM escrow ≥ `L2EDM.totalSupply()` + `L2EDM.totalBurned()` | reconciliation of `EDSD.totalSupply()` with the bank |
 | 5 BurnReserve | yes, plus the period allowance (warning when below the smallest buyback) | — |
 | 6 energy | yes | — |
 | 7 exports, burn ledger | yes (a status sent and not delivered is a warning for `--delivery-grace-days`, default 8, then a finding) | — |
-| 8 balances | guardian ≥ 0.05, operator ≥ 0.1, redeemer ≥ 0.05 ETH on L2 by default; batcher, proposer, keeper, relayer only when named with `--key` | whether a week of spend is covered (`testnet/README.md` §8); treasury EDSD as expected |
+| 8 balances | guardian ≥ 0.05, operator ≥ 0.1, redeemer ≥ 0.05 ETH on L2 by default; batcher, proposer, keeper, relayer only when named with `--key` | whether a week of spend is covered (`testnet/README.md` §8); treasury USDvf as expected |
 | 9 keeper and relayer health | no (no chain state) | keeper: the monitoring alerts `KeeperDown.md`, `KeeperDegraded.md`, `KeeperExportStuck.md`, `KeeperRevocationStuck.md`, `KeeperBudgetRefusing.md`, `KeeperBalanceLow.md`; relayer: its last scheduled run's exit code (no alert), `OperationalAccountBalanceLow.md` |
 | 10 chain heads, disk, clock | no | the monitoring alerts: heads `SequencerStopped.md`, `SafeHeadNotAdvancing.md`, `FinalizedHeadNotAdvancing.md`, `L1HeadStale.md`; disk `DiskFilling.md`, `DiskAlmostFull.md`; clock `ClockSkew.md` — confirm none fired during the week and none is silenced |
 
@@ -43,8 +43,8 @@ The list, item by item (what the tool reads; by hand with `cast call` if the too
 3. **Pauses.** `PoVGate.paused()`, `EDSD.paused()`, `TradeSettlement.paused()`,
    `EnergyApplication.paused()`, `BurnReserve.paused()`, `L1EDSD.paused()` all false unless an
    incident is open (`EdmaContractPaused.md`).
-4. **EDSD supply.** Sum of `EDSD.lockedByController(<c>)` over listed controllers =
-   `EDSD.totalLocked()` ≤ `EDSD.totalSupply()`; `EDSD.pendingRedemptions()` = EDSD balance of the
+4. **USDvf supply.** Sum of `EDSD.lockedByController(<c>)` over listed controllers =
+   `EDSD.totalLocked()` ≤ `EDSD.totalSupply()`; `EDSD.pendingRedemptions()` = USDvf balance of the
    EDSD contract; `EDSD.totalSupply()` reconciled with the bank (funded orders minus releases
    redeemed …) — off-chain. On L1: `L1EDSD.totalSupply()` ≤ `L2StandardBridge.deposits(<EDSD>, <L1EDSD>)`.
 5. **BurnReserve accounting.** `BurnReserve.totalEdsdReceived()` = reserve balance +
@@ -56,7 +56,7 @@ The list, item by item (what the tool reads; by hand with `cast call` if the too
    records `PoVMirror.storedStatusOf` = gate status (else: sent, not delivered — fine for ~7 days).
    `L1EDMBurnLedger.burnedOnL2()` close to `L2EDM.totalBurned()` (lags by one relayed report).
 8. **Balances.** batcher, proposer, keeper (L1 and L2), relayer: at least a week of spend
-   (`testnet/README.md` §8). Treasury EDSD as expected.
+   (`testnet/README.md` §8). Treasury USDvf as expected.
 9. **Keeper and relayer health.** keeper `/healthz` ok; no message older than the withdrawal path
    plus a margin; the relayer's last scheduled run exited 0 or 3.
 10. **Chain.** safe and finalized heads advancing; disk below 70 %; clock offset below 1 s.
@@ -67,7 +67,7 @@ Record the result (date, findings, actions) in the operations log.
 
 The monitoring alerts on two supply identities only, both across the bridge
 (`EdmaBridgeSupplyInvariantViolated.md`, `EdmaBurnLedgerInvariantViolated.md`). The identities
-inside EDSD, BurnReserve and the energy application are checked here, weekly. A failed one is
+inside `EDSD`, `BurnReserve` and the energy application are checked here, weekly. A failed one is
 **SEV-1**: the on-call engineer pauses, the incident lead decides.
 **Drill:** `test/ops/06-weekly-checks.drill.test.js` — "weekly checks: a controller revoked with locks open"
 (the controller check), `test/ops/03-key-compromise.drill.test.js` — "operator compromise: what the stolen key can do"
@@ -79,17 +79,17 @@ inside EDSD, BurnReserve and the energy application are checked here, weekly. A 
 2. **Pause the money** (guardian): `EDSD.pause()` (`emergency-pause.md`).
 3. Find the cause:
    - sum of `EDSD.lockedByController(<c>)` ≠ `EDSD.totalLocked()`: list `RoleGranted(CONTROLLER_ROLE)`
-     of EDSD (`script/ops/run.sh verify-deployment` lists every holder, `weekly-checks` every
-     stranded controller) — an unknown controller means the EDSD admin was compromised
+     of `EDSD` (`script/ops/run.sh verify-deployment` lists every holder, `weekly-checks` every
+     stranded controller) — an unknown controller means the `EDSD` admin was compromised
      (`emergency-admin-safe.md`); a known contract that lost the role means
      `emergency-retired-controller.md`;
-   - `EDSD.pendingRedemptions()` ≠ the EDSD balance of the EDSD contract: list `RedemptionRequested`,
+   - `EDSD.pendingRedemptions()` ≠ the USDvf balance of the EDSD contract: list `RedemptionRequested`,
      `RedemptionSettled`, `RedemptionRejected` since the last good reading;
-   - `EDSD.totalSupply()` above what the bank holds for funded orders and free EDSD: `OrderFunded`
+   - `EDSD.totalSupply()` above what the bank holds for funded orders and free USDvf: `OrderFunded`
      events vs. bank receipts → fake funding (`emergency-operator-compromise.md`);
    - a BurnReserve identity (item 5) or the energy identity (item 6): the events of that contract
      since the last good reading; an operator action nobody ordered → `emergency-operator-compromise.md`.
 4. Unpause only after the identity holds again and the incident lead agrees
-   (`script/ops/run.sh unpause-all` refuses EDSD while it does not: precondition U4,
+   (`script/ops/run.sh unpause-all` refuses `EDSD` while it does not: precondition U4,
    `emergency-pause.md`). Do not "fix" the
    numbers by minting or burning to match.

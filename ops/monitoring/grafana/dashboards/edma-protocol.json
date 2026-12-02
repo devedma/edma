@@ -1,7 +1,7 @@
 {
   "uid": "edma-protocol",
   "title": "EDMA · Protocol",
-  "description": "PoV records, trade orders, EDSD, burns and bridge supply, read from the chain by the EDMA chain exporter.",
+  "description": "PoV records, trade orders, USDvf, burns and bridge supply, read from the chain by the EDMA chain exporter.",
   "tags": [
     "edma"
   ],
@@ -414,7 +414,7 @@
     {
       "id": 8,
       "type": "timeseries",
-      "title": "EDSD (tokens)",
+      "title": "USDvf (tokens)",
       "gridPos": {
         "x": 12,
         "y": 4,
@@ -447,7 +447,7 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "suffix: USDvf"
         },
         "overrides": []
       },
@@ -466,7 +466,7 @@
     {
       "id": 9,
       "type": "timeseries",
-      "title": "Bridge: L1EDSD supply vs EDSD escrow on L2",
+      "title": "Bridge: USDvf (bridged) supply on Ethereum vs USDvf escrow on L2",
       "gridPos": {
         "x": 0,
         "y": 12,
@@ -485,7 +485,7 @@
           },
           "refId": "A",
           "expr": "edma_bridge_l1edsd_supply",
-          "legendFormat": "L1EDSD supply"
+          "legendFormat": "USDvf (bridged) supply"
         },
         {
           "datasource": {
@@ -499,7 +499,7 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "short"
+          "unit": "suffix: USDvf"
         },
         "overrides": []
       },

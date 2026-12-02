@@ -50,7 +50,7 @@ async function deployBridgeFixture() {
   await edsd.connect(admin).grantRole(await edsd.REDEEMER_ROLE(), admin.address);
 
   const l1Edsd = await deploy(
-    "L1EDSD", await l1Bridge.getAddress(), await edsd.getAddress(), "Bridged EDSD (EDMA L2)", "bEDSD", admin.address, ADMIN_DELAY
+    "L1EDSD", await l1Bridge.getAddress(), await edsd.getAddress(), "USD Verified (bridged)", "USDvf", admin.address, ADMIN_DELAY
   );
   await l1Edsd.connect(admin).grantRole(await l1Edsd.PAUSER_ROLE(), guardian.address);
 

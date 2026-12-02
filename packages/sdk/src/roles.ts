@@ -21,7 +21,7 @@ export const DEFAULT_ADMIN_ROLE: Hex = ethers.ZeroHash;
 
 /**
  * The named roles of each contract (besides them only DEFAULT_ADMIN_ROLE exists).
- *   EDSD               CONTROLLER_ROLE (mintLocked; release / reclaim of its own locks),
+ *   `EDSD` (USDvf)     CONTROLLER_ROLE (mintLocked; release / reclaim of its own locks),
  *                      REDEEMER_ROLE (settleRedemption, rejectRedemption), PAUSER_ROLE (pause)
  *   TradeSettlement    OPERATOR_ROLE (createOrder, fundOrder, setFrozen, cancelMilestone,
  *                      cancelOrder), PAUSER_ROLE (pause)

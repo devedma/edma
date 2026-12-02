@@ -25,7 +25,7 @@ const ethers_1 = require("ethers");
 exports.L2_STANDARD_BRIDGE = "0x4200000000000000000000000000000000000010";
 exports.L2_CROSS_DOMAIN_MESSENGER = "0x4200000000000000000000000000000000000007";
 exports.L2_TO_L1_MESSAGE_PASSER = "0x4200000000000000000000000000000000000016";
-/** `minGasLimit` script/bridge/README.md recommends for an EDSD or EDM bridge message (both directions). */
+/** `minGasLimit` script/bridge/README.md recommends for a USDvf or EDM bridge message (both directions). */
 exports.DEFAULT_BRIDGE_GAS_LIMIT = 200000;
 /** The ERC-20 part of StandardBridge (both sides), with the legacy events of each side. */
 exports.STANDARD_BRIDGE_ABI = [

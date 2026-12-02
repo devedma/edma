@@ -111,7 +111,7 @@
 //   L2_EDM_NAME, L2_EDM_SYMBOL   of L2EDM (default: the L1 token's; required on a public network)
 //   EDM_BURN_LEDGER              1 / 0: deploy L1EDMBurnLedger and name it in L2EDM (default 1 on
 //                                local chains; required on a public network — fixed for ever)
-//   L1_EDSD_NAME, L1_EDSD_SYMBOL of L1EDSD (default "Bridged EDSD (EDMA L2)" / bEDSD on local chains
+//   L1_EDSD_NAME, L1_EDSD_SYMBOL of L1EDSD (default "USD Verified (bridged)" / USDvf on local chains
 //                                only; required on a public network)
 //   L1_EDSD_ADMIN_ADDRESS        default admin of L1EDSD on L1 (default: ADMIN_ADDRESS, or the L1
 //                                deployer when the deployer stays admin). Public network: must have

@@ -10,7 +10,7 @@ and owner of the affected application(s) — plus anyone (keeper) for the export
 With the key, an attacker can sign claims that the gate accepts as long as the key is ACTIVE in
 the application, not suspended network-wide and — for a shared ("global") fact type — approved
 by the network for it. Every trade milestone uses a global schema (`TradeSettlement` refuses
-local schemas), so a stolen trade key can release a milestone's EDSD **if** it covers every role
+local schemas), so a stolen trade key can release a milestone's USDvf **if** it covers every role
 the milestone's schema requires (one key holds one role; a two-role schema needs two
 organisations). A meter-operator key can mint ETT for its devices up to their maximum power from
 `validFrom` on. A registry key can bind serials and, with a verifier key, issue GRO certificates.
@@ -104,7 +104,7 @@ reported (exit 1): note the decision in the incident log. The reads it makes:
 
 ## What happens to what the key already produced
 
-- **Settled milestones stay settled, the supplier keeps the released EDSD.** There is no on-chain
+- **Settled milestones stay settled, the supplier keeps the released USDvf.** There is no on-chain
   clawback (decision); recovery is off-chain (contract with the supplier, legal).
 - **Minted ETT and certificates stay.** Revoking the record does not burn them (spec §16). A
   certificate can be retired by its holder only.

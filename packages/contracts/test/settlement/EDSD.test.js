@@ -59,8 +59,8 @@ describe("EDSD", function () {
   describe("deployment and metadata", function () {
     it("has name, symbol and 6 decimals, and starts empty", async function () {
       const { edsd } = await loadFixture(deploy);
-      expect(await edsd.name()).to.equal("EDMA Settlement Dollar");
-      expect(await edsd.symbol()).to.equal("EDSD");
+      expect(await edsd.name()).to.equal("USD Verified");
+      expect(await edsd.symbol()).to.equal("USDvf");
       expect(await edsd.decimals()).to.equal(6n);
       expect(await edsd.totalSupply()).to.equal(0n);
       expect(await edsd.totalLocked()).to.equal(0n);

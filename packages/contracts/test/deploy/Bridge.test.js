@@ -139,10 +139,17 @@ describeWithScripts("deploy: the bridge leg (script/lib/bridge.js in deployAll, 
         "deployer", "deployTx", "deployBlock", "guardianTx",
       ]);
       expect(b.edsd).to.include({
-        l2Token: d.contracts.EDSD, l1Token: b.L1EDSD, name: "Bridged EDSD (EDMA L2)", symbol: "bEDSD", decimals: 6,
+        l2Token: d.contracts.EDSD, l1Token: b.L1EDSD, name: "USD Verified (bridged)", symbol: "USDvf", decimals: 6,
         admin: s[10].address, pendingAdmin: null, adminDelay: 0, guardian: s[6].address, guardianGranted: true, deployer: s[10].address,
       });
       expect(b.edsd.pending).to.deep.equal([]);
+      // devnet path, no L1_EDSD_NAME / L1_EDSD_SYMBOL given: the decided defaults (spec D-26), on
+      // chain as in the file; the L2 token has the same symbol
+      expect([B.DEFAULT_L1_EDSD_NAME, B.DEFAULT_L1_EDSD_SYMBOL]).to.deep.equal(["USD Verified (bridged)", "USDvf"]);
+      const l1Token = await ethers.getContractAt("L1EDSD", b.L1EDSD);
+      expect([await l1Token.name(), await l1Token.symbol(), await l1Token.decimals()]).to.deep.equal(["USD Verified (bridged)", "USDvf", 6n]);
+      expect(d.tokens.EDSD).to.deep.equal({ name: "USD Verified", symbol: "USDvf", decimals: 6 });
+      expect(await l1Token.symbol()).to.equal(d.tokens.EDSD.symbol);
       expect(Object.keys(b.edm)).to.deep.equal([
         "l1Token", "l1TokenIsStandIn", "l1TokenHasBurnSelector", "l2Token", "name", "symbol", "decimals", "ledger", "deployedHere",
         "l2Deployer", "l1Deployer", "l2DeployTx", "l2DeployBlock", "ledgerDeployTx", "ledgerSetL2TokenTx", "standInDeployTx",
@@ -315,7 +322,7 @@ describeWithScripts("deploy: the bridge leg (script/lib/bridge.js in deployAll, 
       const token = await (await ethers.getContractFactory("StandInL1EDM")).deploy(1n);
       const plan = await bridgeLib.resolveBridge(hre, await facts(env, 11155111, 7410, {
         l1Bridge: env.addr.l1Bridge, l2Bridge: env.addr.l2Bridge, l1Edm: await token.getAddress(), l2EdmName: "EDMA", l2EdmSymbol: "EDM",
-        withLedger: true, l1EdsdName: "Bridged EDSD", l1EdsdSymbol: "bEDSD",
+        withLedger: true, l1EdsdName: "USD Verified (bridged)", l1EdsdSymbol: "USDvf",
       }));
       expect(plan.refusals).to.deep.equal([]);
       expect(plan).to.include({ local: false, l1ChainId: 11155111, l2ChainId: 7410, deploysEdm: true, l1EdsdAdmin: env.addr.l1Messenger });
@@ -327,7 +334,7 @@ describeWithScripts("deploy: the bridge leg (script/lib/bridge.js in deployAll, 
       const token = await (await ethers.getContractFactory("StandInL1EDM")).deploy(1n);
       const full = {
         l1Bridge: env.addr.l1Bridge, l2Bridge: env.addr.l2Bridge, l1Edm: await token.getAddress(), l2EdmName: "EDMA", l2EdmSymbol: "EDM",
-        withLedger: true, l1EdsdName: "Bridged EDSD", l1EdsdSymbol: "bEDSD",
+        withLedger: true, l1EdsdName: "USD Verified (bridged)", l1EdsdSymbol: "USDvf",
       };
       const refusals = async (change, extra = {}) => {
         const o = { ...full, ...change };
@@ -385,9 +392,9 @@ describeWithScripts("deploy: the bridge leg (script/lib/bridge.js in deployAll, 
       const checks = await lib.verifyWiring(hre, f.deployment, { log: quiet, l1Provider: ethers.provider });
       const labels = checks.map((c) => c.label);
       for (const want of [
-        "L2EDM.remoteToken == EDM on L1", "L2EDM.bridge == L2StandardBridge", "L1EDSD.remoteToken == EDSD on L2", "L1EDSD.bridge == L1StandardBridge",
+        "L2EDM.remoteToken == EDM on L1", "L2EDM.bridge == L2StandardBridge", "L1EDSD.remoteToken == USDvf on L2", "L1EDSD.bridge == L1StandardBridge",
         "L2EDM answers ERC-165 IOptimismMintableERC20 (the bridge mints and burns it)", "L1EDSD answers ERC-165 IOptimismMintableERC20 (the L1 bridge mints and burns it)",
-        "EDSD (L2) does not claim IOptimismMintableERC20 (the bridge escrows it)", "L1EDMBurnLedger.MESSENGER == L1 messenger",
+        "USDvf (L2) does not claim IOptimismMintableERC20 (the bridge escrows it)", "L1EDMBurnLedger.MESSENGER == L1 messenger",
         "L1EDMBurnLedger.l2Token == L2EDM (one-time setter used)", "BurnReserve.edm == L2EDM", "L1EDSD: guardian holds PAUSER_ROLE",
         "L1EDSD.defaultAdmin == its recorded admin", "the L1 messenger's counterpart is this L2's messenger (messages of this rollup only)",
         "BurnReserve.totalEdmSunk == 0 (every EDM burned so far left the supply; the sink path was never taken)",
@@ -406,7 +413,7 @@ describeWithScripts("deploy: the bridge leg (script/lib/bridge.js in deployAll, 
       expect(await failed(edit((b) => { b.edsd.guardianGranted = false; b.edsd.guardianTx = null; b.edsd.pending = ["grantRole"]; })))
         .to.include("L1EDSD: the guardian's PAUSER_ROLE was granted in the deployment");
       expect(await failed(edit((b) => { b.edsd.adminDelay = 60; }))).to.include("L1EDSD.defaultAdminDelay == 60 s");
-      expect(await failed(edit((b) => { b.edsd.symbol = "X"; }))).to.include(`L1EDSD name and symbol are "Bridged EDSD (EDMA L2)" / X`);
+      expect(await failed(edit((b) => { b.edsd.symbol = "X"; }))).to.include(`L1EDSD name and symbol are "USD Verified (bridged)" / X`);
       // a token that is not the L1 EDM of the pairing
       const other = await (await ethers.getContractFactory("StandInL1EDM")).deploy(1n);
       const swapped = await failed(edit((b) => { b.L1EDM = b.edm.l1Token = other.target; }));
@@ -459,13 +466,13 @@ describeWithScripts("deploy: the bridge leg (script/lib/bridge.js in deployAll, 
       const o = bridgeLib.bridgeOptionsFromEnv({
         ...env0, L1_STANDARD_BRIDGE: "0xe37a5595976d66102d0401cecf685713116d1023", L2_STANDARD_BRIDGE: "0x4200000000000000000000000000000000000010",
         L1_EDM_ADDRESS: "0x0000000000000000000000000000000000000ed1", L2_EDM_NAME: "EDMA", L2_EDM_SYMBOL: "EDM", EDM_BURN_LEDGER: "0",
-        L1_EDSD_NAME: "Bridged EDSD", L1_EDSD_SYMBOL: "bEDSD", L1_EDSD_ADMIN_ADDRESS: "0x00000000000000000000000000000000000000a1",
+        L1_EDSD_NAME: "USD Verified (bridged)", L1_EDSD_SYMBOL: "USDvf", L1_EDSD_ADMIN_ADDRESS: "0x00000000000000000000000000000000000000a1",
         L1_EDSD_GUARDIAN_ADDRESS: "0x00000000000000000000000000000000000000b2", L1_EDSD_ADMIN_DELAY: "86400",
       });
       expect(o).to.deep.equal({
         l1Bridge: "0xE37a5595976d66102d0401cecf685713116d1023", l2Bridge: "0x4200000000000000000000000000000000000010",
         l1Edm: ethers.getAddress("0x0000000000000000000000000000000000000ed1"), l2EdmName: "EDMA", l2EdmSymbol: "EDM", withLedger: false,
-        l1EdsdName: "Bridged EDSD", l1EdsdSymbol: "bEDSD", l1EdsdAdmin: ethers.getAddress("0x00000000000000000000000000000000000000a1"),
+        l1EdsdName: "USD Verified (bridged)", l1EdsdSymbol: "USDvf", l1EdsdAdmin: ethers.getAddress("0x00000000000000000000000000000000000000a1"),
         l1EdsdGuardian: ethers.getAddress("0x00000000000000000000000000000000000000b2"), l1EdsdAdminDelay: 86400n,
       });
       const bad = (extra, pattern) => expect(() => bridgeLib.bridgeOptionsFromEnv({ ...env0, L1_STANDARD_BRIDGE: "0xE37a5595976d66102d0401cecf685713116d1023", ...extra })).to.throw(pattern);
@@ -524,7 +531,7 @@ describeWithScripts("deploy: the bridge leg (script/lib/bridge.js in deployAll, 
       // the report: pending until relayed, then the ledger equals the L2 counter
       expect(b.burn.report.reported.raw).to.equal(edmUnits(1000).toString());
       expect(await f.ledger.burnedOnL2()).to.equal(0n);
-      expect(b.toRelay.map((x) => x.what)).to.deep.equal(["EDSD withdrawal to L1EDSD", "L2EDM burn report to L1EDMBurnLedger"]);
+      expect(b.toRelay.map((x) => x.what)).to.deep.equal(["USDvf withdrawal to L1EDSD", "L2EDM burn report to L1EDMBurnLedger"]);
       // relay everything the L2 messenger holds (bridge withdrawal, burn report, five exports)
       const n = Number(await f.l2Messenger.sentCount());
       expect(n).to.equal(7);
@@ -548,7 +555,7 @@ describeWithScripts("deploy: the bridge leg (script/lib/bridge.js in deployAll, 
       expect(await f.edsd.balanceOf(f.l2Bridge.target)).to.equal(usd(5000));
       expect(s.bridge.edsdOut).to.include({ from: recipient, to: recipient, initiatedEvent: true, l1BalanceAtDemoEnd: "0" });
       // locked: refused with EDSD's lock error, the free part alone would have gone
-      const p = s.protections.find((x) => x.name === "locked EDSD bridged to L1");
+      const p = s.protections.find((x) => x.name === "locked USDvf bridged to L1");
       expect(p.kind).to.equal("revert");
       expect(p.revert).to.equal(`InsufficientFreeBalance(${s.order.supplier}, ${p.free}, ${p.attempted})`);
       expect(BigInt(p.locked)).to.equal(usd(30000)); // the DELIVERY tranche

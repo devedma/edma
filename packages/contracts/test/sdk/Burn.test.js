@@ -380,7 +380,7 @@ describe("SDK BurnReserveClient: buyback and burn", function () {
     const declared = cap + cap;
     let check = await as(f.operator).checkCloseBuyback(1n, declared, PURCHASE);
     expect(check).to.include({ ok: false, errorName: "ERC20InsufficientAllowance", edmToBurn: cap, edsdToReturn: h.u(50) });
-    expect(check.reason).to.contain("this close reaches the burn cap: 50.0 EDSD must come back");
+    expect(check.reason).to.contain("this close reaches the burn cap: 50.0 USDvf must come back");
     let e = await revertOf(() => as(f.operator).closeBuyback(1n, declared, PURCHASE));
     expect(e.errorName).to.equal(check.errorName);
     await as(f.operator).approveEdsd(h.u(50));
@@ -470,7 +470,7 @@ describe("SDK BurnReserveClient: buyback and burn", function () {
       await expectOpenBlocked([h.u(100), reserveAddr, REF], "InvalidRecipient");
       await expectOpenBlocked([h.u(100), await f.edsd.getAddress(), REF], "InvalidRecipient");
       await expectOpenBlocked([h.u(100), f.recipient.address, ethers.ZeroHash], "ZeroReference");
-      await expectOpenBlocked([h.u(401), f.recipient.address, REF], "BuybackTooLarge", { contains: "400.0 EDSD" });
+      await expectOpenBlocked([h.u(401), f.recipient.address, REF], "BuybackTooLarge", { contains: "400.0 USDvf" });
 
       // Several problems at once: all are listed, in the contract's order; the first is the revert.
       const many = await expectOpenBlocked([0n, ethers.ZeroAddress, ethers.ZeroHash], "ZeroAmount");
@@ -508,14 +508,14 @@ describe("SDK BurnReserveClient: buyback and burn", function () {
       // 400 of 600 used: 200 more pass, 201 do not.
       expect((await as(f.operator).checkOpenBuyback(h.u(200), f.recipient.address, id("t2"))).ok).to.equal(true);
       const capped = await expectOpenBlocked([h.u(201), f.recipient.address, id("t2")], "PeriodCapExceeded", {
-        contains: "still available: 200.0 EDSD",
+        contains: "still available: 200.0 USDvf",
       });
       expect(capped.simulationError.args).to.deep.equal({ used: h.u(400), requested: h.u(201), cap: PERIOD_CAP });
 
       // With a higher cap the reserve's own balance is the limit: 350 left.
       await as(f.admin).setPeriodLimit(h.u(10_000), PERIOD);
       const short = await expectOpenBlocked([h.u(351), f.recipient.address, id("t2")], "InsufficientReserve", {
-        contains: "the reserve holds 350.0 EDSD",
+        contains: "the reserve holds 350.0 USDvf",
       });
       expect(short.simulationError.args).to.deep.equal({ available: h.u(350), needed: h.u(351) });
 
@@ -532,7 +532,7 @@ describe("SDK BurnReserveClient: buyback and burn", function () {
       // EDSD itself paused: the reserve's own checks pass, the token's transfer does not.
       await f.edsd.connect(f.guardian).pause();
       await expectOpenBlocked([h.u(100), f.recipient.address, id("t3")], "EnforcedPause", {
-        contains: "the EDSD token is paused",
+        contains: "the USDvf token is paused",
       });
     });
 
@@ -543,7 +543,7 @@ describe("SDK BurnReserveClient: buyback and burn", function () {
       expect(min).to.equal(PERIOD_CAP / 64n);
       expect(min).to.equal(await f.reserve.minBuybackAmount());
       const dust = await expectOpenBlocked([min - 1n, f.operator.address, id("dust")], "BuybackTooSmall", {
-        contains: "less than the smallest buyback (9.375 EDSD",
+        contains: "less than the smallest buyback (9.375 USDvf",
       });
       expect(dust.simulationError.args).to.deep.equal({ edsdAmount: min - 1n, min });
       await expectOpenBlocked([1n, f.operator.address, id("dust")], "BuybackTooSmall");
@@ -616,7 +616,7 @@ describe("SDK BurnReserveClient: buyback and burn", function () {
       expect(await reader.withdrawnInPeriod()).to.equal(PERIOD_CAP);
       expect((await reader.totals()).edsdOutstanding).to.equal(0n);
       const blocked = await expectOpenBlocked([h.u(100), f.operator.address, id("x3")], "PeriodCapExceeded", {
-        contains: "used up by buybacks that were opened and then CANCELLED (2: ids 1, 2, 600.0 EDSD)",
+        contains: "used up by buybacks that were opened and then CANCELLED (2: ids 1, 2, 600.0 USDvf)",
       });
       const openedAt = Number((await f.reserve.getBuyback(1n)).openedAt);
       expect(blocked.shutByCancelledBuybacks).to.deep.equal({ ids: [1n, 2n], count: 2, edsd: h.u(600), reopensAt: openedAt + PERIOD + 1 });
@@ -730,7 +730,7 @@ describe("SDK BurnReserveClient: buyback and burn", function () {
       await f.edsd.connect(f.recipient).transfer(f.operator.address, h.u(300));
       await f.edsd.connect(f.guardian).pause();
       const paused = await blocked([1n, id("r")], "EnforcedPause");
-      expect(paused.reason).to.contain("the EDSD token is paused");
+      expect(paused.reason).to.contain("the USDvf token is paused");
       await f.edsd.connect(f.admin).unpause();
       expect((await operator.checkCancelBuyback(1n, id("r"))).ok).to.equal(true);
       await operator.cancelBuyback(1n, id("r"));

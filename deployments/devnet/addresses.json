@@ -2,8 +2,8 @@
   "chainId": 741,
   "network": "edma_devnet",
   "deployer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
-  "deployedAt": "2026-12-01T17:41:16.000Z",
-  "blockNumber": 207,
+  "deployedAt": "2026-12-02T09:12:22.000Z",
+  "blockNumber": 165,
   "contracts": {
     "PoVRegistry": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
     "OneClaimLedger": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
@@ -286,6 +286,13 @@
     "periodLength": 2592000,
     "minEdmPerEdsd": "2000000000000000000"
   },
+  "tokens": {
+    "EDSD": {
+      "name": "USD Verified",
+      "symbol": "USDvf",
+      "decimals": 6
+    }
+  },
   "export": {
     "exporter": "0xDC11f7E700A4c898AE5CAddB1082cFfa76512aDD",
     "l2Messenger": "0x4200000000000000000000000000000000000007",
@@ -295,7 +302,7 @@
       "messenger": "0x93ACc49FB6ea5E81726c99Af6C05C58ACA48f309",
       "PoVMirror": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
       "deployer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
-      "deployTx": "0xd309ceb515824ba38ded364fdb3fcd22700d652061edc4e46fa6ed6eab7c5822"
+      "deployTx": "0xc0e9fa05c84bb7a343b2c26a08be288a8b39b9ce64a1cf16f0bdb9e4e42299b4"
     }
   },
   "bridge": {
@@ -312,18 +319,19 @@
     "edsd": {
       "l2Token": "0x0165878A594ca255338adfa4d48449f69242Eb8F",
       "l1Token": "0xDc64a140Aa3E981100a9becA4E685f962f0cF6C9",
-      "name": "Bridged EDSD (EDMA L2)",
-      "symbol": "bEDSD",
+      "name": "USD Verified (bridged)",
+      "symbol": "USDvf",
       "decimals": 6,
       "admin": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+      "pendingAdmin": null,
       "adminDelay": 0,
       "guardian": "0x976EA74026E726554dB657fA54763abd0C3a0aa9",
       "guardianGranted": true,
       "pending": [],
       "deployer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
-      "deployTx": "0x6858ce0450d4cd7793f385e27fd7a3010512871aeffa8d8d4c3d2f2442a0fd13",
-      "deployBlock": 69,
-      "guardianTx": "0xec9e29d5029c21b2823f54d61210e66f35715943350e5f6c453a1cef6274d0be"
+      "deployTx": "0xc08f1c075cee094c732c44538591d85be4e858f0304384ee27cc17487704fa14",
+      "deployBlock": 55,
+      "guardianTx": "0x188c82c8eb8ada424dd24666ff5ccdaa163172217dfb89cf8b1e34cf281bb353"
     },
     "edm": {
       "l1Token": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
@@ -338,10 +346,10 @@
       "l2Deployer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
       "l1Deployer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
       "l2DeployTx": "0x9055c21355a84ed5b5296b0b413241af58cfad3a217b131b8fc2170bbe71132d",
-      "l2DeployBlock": 133,
-      "ledgerDeployTx": "0xb64b82a1a915bf498b11178a287b5ff814bfa051150c0376e72f4bb639e56eb3",
-      "ledgerSetL2TokenTx": "0x66ab444db2adfef46ac1a7c37f05385b2c9b0d4c5f234eb718ce1486d9d7f6ef",
-      "standInDeployTx": "0xec9bfef66487af05228ba4144e9a692f51e8f97f8995845b36baa590f828cc8b"
+      "l2DeployBlock": 89,
+      "ledgerDeployTx": "0x0a8ce1f2187b82256c2121834d2e7d78b988d3617118b69f694ab6442304eef7",
+      "ledgerSetL2TokenTx": "0xb1ac8563b56b95f7613877769a8b74d50f21ac25a19a48ce38cf732551b859cf",
+      "standInDeployTx": "0xd8a73765fefb30040f8aae9dfa26d7953526f018d9d6440fcc3271e6b183120d"
     },
     "gasLimits": {
       "bridgeMessage": 200000,

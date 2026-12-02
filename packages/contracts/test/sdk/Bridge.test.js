@@ -76,7 +76,7 @@ async function deployBridges() {
   const edsd = await deploy("EDSD", admin.address, 0);
   await edsd.connect(admin).grantRole(await edsd.CONTROLLER_ROLE(), minter.address);
   await edsd.connect(admin).grantRole(await edsd.PAUSER_ROLE(), guardian.address);
-  const l1Edsd = await deploy("L1EDSD", await l1Bridge.getAddress(), await edsd.getAddress(), "Bridged EDSD (EDMA L2)", "bEDSD", admin.address, ADMIN_DELAY);
+  const l1Edsd = await deploy("L1EDSD", await l1Bridge.getAddress(), await edsd.getAddress(), "USD Verified (bridged)", "USDvf", admin.address, ADMIN_DELAY);
   await l1Edsd.connect(admin).grantRole(await l1Edsd.PAUSER_ROLE(), guardian.address);
 
   const l1Edm = await deploy("StandInL1EDM", e18(500_000_000));
@@ -157,7 +157,7 @@ describe("SDK bridge tokens: EdsdBridgeClient, EdmClient, withdrawalStatus", fun
       expect(await reader.escrow()).to.equal(await f.l2Bridge.deposits(f.addr.edsd, f.addr.l1Edsd));
       const transit = await reader.supplyCheck();
       expect(transit).to.include({ status: "in-transit", ok: true, escrow: u(400), l1Supply: 0n, difference: u(400) });
-      expect(transit.explanation).to.contain("400.0 EDSD is escrowed on L2 without L1EDSD");
+      expect(transit.explanation).to.contain("400.0 USDvf is escrowed on L2 without L1EDSD");
 
       const relay = await (await f.relayToL1(await f.lastSent(f.l2Messenger))).wait();
       const events = reader.decodeEvents(relay);
@@ -190,7 +190,7 @@ describe("SDK bridge tokens: EdsdBridgeClient, EdmClient, withdrawalStatus", fun
     it("more than the FREE balance is refused (InsufficientFreeBalance / ERC20InsufficientBalance), as the chain reverts", async function () {
       const check = await edsdAs(f.alice).checkBridgeToL1(u(1001));
       expect(check).to.include({ ok: false, errorName: "InsufficientFreeBalance", from: f.alice.address });
-      expect(check.reason).to.contain("1000.0 free EDSD (500.0 more is locked and cannot be bridged)");
+      expect(check.reason).to.contain("1000.0 free USDvf (500.0 more is locked and cannot be bridged)");
       const refused = await refusalOf(() => edsdAs(f.alice).bridgeToL1(u(1001)));
       expect(refused.errorName).to.equal("InsufficientFreeBalance");
       expect(refused.preflight).to.deep.equal(check);
@@ -245,7 +245,7 @@ describe("SDK bridge tokens: EdsdBridgeClient, EdmClient, withdrawalStatus", fun
       await f.edsd.connect(f.guardian).pause();
       const warned = await edsdAs(f.alice).checkBridgeToL2(u(5));
       expect(warned.ok).to.equal(true);
-      expect(warned.warnings[0]).to.contain("EDSD is paused on L2");
+      expect(warned.warnings[0]).to.contain("USDvf is paused on L2");
       // More L1EDSD than held.
       await f.edsd.connect(f.admin).unpause();
       const tooMuch = await edsdAs(f.alice).checkBridgeToL2(u(11));
@@ -261,7 +261,7 @@ describe("SDK bridge tokens: EdsdBridgeClient, EdmClient, withdrawalStatus", fun
       const wrong = edsdAs(f.alice, { l1Edsd: await other.getAddress() });
       const check = await wrong.checkBridgeToL1(u(10));
       expect(check).to.include({ ok: false, errorName: "WrongRemoteToken" });
-      expect(check.reason).to.contain(`is paired with ${f.addr.l2Edm}, not with EDSD ${f.addr.edsd}`);
+      expect(check.reason).to.contain(`is paired with ${f.addr.l2Edm}, not with USDvf ${f.addr.edsd}`);
       // A plain ERC-20 (no OptimismMintableERC20) and an address without code are refused too.
       expect((await edsdAs(f.alice, { l1Edsd: f.addr.l1Edm }).checkBridgeToL1(u(10))).reason).to.contain("not an OptimismMintableERC20");
       expect((await edsdAs(f.alice, { l1Edsd: f.stranger.address }).checkBridgeToL1(u(10))).reason).to.contain("has no code on L1");
@@ -746,7 +746,7 @@ describe("SDK bridge tokens: EdsdBridgeClient, EdmClient, withdrawalStatus", fun
       expect(err).to.be.instanceOf(sdk.DeploymentKeyError);
       expect(err.key).to.equal("bridge.L1EDSD");
       expect(err.tried).to.deep.equal(["bridge.L1EDSD", "bridge.edsd.l1Token"]);
-      expect(err.message).to.contain("L1EDSD (EDSD on Ethereum)");
+      expect(err.message).to.contain("L1EDSD (USDvf on Ethereum)");
       const noEdm = deploymentFile();
       noEdm.bridge.L2EDM = null;
       noEdm.bridge.edm = null;

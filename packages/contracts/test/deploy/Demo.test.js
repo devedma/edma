@@ -86,6 +86,14 @@ describeWithScripts("demo: script/lib/demo.js on a fresh deployment", function (
       expect(summary.assertions.every((a) => a.ok)).to.equal(true);
       expect(lines.at(-1)).to.match(/^Demo complete: \d+ transactions, all \d+ checks passed\.$/);
       expect(lines.some((l) => l.includes("EXPECTATION FAILED"))).to.equal(false);
+      // the token is shown by its public symbol (spec D-26): amounts in USDvf, never "EDSD" as a
+      // displayed name (the guard's rule, test/naming/public-name.rules.js, applied to the output)
+      expect(lines.some((l) => /lock of ON_BOARD \(controller TradeSettlement\): [\d,.]+ USDvf held for /.test(l))).to.equal(true);
+      expect(lines.some((l) => /net\s+[\d,.]+ USDvf/.test(l))).to.equal(true);
+      expect(lines.some((l) => /^\s+total supply\s+[\d,.]+ USDvf/.test(l))).to.equal(true);
+      const shown = [];
+      require("../naming/public-name.rules.js").scanMarkdown(lines.join("\n"), "demo output", shown);
+      expect(shown.map((x) => x.text)).to.deep.equal([]);
       // every transaction the demo logged was mined successfully
       for (const t of summary.transactions) {
         const receipt = await ethers.provider.getTransactionReceipt(t.hash);

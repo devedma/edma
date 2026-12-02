@@ -8,8 +8,9 @@ import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 import {IEDSD, IHolderVerifier} from "../interfaces/IEDSD.sol";
 import {PermanentAdmin} from "./PermanentAdmin.sol";
 
-/// @title EDSD — EDMA Settlement Dollar
-/// @notice ERC-20 with 6 decimals implementing spec §7.2 (E-1 … E-7, D-21).
+/// @title EDSD — USDvf (USD Verified), the settlement stablecoin of EDMA L2
+/// @notice The token's public name is USD Verified (USDvf); "EDSD" remains the internal contract name.
+///         ERC-20 with 6 decimals implementing spec §7.2 (E-1 … E-7, D-21).
 ///
 ///         Locked balances are real tokens that sit in the holder's wallet: `mintLocked` mints
 ///         to the holder and raises `lockedOf(holder)`. `balanceOf` includes the locked part;
@@ -124,11 +125,11 @@ contract EDSD is ERC20, PermanentAdmin, Pausable, IEDSD {
     /// @param adminDelay Seconds between starting and being able to accept a transfer of the
     ///                   default admin. Zero is allowed (devnets).
     constructor(address admin, uint48 adminDelay)
-        ERC20("EDMA Settlement Dollar", "EDSD")
+        ERC20("USD Verified", "USDvf")
         AccessControlDefaultAdminRules(adminDelay, admin)
     {}
 
-    /// @notice EDSD uses 6 decimals.
+    /// @notice USDvf uses 6 decimals.
     function decimals() public pure override(ERC20, IEDSD) returns (uint8) {
         return 6;
     }

@@ -68,7 +68,7 @@ describeDrill("DRILL routine-weekly-checks", function () {
     expect(out.some((x) => /overdue buybacks/.test(x))).to.equal(true);
   });
 
-  it("weekly checks: a controller revoked with locks open breaks the EDSD supply check (routine-weekly-checks.md item 4) until reclaimFor unwinds it", async function () {
+  it("weekly checks: a controller revoked with locks open breaks the USDvf supply check (routine-weekly-checks.md item 4) until reclaimFor unwinds it", async function () {
     const f = await deployProduction();
     await createAndFund(f, id("ops.weekly.ctl"));
     const addr = await f.settlement.getAddress();

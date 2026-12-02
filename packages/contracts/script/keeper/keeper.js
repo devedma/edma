@@ -381,7 +381,7 @@ class Keeper {
       st.bridgeWatch[key] = {
         l2TxHash: log.transactionHash, logIndex: log.index, l2Block: log.blockNumber, l2Token: a.localToken, token,
         amount: a.amount.toString(), to: a.to, relayed: false, failed: false, checkedAt: null, error: null,
-        label: `${token} bridge withdrawal of ${RL.formatUnits(a.amount, token === "EDSD" ? 6 : 18)} to ${a.to}`,
+        label: `${token === "EDSD" ? "USDvf" : token} bridge withdrawal of ${RL.formatUnits(a.amount, token === "EDSD" ? 6 : 18)} to ${a.to}`,
       };
       return true;
     }

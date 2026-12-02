@@ -32,7 +32,7 @@ async function rotateOperator(f, from, to) {
 describeDrill("DRILL emergency-operator-compromise", function () {
   this.timeout(600000);
 
-  it("operator compromise: what the stolen key can do before the rotation (locked EDSD only, cancellations), the Safe rotates the key on all three contracts, the old key ends powerless and the new operator unwinds the fake order", async function () {
+  it("operator compromise: what the stolen key can do before the rotation (locked USDvf only, cancellations), the Safe rotates the key on all three contracts, the old key ends powerless and the new operator unwinds the fake order", async function () {
     const f = await loadFixture(running);
     const { settlement, edsd, energyApp, burnReserve, operator, newOperator, stranger, safe } = f;
     const supply0 = await edsd.totalSupply();
@@ -79,7 +79,7 @@ describeDrill("DRILL emergency-operator-compromise", function () {
     expect(safe.address).to.not.equal(newOperator.address);
   });
 
-  it("buyback operator compromise: the stolen key takes at most what one period allows and does not come back; after the rotation the reserve stays shut once the buyback is overdue, until EDMA covers it (cancel with its own EDSD) or closes it at the price bound", async function () {
+  it("buyback operator compromise: the stolen key takes at most what one period allows and does not come back; after the rotation the reserve stays shut once the buyback is overdue, until EDMA covers it (cancel with its own USDvf) or closes it at the price bound", async function () {
     const f = await loadFixture(running);
     const { burnReserve, edsd, edm, operator, newOperator, stranger, supplier } = f;
     const reserve = await burnReserve.getAddress();

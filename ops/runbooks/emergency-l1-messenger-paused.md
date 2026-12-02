@@ -16,12 +16,12 @@ reports `l1.paused` and goes `degraded` (`KeeperDegraded.md`); the relayer's fin
 
 | path | during the pause | after the unpause |
 | --- | --- | --- |
-| withdrawals (ETH, EDSD → L1EDSD, EDM back) | cannot be proven or finalized | continue; a proof made before the pause stays valid unless its game was blacklisted or retired [docs] |
+| withdrawals (ETH, USDvf → USDvf (bridged), EDM back) | cannot be proven or finalized | continue; a proof made before the pause stays valid unless its game was blacklisted or retired [docs] |
 | PoV exports (`PoVExporter.exportRecord`) | sent on L2 (the exporter has no pause), not delivered | delivered by the relayer |
 | **revocations** (`PoVExporter.exportStatus`) | **cannot reach the mirror**; a revoked record keeps reading VALID on L1 and **the mirror gives no sign of it** (drill) | delivered by the keeper |
 | EDM burn reports (`L2EDM.reportBurned`) | not delivered; `L1EDMBurnLedger.burnedOnL2` lags | delivered |
 | deposits L1 → L2 | depend on which identifier was paused; `L1StandardBridge` refuses while paused [docs] | — |
-| EDMA L2 itself | unaffected: blocks, settlements, EDSD on L2 keep working | — |
+| EDMA L2 itself | unaffected: blocks, settlements, USDvf on L2 keep working | — |
 
 ## What to do
 

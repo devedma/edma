@@ -30,7 +30,7 @@ async function main() {
     const call = fin && w.message ? await targetCall(c, fin.hash, w.message.target) : null;
     let detail = "";
     if (w.payload && w.payload.kind === "attestors") detail = `${w.payload.attestors.length} attestor(s)`;
-    if (w.bridge && w.bridge.kind === "bridge-erc20") detail = `${L.formatUnits(w.bridge.amount, 6)} EDSD → L1EDSD`;
+    if (w.bridge && w.bridge.kind === "bridge-erc20") detail = `${L.formatUnits(w.bridge.amount, 6)} USDvf → L1EDSD`;
     rows.push({
       by: "relayer", kind, detail, floor: w.message ? BigInt(w.message.minGasLimit) : null,
       targetGas: call ? call.gasUsed : null, proveGas: w.txs.prove ? BigInt(w.txs.prove.gasUsed) : null,

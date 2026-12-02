@@ -43,12 +43,12 @@ The contracts cannot settle the race:
 - every role grant takes effect at once: it can grant itself `EDSD.CONTROLLER_ROLE` and mint.
 
 What still helps:
-- **Guardian pause** (`emergency-pause.md`): EDSD paused means nothing minted can move or be
+- **Guardian pause** (`emergency-pause.md`): `EDSD` paused means nothing minted can move or be
   bridged. Only the admin can unpause — so a compromised admin can also unpause; the pause buys
   minutes, not safety.
 - Pause L1EDSD on Ethereum (separate L1 Safe and guardian) so nothing minted on L2 can surface on
   L1.
-- Communicate: tell exchanges and integrators to stop accepting EDSD and L1EDSD.
+- Communicate: tell exchanges and integrators to stop accepting USDvf on EDMA L2 and USDvf (bridged) on Ethereum.
 - If control is lost for good, the only remedy is a **new deployment** and an off-chain
   migration of balances (no contract is upgradeable). This is outside these runbooks.
 

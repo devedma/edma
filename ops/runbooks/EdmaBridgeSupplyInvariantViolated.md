@@ -1,7 +1,7 @@
 # Alert: EdmaBridgeSupplyInvariantViolated
 
-**Meaning:** `L1EDSD.totalSupply()` on Ethereum is above the EDSD that the L2 StandardBridge
-holds for it, `L2StandardBridge.deposits(<EDSD>, <L1EDSD>)`: EDSD exists on Ethereum without
+**Meaning:** `L1EDSD.totalSupply()` on Ethereum is above the USDvf that the L2 StandardBridge
+holds for it, `L2StandardBridge.deposits(<EDSD>, <L1EDSD>)`: USDvf (bridged) exists on Ethereum without
 backing on EDMA L2. **Severity:** SEV-1. **Who:** on-call pauses; incident lead decides.
 **Fires when:** `edma_invariant_ok{invariant="l1edsd_supply_le_escrow"} == 0` (chain exporter,
 both values read every pass), at once (`for: 0m`); `severity: critical`. No threshold: any
@@ -12,7 +12,7 @@ the replay afterwards).
 
 ## Impact
 
-Holders of L1EDSD could bridge back more EDSD than the L2 bridge holds: the last ones would find
+Holders of USDvf on Ethereum (`L1EDSD`) could bridge back more USDvf than the L2 bridge holds: the last ones would find
 nothing. Exchanges and integrators that accept L1EDSD are exposed.
 
 ## Check
@@ -47,7 +47,7 @@ the keeper's `bridge.alerts` empty; `script/ops/run.sh weekly-checks` has no `br
 
 ## Escalate
 
-Always: incident lead, L1 and L2 Safe signers, legal (EDSD is a claim on EDMA), communications.
+Always: incident lead, L1 and L2 Safe signers, legal (USDvf is a claim on EDMA), communications.
 
 ## Do NOT
 

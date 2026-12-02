@@ -77,13 +77,13 @@ the column "checked" names its check.
 
 | role | holder | can | cannot | checked by `verifyWiring` |
 | --- | --- | --- | --- | --- |
-| **Default admin** of `EDSD`, `TradeSettlement`, `FeeRouter`, `BurnReserve`, `EnergyApplication` | the admin **Safe**. Hand-over in two steps after `defaultAdminDelay()` (≤ 30 days; the rehearsal used 60 s, a launch uses the value decided in H14) | grant/revoke every role of its contract **at once** (no delay); unpause; EDSD: `EDSD.setHolderVerifier`, `EDSD.reclaimFor`; TradeSettlement: `TradeSettlement.setTreasury`, `TradeSettlement.setBurnReserve`; FeeRouter: fee terms; BurnReserve: limits and price bound, `BurnReserve.sweepAfterCap`; EnergyApplication: schemas, registry and programme allow-lists, registry formats | be renounced or handed to zero (`DefaultAdminRequired`); pause (it holds no PAUSER_ROLE); move anyone's tokens; release a tranche; change a funded order's fee terms | `<C>.defaultAdmin == admin`, `<C>.defaultAdminDelay`, `<C>.pendingDefaultAdmin`, "admin does not hold PAUSER_ROLE" |
+| **Default admin** of `EDSD`, `TradeSettlement`, `FeeRouter`, `BurnReserve`, `EnergyApplication` | the admin **Safe**. Hand-over in two steps after `defaultAdminDelay()` (≤ 30 days; the rehearsal used 60 s, a launch uses the value decided in H14) | grant/revoke every role of its contract **at once** (no delay); unpause; `EDSD`: `EDSD.setHolderVerifier`, `EDSD.reclaimFor`; TradeSettlement: `TradeSettlement.setTreasury`, `TradeSettlement.setBurnReserve`; FeeRouter: fee terms; BurnReserve: limits and price bound, `BurnReserve.sweepAfterCap`; EnergyApplication: schemas, registry and programme allow-lists, registry formats | be renounced or handed to zero (`DefaultAdminRequired`); pause (it holds no PAUSER_ROLE); move anyone's tokens; release a tranche; change a funded order's fee terms | `<C>.defaultAdmin == admin`, `<C>.defaultAdminDelay`, `<C>.pendingDefaultAdmin`, "admin does not hold PAUSER_ROLE" |
 | **Network admin** of `PoVRegistry` | the admin Safe. Hand-over in two steps **without delay** (`PoVRegistry.transferNetworkAdmin`, `PoVRegistry.acceptNetworkAdmin`) | register applications and shared fact types, their purposes (`PoVRegistry.registerFactPurpose`) and approved attestor keys (`PoVRegistry.setFactTypeAttestor`); network-wide suspension of an attestor (`PoVRegistry.setNetworkSuspended`); deactivate an application; revoke **any** record (`PoVGate.revoke`); set the guardian; pause and unpause the gate; `PoVExporter.setMirror` once | create or change a record; free a uniqueness key; move tokens | `PoVRegistry.networkAdmin == admin`, `pendingNetworkAdmin` |
 | **Application owner** of the trade and the energy application | the admin Safe (`APP_OWNER_ADDRESS` defaults to `ADMIN_ADDRESS`). Two steps, no delay (`PoVRegistry.transferApplication`, `PoVRegistry.acceptApplication`) | schemas (`PoVRegistry.setSchema`, `PoVRegistry.deactivateSchema`), attestors (`PoVRegistry.admitAttestor`, `PoVRegistry.setAttestorStatus`), consumers, revoke its application's records | make a key count for a shared fact type without the network's approval; reinstate a suspended key | "trade/energy application owner == admin", "pending owner" |
-| **Guardian** | ONE key (`GUARDIAN_ADDRESS`): registry guardian **and** `PAUSER_ROLE` on EDSD, TradeSettlement, EnergyApplication, BurnReserve | pause the gate and the four contracts | unpause anything; move anything | `PoVRegistry.guardian == guardian`, "<C>: guardian holds PAUSER_ROLE", "guardian is not the admin" |
-| **Operator** | ONE key (`OPERATOR_ADDRESS`) for three contracts | TradeSettlement: create, fund (= mint locked EDSD), freeze, cancel orders. EnergyApplication: register, retire, re-rate devices. BurnReserve: open, close, cancel buybacks | release a tranche; touch released EDSD; mint ETT or certificates; exceed the buyback limits | "<C>: operator has OPERATOR_ROLE", "the deployer is not the operator" |
-| **Redeemer** | `REDEEMER_ADDRESS`, a key distinct from the deployer (and in practice from the operator) | `EDSD.settleRedemption` (burn the escrow after paying out), `EDSD.rejectRedemption` | anything else | "EDSD: redeemer has REDEEMER_ROLE", "the deployer is not the redeemer" |
-| **Controller** | the `TradeSettlement` contract only | `EDSD.mintLocked`, release and reclaim of its own locks | — | "EDSD: TradeSettlement has CONTROLLER_ROLE", "every locked EDSD belongs to a listed controller" |
+| **Guardian** | ONE key (`GUARDIAN_ADDRESS`): registry guardian **and** `PAUSER_ROLE` on `EDSD`, `TradeSettlement`, `EnergyApplication`, `BurnReserve` | pause the gate and the four contracts | unpause anything; move anything | `PoVRegistry.guardian == guardian`, "<C>: guardian holds PAUSER_ROLE", "guardian is not the admin" |
+| **Operator** | ONE key (`OPERATOR_ADDRESS`) for three contracts | TradeSettlement: create, fund (= mint locked USDvf), freeze, cancel orders. EnergyApplication: register, retire, re-rate devices. BurnReserve: open, close, cancel buybacks | release a tranche; touch released USDvf; mint ETT or certificates; exceed the buyback limits | "<C>: operator has OPERATOR_ROLE", "the deployer is not the operator" |
+| **Redeemer** | `REDEEMER_ADDRESS`, a key distinct from the deployer (and in practice from the operator) | `EDSD.settleRedemption` (burn the escrow after paying out), `EDSD.rejectRedemption` | anything else | `EDSD contract: redeemer has REDEEMER_ROLE`, "the deployer is not the redeemer" |
+| **Controller** | the `TradeSettlement` contract only | `EDSD.mintLocked`, release and reclaim of its own locks | — | `EDSD contract: TradeSettlement has CONTROLLER_ROLE`, "every locked USDvf belongs to a listed controller" |
 | **Fee admin** | = the default admin of `FeeRouter` (the Safe) | `FeeRouter.setGlobalFee`, `FeeRouter.setCorridorOverride`, `FeeRouter.clearCorridorOverride`: rate ≤ 10 %, cumulative cap 1–1000 bps, for orders **funded afterwards** | change a funded order | FeeRouter rows above, milestone fee terms |
 | **Attestors** | keys of external organisations, admitted per application and, for shared fact types, approved by the network | sign claims for one consumer | anything on-chain | the deployment's listed attestors (only demo keys on local chains) |
 | **Treasury** | `TREASURY_ADDRESS` (receives half of each fee) | — | — | `TradeSettlement.treasury == treasury` |
@@ -91,7 +91,7 @@ the column "checked" names its check.
 | **Keeper**, **relayer** | own keys with gas money on L1 and L2 | carry exports and revocations (open to anyone) | anything privileged | — (the keeper's own test asserts it holds no role) |
 
 **One guardian key holds every pause on L2.** Consequences: whoever holds it can stop the whole
-protocol (gate, EDSD, settlement, energy, buybacks) in five transactions; if it is lost, nobody
+protocol (gate, USDvf, settlement, energy, buybacks) in five transactions; if it is lost, nobody
 can pause quickly until the Safe names a new one; if it is stolen, the thief can keep pausing —
 the Safe can unpause and must first rotate it (`emergency-guardian-key.md`). It cannot move funds
 or unpause. Whether it should be a fast multisig is open (spec O-16).
@@ -100,7 +100,7 @@ or unpause. Whether it should be a fast multisig is open (spec O-16).
 (`emergency-operator-compromise.md`).
 
 **Role grants take effect at once.** The admin delay protects only the hand-over of the admin
-role itself. A Safe that grants `EDSD.CONTROLLER_ROLE` to an address lets it mint EDSD; there
+role itself. A Safe that grants `EDSD.CONTROLLER_ROLE` to an address lets it mint USDvf; there
 is no timelock (spec §16).
 
 **`verifyWiring` checks that the listed holders hold their roles, not that nobody else does.**
@@ -162,7 +162,7 @@ Rules that bind everyone:
 - **Pause first, investigate second** for SEV-1. A pause is reversible; a drained escrow is not.
 - **Never lift a network-wide suspension, or restore a network approval, for a key that may be
   compromised.** Revoke it and admit a new key (`emergency-attestor-compromise.md`).
-- **Nothing is clawed back on-chain.** Released EDSD, minted ETT and certificates stay where
+- **Nothing is clawed back on-chain.** Released USDvf, minted ETT and certificates stay where
   they are; the response to a wrong release is off-chain (legal, commercial).
 - Every action is recorded in the incident log with the transaction hash.
 
@@ -214,7 +214,7 @@ Alert pages — one per alert of `ops/monitoring/prometheus/rules/alerts.yml` (3
 | EDMA contracts (7) | `EdmaContractPaused.md`, `EdmaBridgeSupplyInvariantViolated.md`, `EdmaBurnLedgerInvariantViolated.md`, `EdmaBurnReportNotSent.md`, `EdmaAdminTransferPending.md`, `EdmaExportedStatusStale.md`, `EdmaContractReadFailing.md` |
 | RPC, endpoints, host, monitoring (13) | `L1RpcDown.md`, `L1RpcErrors.md`, `L1HeadStale.md`, `L2RpcDown.md`, `PublicRpcDown.md`, `PublicRpcSlow.md`, `ExplorerDown.md`, `TlsCertificateExpiringSoon.md`, `DiskFilling.md`, `DiskAlmostFull.md`, `ClockSkew.md`, `ScrapeTargetDown.md`, `ChainExporterFailing.md` |
 
-The supply identities inside EDSD, BurnReserve and the energy application have no alert; they are
+The supply identities inside `EDSD`, `BurnReserve` and the energy application have no alert; they are
 checked weekly (`routine-weekly-checks.md`, with the response when one fails).
 
 ## 5. Tests
@@ -271,7 +271,7 @@ the operator tools (`packages/contracts/script/ops`); they stay listed with the 
 Still open:
 
 5. **No write-off of an abandoned buyback** (`BurnReserve`): it is resolved only by an operator
-   returning the EDSD (`BurnReserve.cancelBuyback` pulls it from the caller) or burning EDM.
+   returning the USDvf (`BurnReserve.cancelBuyback` pulls it from the caller) or burning EDM.
 6. **Deactivating a schema strands pending milestones that name it**: they can no longer pass
    and can only be cancelled (`TradeSettlement` fixes the schema per milestone at creation).
 7. **`L1EDSD` has no pauser after launch** until the L1 Safe grants it

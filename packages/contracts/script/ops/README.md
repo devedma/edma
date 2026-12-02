@@ -7,11 +7,11 @@ other dependency, nothing runs on the host.
 
 | tool | runbook | reads | can send |
 | --- | --- | --- | --- |
-| `verify-deployment` | README §1 "After the hand-over", Gaps 1–2; `routine-role-rotation.md` 2–4 | everything `verifyWiring` reads (both chains); `RoleGranted`/`RoleRevoked` of EDSD, FeeRouter, TradeSettlement, BurnReserve, EnergyApplication (L2) and L1EDSD (L1); PoVRegistry events and getters | nothing (writes a file with `--write-current`) |
+| `verify-deployment` | README §1 "After the hand-over", Gaps 1–2; `routine-role-rotation.md` 2–4 | everything `verifyWiring` reads (both chains); `RoleGranted`/`RoleRevoked` of `EDSD`, `FeeRouter`, `TradeSettlement`, `BurnReserve`, `EnergyApplication` (L2) and `L1EDSD` (L1); PoVRegistry events and getters | nothing (writes a file with `--write-current`) |
 | `pause-all` | `emergency-pause.md` "Pause everything" / "Pause one contract" | `paused()`, `PAUSER_ROLE` holders, `PoVRegistry.guardian()` | `pause()` ×5 on L2 from the guardian key, `L1EDSD.pause()` from the L1 guardian key |
-| `unpause-all` | `emergency-pause.md` "Unpause"; `EdmaContractPaused.md`; `emergency-guardian-key.md`; `EdmaBridgeSupplyInvariantViolated.md` | as above + role scan + EDSD/L1EDSD supplies | `unpause()` ×5 from the admin (Safe batch), `L1EDSD.unpause()` from the L1 admin (Safe batch) |
+| `unpause-all` | `emergency-pause.md` "Unpause"; `EdmaContractPaused.md`; `emergency-guardian-key.md`; `EdmaBridgeSupplyInvariantViolated.md` | as above + role scan + USDvf supplies (`EDSD`/`L1EDSD`) | `unpause()` ×5 from the admin (Safe batch), `L1EDSD.unpause()` from the L1 admin (Safe batch) |
 | `records-by-attestor` | `emergency-attestor-compromise.md` steps 1–5, 7 | `PoVGate` `ClaimPassed`, `getRecordAttestors`, `getRecord`; `PoVExporter` export state; `PoVMirror.storedStatusOf` on L1; `PoVRegistry` `AttestorAdmitted`/`FactTypeAttestorSet` | with `--revoke-plan`: `setNetworkSuspended`, `setAttestorStatus(REVOKED)`, `setFactTypeAttestor(false)`, `PoVGate.revoke`, `PoVExporter.exportStatus` |
-| `weekly-checks` | `routine-weekly-checks.md` items 1–8 | all of the above + EDSD, BurnReserve, energy, export, bridge and burn-ledger counters, balances | nothing |
+| `weekly-checks` | `routine-weekly-checks.md` items 1–8 | all of the above + `EDSD`, `BurnReserve`, energy, export, bridge and burn-ledger counters, balances | nothing |
 
 ## Running
 
@@ -130,7 +130,7 @@ The admin's unpause, money last: `PoVGate`, `EnergyApplication`, `TradeSettlemen
 | U1 | `--decision <ref>` records the incident lead's decision | `emergency-pause.md`, `EdmaContractPaused.md` "Do not unpause before the reason is known" |
 | U2 | the expected admin is the network admin (gate) / default admin (others) / L1 admin (L1EDSD) | who can send it |
 | U3 | the registry guardian is the expected one and nobody else holds `PAUSER_ROLE` (L2 four, L1EDSD) | `emergency-guardian-key.md` "Unpausing before step 1–2 only invites another pause" |
-| U4 | EDSD only: locks of the controllers holding `CONTROLLER_ROLE` = `totalLocked` ≤ `totalSupply`; `pendingRedemptions` = escrow | `EdmaBridgeSupplyInvariantViolated.md` and `routine-weekly-checks.md` "Unpause only after the identity holds again" |
+| U4 | `EDSD` only: locks of the controllers holding `CONTROLLER_ROLE` = `totalLocked` ≤ `totalSupply`; `pendingRedemptions` = escrow | `EdmaBridgeSupplyInvariantViolated.md` and `routine-weekly-checks.md` "Unpause only after the identity holds again" |
 | U5 | L1EDSD only: `L1EDSD.totalSupply` ≤ `L2StandardBridge.deposits(EDSD, L1EDSD)` | same |
 
 After an L1EDSD unpause it reminds to replay the withdrawals that failed meanwhile (relayer stage 5).

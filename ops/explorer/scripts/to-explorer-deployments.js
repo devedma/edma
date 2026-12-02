@@ -35,7 +35,7 @@ function bridgeSectionFrom(addresses, bridge, l1) {
   if (!edm && !l1Edsd) return null;
   const edsd = addresses?.contracts?.EDSD;
   if (l1Edsd && edsd && l1Edsd.remoteToken && !same(l1Edsd.remoteToken, edsd)) {
-    fail(`bridge-addresses.json: L1EDSD's remoteToken ${l1Edsd.remoteToken} is not the deployment's EDSD ${edsd}`);
+    fail(`bridge-addresses.json: L1EDSD's remoteToken ${l1Edsd.remoteToken} is not the deployment's EDSD contract ${edsd}`);
   }
   const pick = (...values) => values.find(isAddress) || null;
   return {

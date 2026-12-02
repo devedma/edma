@@ -221,7 +221,7 @@ describe("relay generations: lib helpers", function () {
     expect(b.amount).to.equal(100_000000n);
     const d = L.describeWithdrawal({ withdrawal: v9Bridge.withdrawal, message: v9Bridge.message, payload: null, bridge: b, known: { edsd: b.l2Token, l1Edsd: b.l1Token } });
     expect(d.source).to.equal("edsd-bridge");
-    expect(d.label).to.match(/^bridge withdrawal of 100 EDSD to /);
+    expect(d.label).to.match(/^bridge withdrawal of 100 USDvf to /);
     // Another L1 token than L1EDSD is called out.
     const wrong = L.describeWithdrawal({ withdrawal: v9Bridge.withdrawal, message: v9Bridge.message, payload: null, bridge: b, known: { edsd: b.l2Token, l1Edsd: ethers.ZeroAddress } });
     expect(wrong.label).to.match(/is NOT L1EDSD/);

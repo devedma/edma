@@ -48,7 +48,7 @@ volumes `edma-testnet-rehearsal_*`, its own network. Stop it with `scripts/down.
 | `compose.yaml`, `compose.fork.yaml` | L1 stand-in, op-reth, op-node, op-batcher, op-proposer |
 | `scripts/00-keys.sh` … `07-smoke.sh` | the steps, in order; `run-all.sh` chains them |
 | `scripts/gas-report.sh`, `scripts/down.sh` | L1 gas per step, read from the chain; stop / wipe |
-| `smoke/*.js` | Node scripts the steps run in a container: `prepare-l2.js`, `l1-edm.js` (stand-in L1 EDM, fork mode only), `handover.js`, `smoke.js` (trade), `smoke-energy.js`, `smoke-max.js` (16 attestors), `smoke-bridge.js` (EDSD both ways, EDM buyback), `smoke-keeper.js`, `gas-report.js`, `message-gas.js` |
+| `smoke/*.js` | Node scripts the steps run in a container: `prepare-l2.js`, `l1-edm.js` (stand-in L1 EDM, fork mode only), `handover.js`, `smoke.js` (trade), `smoke-energy.js`, `smoke-max.js` (16 attestors), `smoke-bridge.js` (USDvf both ways, EDM buyback), `smoke-keeper.js`, `gas-report.js`, `message-gas.js` |
 | `safe/GnosisSafeProxyFactory-1.3.0.creationcode.hex` | official creation code of the Safe proxy factory (see 6.3) |
 | `chain-registration/` | prepared `ethereum-lists/chains` entries for 7410 and 7411 (not submitted) |
 | `test/validate.sh` | configuration test, needs no chain |
@@ -136,13 +136,13 @@ maturity 12 s, finality delay 6 s): with the standard 7-day clock no L2→L1 leg
 | A | L1→L2 deposit: 0.05 ETH to the `L1StandardBridge` proxy | the exact amount on L2 after 9 s (L1 gas 619,326) |
 | B | an L2 transaction → its batch on L1 → a type-5 game covering it | safe head passed its block after 26 s; game #53 covered it |
 | C | an attestor admitted through the **admin path** (one Safe transaction) | admitted and network-approved |
-| D | one trade order created, funded, settled through PoV | settled, fee 5 EDSD, 995 released; `settle` 663,285 L2 gas |
+| D | one trade order created, funded, settled through PoV | settled, fee 5 USDvf, 995 released; `settle` 663,285 L2 gas |
 | E | `exportRecord` + `exportAttestors` of the trade record | two L2→L1 messages |
 | F | **energy**: Safe admits a meter operator and a certificate registry (4 registry calls, 293,020 gas); `registerDevice`; a 4-hour 1,250 kWh meter window through PoV (679,615 gas) → **125 ETT**; `mintCLE(1, REC)` (392,526) → certificate #1, 25 ETT left; `bindSerial` to I-REC serial (512,149) | all PASS |
 | H | **16 attestors**: Safe registers an application owned by TEST_USER; schema of 16 roles; `verify` with 16 attestations (1,538,629 L2 gas); `exportRecord` + `exportAttestors` (222,430 L2 gas) | record with 16 attestors exported |
-| J | **L2EDM as BurnReserve's EDM**: 10,000 stand-in EDM L1→L2 to the operator (arrived after 9 s); reserve topped up to the minimum buyback (156.25 EDSD; fees alone are below `ceil(periodCap/64)`); `openBuyback` + `closeBuyback` with 312.5 EDM | **312.5 EDM burned in supply** (`destroyedInSupply`, L2EDM supply fell by exactly that) |
-| I | **EDSD L2→L1→L2** with `L1EDSD` through the v9 StandardBridge: 100 EDSD out (`bridgeERC20To`, 180,624 L2 gas), relayed by `relay.js` (source `edsd-bridge`); 40 back (`L1StandardBridge.bridgeERC20To`, 640,242 L1 gas) | 100 L1EDSD minted; 40 EDSD back on L2 after 10 s; L1EDSD supply 60 = L2 escrow 60 |
-| R | `script/relay/relay.js` **as it is now (no shim)** on all exports and the EDSD withdrawal | generation detected (`AnchorStateRegistry` …), super-root game 66 found by L2 timestamp, 5 proofs, 5 finalizations each `RelayedMessage` at the first attempt; mirror = gate field by field (incl. `storedStatusOf`); `L1EDSD supply ≤ escrow` checked; 1 min 46 s from first read to verification |
+| J | **L2EDM as BurnReserve's EDM**: 10,000 stand-in EDM L1→L2 to the operator (arrived after 9 s); reserve topped up to the minimum buyback (156.25 USDvf; fees alone are below `ceil(periodCap/64)`); `openBuyback` + `closeBuyback` with 312.5 EDM | **312.5 EDM burned in supply** (`destroyedInSupply`, L2EDM supply fell by exactly that) |
+| I | **USDvf L2→L1→L2** with `L1EDSD` through the v9 StandardBridge: 100 USDvf out (`bridgeERC20To`, 180,624 L2 gas), relayed by `relay.js` (source `edsd-bridge`); 40 back (`L1StandardBridge.bridgeERC20To`, 640,242 L1 gas) | 100 L1EDSD minted; 40 USDvf back on L2 after 10 s; L1EDSD supply 60 = L2 escrow 60 |
+| R | `script/relay/relay.js` **as it is now (no shim)** on all exports and the USDvf withdrawal | generation detected (`AnchorStateRegistry` …), super-root game 66 found by L2 timestamp, 5 proofs, 5 finalizations each `RelayedMessage` at the first attempt; mirror = gate field by field (incl. `storedStatusOf`); `L1EDSD supply ≤ escrow` checked; 1 min 46 s from first read to verification |
 | G | a **revocation delivered by the keeper with no manual step**: TEST_USER revokes the 16-attestor record | keeper (`script/keeper`, own container, `safe` head) exports the status, proves, finalizes: `storedStatusOf` REVOKED on L1 **115 s** after the L2 revocation (final run: 92–93 s, 547,093 L1 gas; fork run: 102 s) |
 | J | the keeper **reports the burn**: after `BuybackClosed` it calls `reportBurned(150000)` (116,329 L2 gas) and carries it | `L1EDMBurnLedger.burnedOnL2` = 312.5 EDM; keeper health `ok`, no alert |
 
@@ -283,8 +283,8 @@ Practical and reliable enough to be a second mode: `EDMA_L1_MODE=fork` starts an
 44 s, first game 45 s. **Wave 8: the whole run (steps 0–7, the extended smoke test of section 5)
 passed in fork mode** (`EDMA_L1_MODE=fork bash testnet/scripts/run-all.sh`, records in
 `.run.old.1796148213/`): EDMA deployment with PoVMirror, L1EDMBurnLedger and L1EDSD on L1 chain
-11155111, the relayer on the exports and the EDSD withdrawal (2 min 0 s, every message relayed at
-the first attempt), EDSD back to L2 after 10 s, the keeper's revocation on L1 102 s after the L2
+11155111, the relayer on the exports and the USDvf withdrawal (2 min 0 s, every message relayed at
+the first attempt), USDvf back to L2 after 10 s, the keeper's revocation on L1 102 s after the L2
 revocation and its burn report on the ledger. Gas inside the L1 targets was identical to local
 mode (section 8.1); prove transactions differed by up to 42,000 gas (Sepolia's storage state).
 L1 gas of the run: op-deployer 53.3 M (as before), EDMA deployer 5.35 M (PoVMirror 1.45 M,
@@ -388,7 +388,7 @@ up to ±30,000 gas between runs (trie shape), finalize by a few gas. Final run, 
 | relayer | `PoVMirror.receiveRecord` | 300,569 | 450,000 | 66.8 % | 305,991 | 529,223 | 1,439,147 |
 | relayer | `receiveAttestors`, 1 attestor | 78,388 | 1,200,000 | 6.5 % | 273,190 | 302,111 | 2,412,082 |
 | relayer | `receiveAttestors`, **16 attestors** | 756,743 | 1,200,000 | 63.1 % | 289,093 | 999,303 | 2,451,718 |
-| relayer | `L1StandardBridge.finalizeBridgeERC20` (100 EDSD → L1EDSD) | 98,462 | 200,000 | 49.2 % | 301,456 | 321,909 | 1,101,263 |
+| relayer | `L1StandardBridge.finalizeBridgeERC20` (100 USDvf → L1EDSD) | 98,462 | 200,000 | 49.2 % | 301,456 | 321,909 | 1,101,263 |
 | keeper | `receiveStatus` (REVOKED) | 23,996 | 100,000 | 24.0 % | 272,209 | 245,803 | 966,021 |
 | keeper | `L1EDMBurnLedger.receiveTotalBurned` | 70,285 | 150,000 | 46.9 % | 299,967 | 291,134 | 1,029,272 |
 
@@ -420,16 +420,16 @@ rehearsal's hardhat runs use `--network edma-testnet-rehearsal_default` and the 
    only); R1, 9.5 and D5 (delays with the v9 game: 7 d, set at bootstrap); 2.1 / 5.1 / 5.2 on
    op-challenger for phase 1; 5.5 (`init` cannot write a standard-overrides intent for a custom
    L1; `opcmV2Address`; `--superchain-proxy-admin`); H9 (deposits, relayer and keeper in the
-   budget); 2.5 (EDSD on L1 is `L1EDSD`; EDM is `L2EDM` + ledger, deployed before the main deploy).
+   budget); 2.5 (USDvf on L1 is `L1EDSD`; EDM is `L2EDM` + ledger, deployed before the main deploy).
 2. **`script/bridge`**: done (integration wave). `deploy-l1-edsd.js` now uses the main deployment's
    flow (`deployL1EDSD`): the deployer grants `PAUSER_ROLE` to the guardian and hands the admin over;
    the run fails if L1EDSD has no pauser. A stand-in L1 EDM is allowed with `ALLOW_STANDIN_L1_EDM=1`
    on an L1 that is not a public Ethereum network, so step 5b uses `deploy-edm.js` alone in local
    mode; `smoke/l1-edm.js` stays for fork mode only (chain id 11155111, where the stand-in is refused).
    `scripts/docker-hardhat.sh` does not pass `ALLOW_STANDIN_L1_EDM` through yet: step 5b gives it with `--env`.
-3. **BurnReserve sizing**: with the default limits (10,000 EDSD period cap) the minimum buyback is
-   156.25 EDSD; one trade order's fees (2.5 EDSD to the reserve) are far below it, so the smoke test
-   tops the reserve up from the supplier's EDSD. Launch: choose limits that fit the expected fees.
+3. **BurnReserve sizing**: with the default limits (10,000 USDvf period cap) the minimum buyback is
+   156.25 USDvf; one trade order's fees (2.5 USDvf to the reserve) are far below it, so the smoke test
+   tops the reserve up from the supplier's USDvf. Launch: choose limits that fit the expected fees.
 
 ## 11. What could NOT be rehearsed locally (checklist for the launch)
 
@@ -446,7 +446,7 @@ rehearsal's hardhat runs use `--network edma-testnet-rehearsal_default` and the 
 - [ ] A replica node, the public RPC behind TLS with an allow-list and rate limits, DNS.
 - [ ] Blockscout as an OP rollup explorer on this chain; contract verification (`--no-verify` was used).
 - [ ] Monitoring, alerts, backups, a sequencer restart (T7), an alert drill (T12), a week of uptime, disk growth.
-- [x] ERC-20 bridging of EDSD in both directions with `L1EDSD`, EDM L1→L2, a revocation through
+- [x] ERC-20 bridging of USDvf in both directions with `L1EDSD`, EDM L1→L2, a revocation through
       the keeper, a 16-attestor list, the energy flow, a burn report: done in wave 8 (section 5).
 - [ ] An ETH withdrawal (T2); bridging L2EDM back to L1; the replay of a **failed** message on this
       release (none failed); a game blacklisted or retired by the guardian (relayer/keeper paths

@@ -20,7 +20,7 @@
 //   bridges  with a `bridge` section in the address file: the buyback's EDM is deposited from L1
 //            through the StandardBridge and burned for real (L2EDM supply falls; the burn counter is
 //            reported towards L1EDMBurnLedger); the transfer recipient (dev account #17) bridges
-//            5,000 EDSD to L1EDSD; a LOCKED balance is refused by the real bridge. The bridge
+//            5,000 USDvf to L1EDSD; a LOCKED balance is refused by the real bridge. The bridge
 //            withdrawal and the burn report are two more L2→L1 messages for script/relay
 //
 // The signer must be the operator, the admin of FeeRouter, the network admin and the owner of

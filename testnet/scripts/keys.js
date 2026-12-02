@@ -33,7 +33,7 @@ const ROLES = [
   "TEST_USER",              // 17 smoke test: depositor
   "TEST_SUPPLIER",          // 18 smoke test: supplier of the trade order
   "ATTESTOR_TITLE",         // 19 smoke test: attestor admitted through the admin path
-  "EDMA_REDEEMER",          // 20 EDSD redeemer (REDEEMER_ADDRESS): must not be the deployer or the operator's stand-in
+  "EDMA_REDEEMER",          // 20 USDvf redeemer (REDEEMER_ADDRESS): must not be the deployer or the operator's stand-in
   "KEEPER",                 // 21 revocation keeper: gas money on both chains, no role
   "ENERGY_PRODUCER",        // 22 smoke test: producer of the meter device (receives ETT and the CLE)
 ];

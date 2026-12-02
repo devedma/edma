@@ -21,7 +21,7 @@ const B = require("./lib");
 async function main() {
   const o = await B.optionsFromEnv(hre);
   const edsd = o.edsd || B.edsdFromDeployment(o.l2ChainId);
-  if (!edsd) throw new Error("EDSD_ADDRESS is required: EDSD on the L2 (no deployment file for this chain was found)");
+  if (!edsd) throw new Error("EDSD_ADDRESS is required: USDvf on the L2 (no deployment file for this chain was found)");
   const result = await B.deployL1EDSD(hre, {
     l1Signer: o.l1Signer, l2Provider: o.l2Provider, l1Bridge: o.l1Bridge, l2Bridge: o.l2Bridge, edsd,
     name: o.l1EdsdName, symbol: o.l1EdsdSymbol, admin: o.admin, adminDelay: o.adminDelay, guardian: o.guardian,

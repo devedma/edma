@@ -201,10 +201,10 @@ address.
 
 Every pass, read-only:
 
-- `L1EDSD.totalSupply()` against `L2StandardBridge.deposits(EDSD, L1EDSD)` (the EDSD the L2 bridge
-  holds for L1EDSD). Supply above escrow means EDSD on Ethereum is not fully backed: health
+- `L1EDSD.totalSupply()` against `L2StandardBridge.deposits(EDSD, L1EDSD)` (the USDvf the L2 bridge
+  holds for L1EDSD). Supply above escrow means USDvf on Ethereum is not fully backed: health
   **failing**, alert `l1edsd_supply_exceeds_escrow`.
-- Every L2→L1 bridge withdrawal of EDSD or L2EDM (`ERC20BridgeInitiated` of the L2StandardBridge)
+- Every L2→L1 bridge withdrawal of USDvf or L2EDM (`ERC20BridgeInitiated` of the L2StandardBridge)
   is watched until it is relayed; one that was finalized and **failed** in the L1 messenger (for
   example while L1EDSD was paused) raises `bridge_message_failed` (health degraded) until somebody
   replays it. The keeper does not relay users' withdrawals.
@@ -440,11 +440,11 @@ The code makes the question answerable, it does not answer it. What the decision
 scripts/docker-hardhat.sh --only "src test script" -- test test/keeper/keeper.lib.test.js test/keeper/keeper.chain.test.js test/keeper/keeper.bridge.test.js
 ```
 
-`keeper.bridge.test.js` (real gate, exporter, mirror, EDSD, L1EDSD, L2EDM, L1EDMBurnLedger,
+`keeper.bridge.test.js` (real gate, exporter, mirror, `EDSD`, L1EDSD, L2EDM, L1EDMBurnLedger,
 BurnReserve and two pairs of mock messengers / StandardBridges): a superseded record whose
 `statusOf` already reads REVOKED still gets its revocation proven and finalized; the sweep reads
 `storedStatusOf`; a buyback → `reportBurned` → ledger on L1, a second buyback, reports sent by
-somebody else (only the highest is driven), the L2 spend rail stopping a report; an EDSD
+somebody else (only the highest is driven), the L2 spend rail stopping a report; a USDvf
 withdrawal that fails on L1 while L1EDSD is paused raises an alert that clears after the replay;
 L1EDSD supply above the escrow is a failing alert; the pure helpers.
 

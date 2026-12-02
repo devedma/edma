@@ -167,7 +167,7 @@ contract read that reverts is reported (`edma_contract_read_ok == 0`), not fatal
 | batches | `edma_batcher_last_batch_{l1_block,timestamp_seconds,age_seconds}`, `edma_batcher_batches_seen_total`, `edma_batcher_last_batch_known` | scans L1 blocks for transactions batcher → inbox (blobs and calldata alike): new blocks each pass, plus a start-up look-back of `EDMA_BATCH_SCAN_LOOKBACK` blocks (400 ≈ 80 min), newest first |
 | proposals | `edma_dispute_games_total`, `edma_proposal_{age_seconds,last_timestamp_seconds,last_game_type}`, `edma_proposal_last_l2_timestamp_seconds` + `edma_proposal_l2_lag_seconds` (super-root games) or `edma_proposal_last_l2_block` + `_l2_lag_blocks` | `DisputeGameFactory.gameCount()/gameAtIndex()`, the game's `l2SequenceNumber()` / `l2BlockNumber()` |
 | balances | `edma_account_balance_ether{role,chain,address}`, `edma_fee_vault_balance_ether{vault}` | batcher and proposer (discovered or configured), keeper, relayer, deployer, operator, redeemer, `EDMA_WATCH_ACCOUNTS`; fee vault predeploys 0x…11, 0x…19, 0x…1A, 0x…1b |
-| contracts | `edma_contract_paused{contract}` (PoVGate, EDSD, TradeSettlement, BurnReserve, EnergyApplication, L1EDSD); `edma_invariant_ok{invariant="l1edsd_supply_le_escrow"}` (`L1EDSD.totalSupply() ≤ L2StandardBridge.deposits(EDSD, L1EDSD)`), `edma_invariant_ok{invariant="burn_ledger_le_l2_burned"}` (`L1EDMBurnLedger.burnedOnL2() ≤ L2EDM.totalBurned()`), `edma_l2edm_unreported_burned`, `edma_burn_not_on_l1`; `edma_pending_admin_transfer{contract}` (`pendingDefaultAdmin()` of EDSD, TradeSettlement, FeeRouter, BurnReserve, EnergyApplication, L1EDSD; `PoVRegistry.pendingNetworkAdmin()`), `edma_pending_application_transfer{app}`; counters for the dashboards (records, claims, orders, receipts, EDSD amounts, burns, energy) | `eth_call` on both chains |
+| contracts | `edma_contract_paused{contract}` (`PoVGate`, `EDSD`, `TradeSettlement`, `BurnReserve`, `EnergyApplication`, `L1EDSD`); `edma_invariant_ok{invariant="l1edsd_supply_le_escrow"}` (`L1EDSD.totalSupply() ≤ L2StandardBridge.deposits(EDSD, L1EDSD)`), `edma_invariant_ok{invariant="burn_ledger_le_l2_burned"}` (`L1EDMBurnLedger.burnedOnL2() ≤ L2EDM.totalBurned()`), `edma_l2edm_unreported_burned`, `edma_burn_not_on_l1`; `edma_pending_admin_transfer{contract}` (`pendingDefaultAdmin()` of `EDSD`, `TradeSettlement`, `FeeRouter`, `BurnReserve`, `EnergyApplication`, `L1EDSD`; `PoVRegistry.pendingNetworkAdmin()`), `edma_pending_application_transfer{app}`; counters for the dashboards (records, claims, orders, receipts, USDvf amounts, burns, energy) | `eth_call` on both chains |
 | exporter_records | `edma_pov_exporter_records_exported`, `edma_pov_exporter_stale_statuses`, `_log_scan_lag_blocks` | `RecordExported` logs of PoVExporter from the deployment block, then `isStatusStale(recordId)` round-robin |
 
 Addresses come from the deployment file in the format of `deployments/<net>/addresses.json`
@@ -213,7 +213,7 @@ blocks = 12 h, one proposal per 3,600 s, 7-day proof maturity.
 | KeeperBridgeAlert | crit | `edma_keeper_bridge_alerts > 0` | 0m | supply above escrow or a failed bridge message |
 | OperationalAccountBalanceLow | warn | relayer L1 < **0.1**, operator L2 < **0.005** ETH | 10m | ~5 prove+finalize pairs at 30 gwei (keeper gas table); L2 gas for buybacks |
 | EdmaContractPaused | crit | any watched contract `paused()` | 0m | a pause is an incident or a drill; everybody must know |
-| EdmaBridgeSupplyInvariantViolated | crit | L1EDSD supply > EDSD escrow on L2 | 0m | unbacked EDSD on L1 |
+| EdmaBridgeSupplyInvariantViolated | crit | USDvf (bridged) supply on Ethereum > USDvf escrow on L2 | 0m | unbacked USDvf (bridged) on Ethereum |
 | EdmaBurnLedgerInvariantViolated | crit | ledger's burnedOnL2 > L2EDM.totalBurned | 0m | the ledger reports burns that did not happen |
 | EdmaBurnReportNotSent | warn | burned on L2 without a report | 1d | the keeper reports right after `BuybackClosed` |
 | EdmaAdminTransferPending | warn | a pending default-admin / network-admin / application transfer | 0m | expected only during a planned hand-over (routed once a day) |
@@ -254,7 +254,7 @@ Docker, commit the JSON):
 - **EDMA · Operator balances and spend** — L1 and L2 balances by role, ETH/day spend (6 h linear
   fit), fee vaults, keeper spend vs its daily limit, base fees.
 - **EDMA · Protocol** — records, claims, orders, exported records and stale statuses, invariants,
-  activity per hour, EDSD amounts, L1EDSD supply vs escrow, EDM burns (L2, L1 ledger, unreported),
+  activity per hour, USDvf amounts, USDvf (bridged) supply vs escrow, EDM burns (L2, L1 ledger, unreported),
   paused contracts, pending hand-overs, failing reads.
 - **EDMA · Keeper** — status, last pass, oldest pending revocation, messages by stage, deliveries
   and errors, delivery time, balances, gas price vs refusing, sweep drift.

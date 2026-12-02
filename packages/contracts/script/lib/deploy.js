@@ -13,12 +13,13 @@ const {
   TRADE_FACT_PURPOSES, ENERGY_FACT_PURPOSES, ENERGY_REGISTRIES, ENERGY_PROGRAMME_TYPES,
   tradeFactTypesOfRole, energyFactTypesOfRole,
   devWallet, TRADE_DEMO_ATTESTORS, ENERGY_DEMO_ATTESTORS, LOCAL_CHAIN_IDS, L2_MESSENGER, id,
+  EDSD_NAME, EDSD_SYMBOL, EDSD_DECIMALS,
 } = require("./common");
 const B = require("../bridge/lib");
 const { bridgeOptionsFromEnv, resolveBridge, bridgeSection, verifyBridge } = require("./bridge");
 
-// One buyback is at least periodCap / 64 (BurnReserve.minBuybackAmount): with a cap of 10,000 EDSD
-// the smallest buyback is 156.25 EDSD, small enough for the fees of one demo order (250 EDSD).
+// One buyback is at least periodCap / 64 (BurnReserve.minBuybackAmount): with a cap of 10,000 USDvf
+// the smallest buyback is 156.25 USDvf, small enough for the fees of one demo order (250 USDvf).
 const DEFAULT_MAX_BUYBACK = E.parseUnits("10000", 6); // EDSD one buyback may take out
 const DEFAULT_BUYBACK_WINDOW = 7 * 24 * 3600;         // seconds a buyback has to be closed
 const DEFAULT_PERIOD_CAP = DEFAULT_MAX_BUYBACK;       // EDSD all buybacks opened in one period may take out
@@ -102,7 +103,7 @@ function publicNetworkRefusals(f) {
   }
   if (!f.minEdmPerEdsdGiven) {
     why.push(
-      "BURN_MIN_EDM_PER_EDSD is required: the least EDM the reserve accepts per EDSD is a market fact and has " +
+      "BURN_MIN_EDM_PER_EDSD is required: the least EDM the reserve accepts per USDvf is a market fact and has " +
         "no default on a public network (without it every buyback reverts PriceBoundNotSet)"
     );
   }
@@ -124,7 +125,7 @@ function operatingKeyRefusals(f) {
   const why = [];
   for (const [what, envName, value, power] of [
     ["operator", "OPERATOR_ADDRESS", f.operator, "create, fund and cancel orders, run buybacks and register meter devices"],
-    ["redeemer", "REDEEMER_ADDRESS", f.redeemer, "settle and reject EDSD redemptions"],
+    ["redeemer", "REDEEMER_ADDRESS", f.redeemer, "settle and reject USDvf redemptions"],
   ]) {
     if (!value) {
       why.push(
@@ -197,7 +198,7 @@ function optionsFromEnv(hre, env = process.env) {
   }
   if (env.BURN_MAX_BUYBACK_EDSD) {
     if (!/^\d+(\.\d{1,6})?$/.test(env.BURN_MAX_BUYBACK_EDSD)) {
-      throw new Error(`BURN_MAX_BUYBACK_EDSD must be an amount of EDSD (e.g. 50000), got: ${env.BURN_MAX_BUYBACK_EDSD}`);
+      throw new Error(`BURN_MAX_BUYBACK_EDSD must be an amount of USDvf (e.g. 50000), got: ${env.BURN_MAX_BUYBACK_EDSD}`);
     }
     options.maxBuybackAmount = E.parseUnits(env.BURN_MAX_BUYBACK_EDSD, 6);
   }
@@ -209,7 +210,7 @@ function optionsFromEnv(hre, env = process.env) {
   }
   if (env.BURN_PERIOD_CAP_EDSD) {
     if (!/^\d+(\.\d{1,6})?$/.test(env.BURN_PERIOD_CAP_EDSD)) {
-      throw new Error(`BURN_PERIOD_CAP_EDSD must be an amount of EDSD (e.g. 200000), got: ${env.BURN_PERIOD_CAP_EDSD}`);
+      throw new Error(`BURN_PERIOD_CAP_EDSD must be an amount of USDvf (e.g. 200000), got: ${env.BURN_PERIOD_CAP_EDSD}`);
     }
     options.periodCap = E.parseUnits(env.BURN_PERIOD_CAP_EDSD, 6);
   }
@@ -221,7 +222,7 @@ function optionsFromEnv(hre, env = process.env) {
   }
   if (env.BURN_MIN_EDM_PER_EDSD) {
     if (!/^\d+(\.\d{1,18})?$/.test(env.BURN_MIN_EDM_PER_EDSD) || E.parseUnits(env.BURN_MIN_EDM_PER_EDSD, 18) === 0n) {
-      throw new Error(`BURN_MIN_EDM_PER_EDSD must be a positive amount of EDM per EDSD (e.g. 2.5), got: ${env.BURN_MIN_EDM_PER_EDSD}`);
+      throw new Error(`BURN_MIN_EDM_PER_EDSD must be a positive amount of EDM per USDvf (e.g. 2.5), got: ${env.BURN_MIN_EDM_PER_EDSD}`);
     }
     options.minEdmPerEdsd = E.parseUnits(env.BURN_MIN_EDM_PER_EDSD, 18);
   }
@@ -309,8 +310,8 @@ function optionsFromEnv(hre, env = process.env) {
 ///                        separate guardian are required (bridgeRefusals). Defaults of L1EDSD:
 ///                        admin = `admin` (the L1 deployer when the deployer stays admin),
 ///                        guardian = `guardian`, delay = `adminDelay`
-///   maxBuybackAmount, buybackWindow   BurnReserve bounds per buyback (default 10,000 EDSD, 7 days)
-///   periodCap, periodLength           BurnReserve bound per period (default 10,000 EDSD per 30 days).
+///   maxBuybackAmount, buybackWindow   BurnReserve bounds per buyback (default 10,000 USDvf, 7 days)
+///   periodCap, periodLength           BurnReserve bound per period (default 10,000 USDvf per 30 days).
 ///                        The smallest buyback follows from the cap: periodCap / 64
 ///   minEdmPerEdsd        least EDM base units per whole EDSD a buyback may be closed at (default
 ///                        2 EDM on local chains; required on a public network)
@@ -418,7 +419,7 @@ async function deployAll(hre, options = {}) {
   log(`  guardian      ${guardian}  (pause only)`);
   log(`  treasury      ${treasury}`);
   log(`  admin delay   ${adminDelay} s`);
-  log(`  buybacks      at most ${E.formatUnits(maxBuybackAmount, 6)} EDSD each, ${E.formatUnits(periodCap, 6)} EDSD per ${periodLength} s, at least ${E.formatUnits(minEdmPerEdsd, 18)} EDM per EDSD`);
+  log(`  buybacks      at most ${E.formatUnits(maxBuybackAmount, 6)} USDvf each, ${E.formatUnits(periodCap, 6)} USDvf per ${periodLength} s, at least ${E.formatUnits(minEdmPerEdsd, 18)} EDM per USDvf`);
   log(`  EDM token     ${options.edm
     ? `${options.edm} (given)`
     : plan
@@ -458,7 +459,7 @@ async function deployAll(hre, options = {}) {
   await send(`PoVRegistry.setGuardian(${guardian})`, registry.setGuardian(guardian));
 
   // ── Money ─────────────────────────────────────────────────────────────────
-  step("EDSD and FeeRouter");
+  step("EDSD contract (USDvf) and FeeRouter");
   const edsd = await deploy("EDSD", [admin, adminDelay]);
   const edsdAddr = await edsd.getAddress();
   const feeRouter = await deploy("FeeRouter", [admin, adminDelay]);
@@ -503,7 +504,7 @@ async function deployAll(hre, options = {}) {
   const burnReserveAddr = await burnReserve.getAddress();
   // Without a price bound no buyback can be opened (PriceBoundNotSet).
   await send(
-    `BurnReserve.setMinEdmPerEdsd(${E.formatUnits(minEdmPerEdsd, 18)} EDM per EDSD)`,
+    `BurnReserve.setMinEdmPerEdsd(${E.formatUnits(minEdmPerEdsd, 18)} EDM per USDvf)`,
     burnReserve.setMinEdmPerEdsd(minEdmPerEdsd)
   );
 
@@ -526,7 +527,7 @@ async function deployAll(hre, options = {}) {
   ]);
   const settlementAddr = await settlement.getAddress();
 
-  step("Wire TradeSettlement, EDSD and BurnReserve: consumer, roles, guardian");
+  step("Wire TradeSettlement, the EDSD contract (USDvf) and BurnReserve: consumer, roles, guardian");
   const CONTROLLER_ROLE = await edsd.CONTROLLER_ROLE();
   const REDEEMER_ROLE = await edsd.REDEEMER_ROLE();
   const PAUSER_ROLE = await edsd.PAUSER_ROLE();
@@ -646,7 +647,7 @@ async function deployAll(hre, options = {}) {
   // ── L1EDSD (EDSD on Ethereum) ─────────────────────────────────────────────
   let bridge = null;
   if (plan) {
-    step("L1EDSD on L1: the representation of EDSD for the rollup's StandardBridge");
+    step("L1EDSD on L1: the representation of USDvf for the rollup's StandardBridge");
     const l1Edsd = await B.deployL1EDSD(hre, {
       l1Signer: options.l1.signer, l2Provider: ethers.provider, l1Bridge: plan.l1Bridge, l2Bridge: plan.l2Bridge, edsd: edsdAddr,
       name: plan.l1EdsdName, symbol: plan.l1EdsdSymbol, admin: plan.l1EdsdAdmin, adminDelay: plan.l1EdsdAdminDelay,
@@ -686,7 +687,7 @@ async function deployAll(hre, options = {}) {
       await send(`${name}.beginDefaultAdminTransfer`, contract.beginDefaultAdminTransfer(finalAdmin));
     }
     await send("PoVRegistry.transferNetworkAdmin", registry.transferNetworkAdmin(finalAdmin));
-    log(`     ! ${finalAdmin} must call acceptDefaultAdminTransfer on EDSD, FeeRouter, TradeSettlement, BurnReserve and`);
+    log(`     ! ${finalAdmin} must call acceptDefaultAdminTransfer on the contracts EDSD, FeeRouter, TradeSettlement, BurnReserve and`);
     log(`       EnergyApplication (not before ${adminDelay} s from now) and PoVRegistry.acceptNetworkAdmin;`);
     log(`       until then the deployer ${admin} is the admin. EnergyLedger and EnergyCertificate keep the deployer`);
     log("       as their (immutable) admin: its only power was to name the energy application, once, and is used up.");
@@ -802,6 +803,11 @@ async function deployAll(hre, options = {}) {
       periodCap: periodCap.toString(),
       periodLength: Number(periodLength),
       minEdmPerEdsd: minEdmPerEdsd.toString(),
+    },
+    // The tokens' metadata as read from chain at the end of the deploy (public name and symbol;
+    // the keys stay the internal contract names). The L1 token's is in bridge.edsd.
+    tokens: {
+      EDSD: { name: await edsd.name(), symbol: await edsd.symbol(), decimals: Number(await edsd.decimals()) },
     },
     export: {
       exporter: exporterAddr,
@@ -933,8 +939,8 @@ async function verifyWiring(hre, deployment, options = {}) {
     await isFalse(`${name}: admin does not hold PAUSER_ROLE`, async () => contract.hasRole(await contract.PAUSER_ROLE(), acc.admin));
     await isFalse(`${name} is not paused`, () => contract.paused());
   }
-  await isTrue("EDSD: TradeSettlement has CONTROLLER_ROLE", async () => edsd.hasRole(await edsd.CONTROLLER_ROLE(), c.TradeSettlement));
-  await isTrue("EDSD: redeemer has REDEEMER_ROLE", async () => edsd.hasRole(await edsd.REDEEMER_ROLE(), acc.redeemer));
+  await isTrue("EDSD contract: TradeSettlement has CONTROLLER_ROLE", async () => edsd.hasRole(await edsd.CONTROLLER_ROLE(), c.TradeSettlement));
+  await isTrue("EDSD contract: redeemer has REDEEMER_ROLE", async () => edsd.hasRole(await edsd.REDEEMER_ROLE(), acc.redeemer));
   for (const [name, contract] of [["TradeSettlement", settlement], ["BurnReserve", burnReserve], ["EnergyApplication", energyApp]]) {
     await isTrue(`${name}: operator has OPERATOR_ROLE`, async () => contract.hasRole(await contract.OPERATOR_ROLE(), acc.operator));
   }
@@ -959,7 +965,7 @@ async function verifyWiring(hre, deployment, options = {}) {
   // belong to a controller the deployment lists (each of which was checked above to hold the role).
   const controllers = ((deployment.roles || {}).EDSD || {}).CONTROLLER_ROLE || [];
   await read(
-    "EDSD: every locked EDSD belongs to a listed controller that holds CONTROLLER_ROLE (no stranded locks)",
+    "EDSD contract: every locked USDvf belongs to a listed controller that holds CONTROLLER_ROLE (no stranded locks)",
     async () => {
       let sum = 0n;
       for (const controller of controllers) sum += await edsd.lockedByController(controller);
@@ -1044,7 +1050,7 @@ async function verifyWiring(hre, deployment, options = {}) {
     "FeeRouter: the milestone fee code is active",
     async () => feeRouter.effectiveFee(E.ZeroHash, await feeRouter.FEE_MILESTONE()), (f) => f.active === true, "active"
   );
-  await eq("BurnReserve.edsd == EDSD", () => burnReserve.edsd(), c.EDSD);
+  await eq("BurnReserve.edsd == USDvf", () => burnReserve.edsd(), c.EDSD);
   await eq("BurnReserve.edm == EDM", () => burnReserve.edm(), c.EDM);
   await eq("deployment.burn.edm == EDM", async () => deployment.burn?.edm, c.EDM);
   await eq("BurnReserve.sink == deployment.burn.sink", () => burnReserve.sink(), deployment.burn?.sink);
@@ -1067,7 +1073,15 @@ async function verifyWiring(hre, deployment, options = {}) {
     ([max, cap, window, period]) => max <= cap && window <= period, "max ≤ cap and window ≤ period"
   );
   await read("EDM token has 18 decimals", () => erc20(c.EDM).decimals(), (d) => Number(d) === 18, 18);
-  await read("EDSD has 6 decimals", () => edsd.decimals(), (d) => Number(d) === 6, 6);
+  await read(`USDvf: EDSD contract decimals() == ${EDSD_DECIMALS}`, () => edsd.decimals(), (d) => Number(d) === EDSD_DECIMALS, EDSD_DECIMALS);
+  // The public name and symbol: what the contract says, what the file recorded (when it has a
+  // tokens section: files written before 2 Dec 2026 have none) and what the owner decided.
+  const recordedToken = (deployment.tokens || {}).EDSD || null;
+  await read(`USDvf: EDSD contract name() and symbol() are "${EDSD_NAME}" / ${EDSD_SYMBOL}${recordedToken ? " (as recorded)" : ""}`,
+    async () => [await edsd.name(), await edsd.symbol()],
+    ([n, sym]) => n === EDSD_NAME && sym === EDSD_SYMBOL &&
+      (!recordedToken || (recordedToken.name === n && recordedToken.symbol === sym && Number(recordedToken.decimals) === EDSD_DECIMALS)),
+    `"${EDSD_NAME}" / ${EDSD_SYMBOL}${recordedToken ? ` (recorded "${recordedToken.name}" / ${recordedToken.symbol} / ${recordedToken.decimals})` : ""}`);
 
   // Trade application
   const trade = deployment.trade || {};
@@ -1082,7 +1096,7 @@ async function verifyWiring(hre, deployment, options = {}) {
   await isTrue("isConsumer(trade app, TradeSettlement)", () => registry.isConsumer(trade.appId, c.TradeSettlement));
   await eq("TradeSettlement.gate == PoVGate", () => settlement.gate(), c.PoVGate);
   await eq("TradeSettlement.registry == PoVRegistry", () => settlement.registry(), c.PoVRegistry);
-  await eq("TradeSettlement.edsd == EDSD", () => settlement.edsd(), c.EDSD);
+  await eq("TradeSettlement.edsd == USDvf", () => settlement.edsd(), c.EDSD);
   await eq("TradeSettlement.feeRouter == FeeRouter", () => settlement.feeRouter(), c.FeeRouter);
   await eq("TradeSettlement.appId == trade app", () => settlement.appId(), trade.appId);
   await eq("TradeSettlement.treasury == treasury", () => settlement.treasury(), acc.treasury);
@@ -1253,5 +1267,6 @@ async function verifyWiring(hre, deployment, options = {}) {
 
 module.exports = {
   deployAll, verifyWiring, optionsFromEnv, publicNetworkRefusals, operatingKeyRefusals, demoAttestors, tradeSchema, energySchema,
+  EDSD_NAME, EDSD_SYMBOL, EDSD_DECIMALS,
   DEFAULT_MAX_BUYBACK, DEFAULT_BUYBACK_WINDOW, DEFAULT_PERIOD_CAP, DEFAULT_PERIOD_LENGTH, LOCAL_MIN_EDM_PER_EDSD, MILESTONE_FEE,
 };

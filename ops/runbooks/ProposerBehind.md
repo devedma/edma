@@ -12,7 +12,7 @@ all although the chain is past block 3600. **Severity:** SEV-3; SEV-2 after seve
 
 ## Impact
 
-L2 runs normally, but no L2→L1 message newer than the last game can be proven: EDSD
+L2 runs normally, but no L2→L1 message newer than the last game can be proven: USDvf
 withdrawals, PoV exports, **revocations**, burn reports all wait. The keeper shows "no usable
 dispute game covers L2 block N" and `KeeperRevocationStuck` follows. In phase 1 only EDMA's
 proposer can create games.

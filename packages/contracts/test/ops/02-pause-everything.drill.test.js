@@ -42,7 +42,7 @@ async function inUse() {
 describeDrill("DRILL emergency-pause", function () {
   this.timeout(600000);
 
-  it("pause everything: the guardian pauses EDSD, the gate, TradeSettlement, EnergyApplication and BurnReserve in that order; the unwinding paths keep working; the guardian cannot unpause; the Safe unpauses in the stated order and everything works again", async function () {
+  it("pause everything: the guardian pauses the EDSD contract, the gate, TradeSettlement, EnergyApplication and BurnReserve in that order; the unwinding paths keep working; the guardian cannot unpause; the Safe unpauses in the stated order and everything works again", async function () {
     const f = await loadFixture(inUse);
     const { guardian, safe, operator, supplier, stranger, redeemer, producer } = f;
     const { edsd, gate, settlement, energyApp, burnReserve, exporter, energyCertificate, edm, mirror } = f;
@@ -119,7 +119,7 @@ describeDrill("DRILL emergency-pause", function () {
     expect(v.filter((c) => !c.ok)).to.deep.equal([]);
   });
 
-  it("pause one contract: TradeSettlement alone stops create, fund and settle; EDSD transfers and redemption keep working", async function () {
+  it("pause one contract: TradeSettlement alone stops create, fund and settle; USDvf transfers and redemption keep working", async function () {
     const f = await loadFixture(inUse);
     const { guardian, safe, supplier, stranger, settlement, edsd } = f;
     await settlement.connect(guardian).pause();

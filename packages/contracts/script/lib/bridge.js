@@ -333,8 +333,8 @@ async function verifyBridge(hre, deployment, t) {
   await eq("the exporter and the bridge use the same L2 messenger", async () => (deployment.export || {}).l2Messenger, b.l2Messenger);
   const edsdToken = new E.Contract(c.EDSD, B.TOKEN_ABI, l2);
   // What the L2 bridge asks EDSD: not a bridge-mintable token, so it is escrowed, never burned.
-  await isFalse("EDSD (L2) does not claim IOptimismMintableERC20 (the bridge escrows it)", () => B.supports(edsdToken, B.IFACE_OPTIMISM_MINTABLE));
-  await isFalse("EDSD (L2) does not claim ILegacyMintableERC20", () => B.supports(edsdToken, B.IFACE_LEGACY_MINTABLE));
+  await isFalse("USDvf (L2) does not claim IOptimismMintableERC20 (the bridge escrows it)", () => B.supports(edsdToken, B.IFACE_OPTIMISM_MINTABLE));
+  await isFalse("USDvf (L2) does not claim ILegacyMintableERC20", () => B.supports(edsdToken, B.IFACE_LEGACY_MINTABLE));
 
   const edm = b.edm;
   if (edm) {
@@ -399,8 +399,8 @@ async function verifyBridge(hre, deployment, t) {
   const l1Edsd = new E.Contract(b.L1EDSD, L1EDSD_ABI, l1);
   await read(`L1EDSD has code on L1 at ${b.L1EDSD}`, () => l1.getCode(b.L1EDSD), (code) => code !== "0x", "contract code");
   await eq("L1EDSD.bridge == L1StandardBridge", () => l1Edsd.bridge(), b.l1StandardBridge);
-  await eq("L1EDSD.remoteToken == EDSD on L2", () => l1Edsd.remoteToken(), c.EDSD);
-  await read("L1EDSD has 6 decimals, as EDSD", () => l1Edsd.decimals(), (d) => Number(d) === 6, 6);
+  await eq("L1EDSD.remoteToken == USDvf on L2", () => l1Edsd.remoteToken(), c.EDSD);
+  await read("L1EDSD has 6 decimals, as USDvf", () => l1Edsd.decimals(), (d) => Number(d) === 6, 6);
   await isTrue("L1EDSD answers ERC-165 IOptimismMintableERC20 (the L1 bridge mints and burns it)", () => B.supports(l1Edsd, B.IFACE_OPTIMISM_MINTABLE));
   await isFalse("L1EDSD does not answer ILegacyMintableERC20 (the bridge pairs it through remoteToken)", () => B.supports(l1Edsd, B.IFACE_LEGACY_MINTABLE));
   await read(`L1EDSD name and symbol are "${s.name}" / ${s.symbol}`, async () => [await l1Edsd.name(), await l1Edsd.symbol()],

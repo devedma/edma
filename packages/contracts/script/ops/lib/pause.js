@@ -109,7 +109,7 @@ async function unpausePreconditions(ctx, expected, { names, decision, picture })
     const total = await edsd.totalLocked();
     const ok = sum === total && total <= (await edsd.totalSupply()) && (await edsd.pendingRedemptions()) === (await edsd.balanceOf(edsd.target));
     add("U4", ok,
-      `EDSD supply identity holds: locks of the controllers holding CONTROLLER_ROLE (${sum}) = totalLocked (${total}) ≤ totalSupply, pendingRedemptions = escrow; no stranded locks (SupplyInvariantViolated.md: unpause only after the identity holds again)`, "EDSD");
+      `USDvf supply identity holds (EDSD contract): locks of the controllers holding CONTROLLER_ROLE (${sum}) = totalLocked (${total}) ≤ totalSupply, pendingRedemptions = escrow; no stranded locks (SupplyInvariantViolated.md: unpause only after the identity holds again)`, "EDSD");
   }
   // U5: L1EDSD supply ≤ L2 escrow (before L1EDSD is unpaused)
   if (names.includes("L1EDSD") && ctx.c.L1EDSD) {

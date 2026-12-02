@@ -5,7 +5,16 @@
 // bytes32 / address / bytes values are 0x-prefixed hex strings; uint256 values are bigint;
 // uint64 timestamps and uint16/uint32 values are number.
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.CertificateFamily = exports.BuybackState = exports.RedemptionState = exports.LockState = exports.MilestoneStatus = exports.OrderStatus = exports.AttestorStatus = exports.RecordStatus = exports.Outcome = void 0;
+exports.CertificateFamily = exports.BuybackState = exports.RedemptionState = exports.LockState = exports.MilestoneStatus = exports.OrderStatus = exports.AttestorStatus = exports.RecordStatus = exports.Outcome = exports.BRIDGED_TOKEN_NAME = exports.TOKEN_SYMBOL = exports.TOKEN_NAME = void 0;
+/**
+ * Public name and symbol of the settlement token (the `EDSD` contract on EDMA L2), as its
+ * `name()` / `symbol()` return them. Identifiers in this SDK (`EdsdBridgeClient`, `edsd` fields,
+ * deployment keys) keep the internal name `EDSD`; only the displayed name changed (SDK 0.5.1).
+ */
+exports.TOKEN_NAME = "USD Verified";
+exports.TOKEN_SYMBOL = "USDvf";
+/** Name of the bridged token on Ethereum (`L1EDSD`); its symbol is `TOKEN_SYMBOL` as well. */
+exports.BRIDGED_TOKEN_NAME = "USD Verified (bridged)";
 /** PoVTypes.Outcome — the verdict of the gate (FAIL_PENDING_FUNDS is application-level). */
 var Outcome;
 (function (Outcome) {

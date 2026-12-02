@@ -93,7 +93,7 @@ function build() {
   ]);
 
   nextId = 1;
-  out["edma-protocol.json"] = dashboard("edma-protocol", "EDMA · Protocol", "PoV records, trade orders, EDSD, burns and bridge supply, read from the chain by the EDMA chain exporter.", [
+  out["edma-protocol.json"] = dashboard("edma-protocol", "EDMA · Protocol", "PoV records, trade orders, USDvf, burns and bridge supply, read from the chain by the EDMA chain exporter.", [
     panel("stat", "PoV records", { x: 0, y: 0, w: 4, h: 4 }, [["edma_pov_records", "records"]], { instant: true }),
     panel("stat", "Claims", { x: 4, y: 0, w: 4, h: 4 }, [["edma_pov_claims", "claims"]], { instant: true }),
     panel("stat", "Trade orders", { x: 8, y: 0, w: 4, h: 4 }, [["edma_trade_orders", "orders"]], { instant: true }),
@@ -101,8 +101,8 @@ function build() {
     panel("stat", "Stale statuses on L1", { x: 16, y: 0, w: 4, h: 4 }, [["edma_pov_exporter_stale_statuses", "stale"]], { instant: true, thresholds: [green(), red(1)] }),
     panel("stat", "Invariants", { x: 20, y: 0, w: 4, h: 4 }, [["edma_invariant_ok", "{{invariant}}"]], { instant: true, mappings: [{ type: "value", options: { "0": { text: "VIOLATED", color: "red" }, "1": { text: "ok", color: "green" } } }] }),
     panel("timeseries", "Activity (per hour)", { x: 0, y: 4, w: 12, h: 8 }, [["increase(edma_pov_records[1h])", "records"], ["increase(edma_trade_orders[1h])", "orders"], ["increase(edma_trade_receipts[1h])", "milestone receipts"], ["increase(edma_energy_certificates[1h])", "certificates"]], {}),
-    panel("timeseries", "EDSD (tokens)", { x: 12, y: 4, w: 12, h: 8 }, [["edma_edsd_amount", "{{kind}}"], ["edma_burn_reserve_edsd", "burn reserve {{kind}}"]], {}),
-    panel("timeseries", "Bridge: L1EDSD supply vs EDSD escrow on L2", { x: 0, y: 12, w: 12, h: 8 }, [["edma_bridge_l1edsd_supply", "L1EDSD supply"], ["edma_bridge_edsd_escrow", "escrow (L2StandardBridge.deposits)"]], { description: "Supply must never exceed escrow (alert EdmaBridgeSupplyInvariantViolated)." }),
+    panel("timeseries", "USDvf (tokens)", { x: 12, y: 4, w: 12, h: 8 }, [["edma_edsd_amount", "{{kind}}"], ["edma_burn_reserve_edsd", "burn reserve {{kind}}"]], { unit: "suffix: USDvf" }),
+    panel("timeseries", "Bridge: USDvf (bridged) supply on Ethereum vs USDvf escrow on L2", { x: 0, y: 12, w: 12, h: 8 }, [["edma_bridge_l1edsd_supply", "USDvf (bridged) supply"], ["edma_bridge_edsd_escrow", "escrow (L2StandardBridge.deposits)"]], { unit: "suffix: USDvf", description: "Supply must never exceed escrow (alert EdmaBridgeSupplyInvariantViolated)." }),
     panel("timeseries", "EDM burns", { x: 12, y: 12, w: 12, h: 8 }, [["edma_l2edm_total_burned", "burned on L2"], ["edma_burn_ledger_burned_on_l2", "recorded on L1"], ["edma_l2edm_unreported_burned", "not yet reported"], ["edma_burn_reserve_edm_burned", "via BurnReserve"]], {}),
     panel("table", "Paused contracts", { x: 0, y: 20, w: 8, h: 8 }, [["edma_contract_paused", ""]], { instant: true, mappings: OK_BAD }),
     panel("table", "Pending admin hand-overs", { x: 8, y: 20, w: 8, h: 8 }, [["edma_pending_admin_transfer", ""], ["edma_pending_application_transfer", ""]], { instant: true, mappings: OK_BAD }),

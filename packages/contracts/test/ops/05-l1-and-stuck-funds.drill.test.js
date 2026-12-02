@@ -67,7 +67,7 @@ describeDrill("DRILL emergency-l1-messenger-paused", function () {
 describeDrill("DRILL emergency-stuck-funds", function () {
   this.timeout(600000);
 
-  it("stuck funds, supplier lost its key: the operator cancels the order — the locked EDSD is burned on-chain and the refund is paid off-chain under the refund reference", async function () {
+  it("stuck funds, supplier lost its key: the operator cancels the order — the locked USDvf is burned on-chain and the refund is paid off-chain under the refund reference", async function () {
     const f = await deployProduction();
     const order = id("ops.stuck.lostkey");
     await createAndFund(f, order, { supplier: f.newKey.address });
@@ -79,7 +79,7 @@ describeDrill("DRILL emergency-stuck-funds", function () {
     expect((await f.settlement.getOrder(order)).status).to.equal(OrderStatus.CANCELLED);
   });
 
-  it("stuck funds, a redemption that cannot be paid: the redeemer rejects it and the escrowed EDSD returns to the holder (also while EDSD is paused)", async function () {
+  it("stuck funds, a redemption that cannot be paid: the redeemer rejects it and the escrowed USDvf returns to the holder (also while the EDSD contract is paused)", async function () {
     const f = await loadFixture(exported);
     const { edsd, supplier, redeemer, guardian, safe } = f;
     const before = await edsd.balanceOf(supplier.address);
@@ -113,7 +113,7 @@ describeDrill("DRILL emergency-stuck-funds", function () {
     expect(await burnReserve.edsdOutstanding()).to.equal(0n);
   });
 
-  it("stuck funds, EDSD bridged out with a wrong remote token: the EDSD sits in the L2 bridge escrow under another pair for good; no EDMA role can release it", async function () {
+  it("stuck funds, USDvf bridged out with a wrong remote token: the USDvf sits in the L2 bridge escrow under another pair for good; no EDMA role can release it", async function () {
     const b = await loadFixture(deployBridgeFixture);
     await b.mintFree(b.alice, u(100));
     await b.edsd.connect(b.alice).approve(b.addr.l2Bridge, u(50));
@@ -127,7 +127,7 @@ describeDrill("DRILL emergency-stuck-funds", function () {
     expect(await b.l1Edsd.totalSupply()).to.equal(0n);
   });
 
-  it("stuck funds, EDSD paused when a deposit from L1 lands: the L2 message fails, stays replayable, and pays out on replay after the unpause", async function () {
+  it("stuck funds, USDvf paused when a deposit from L1 lands: the L2 message fails, stays replayable, and pays out on replay after the unpause", async function () {
     const b = await loadFixture(deployBridgeFixture);
     await b.mintFree(b.alice, u(500));
     await b.relayToL1(await b.edsdOut(b.alice, u(300)));

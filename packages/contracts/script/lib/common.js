@@ -120,6 +120,13 @@ const UNAPPROVED_DEMO_ATTESTOR = { who: "unapproved customs broker", signerIndex
 /// the admin delay be zero: the local devnet (741) and the in-process Hardhat network (also 741
 /// in hardhat.config.js; 31337 by default). Everything else is treated as a public network.
 const LOCAL_CHAIN_IDS = [741, 31337];
+
+// The settlement token's PUBLIC name and symbol (spec §14, D-26, 2 Dec 2026), as the EDSD contract
+// sets them in its constructor; "EDSD" stays the internal name of the contract. On Ethereum the
+// L1EDSD token is "USD Verified (bridged)" with the same symbol (script/bridge/lib.js defaults).
+const EDSD_NAME = "USD Verified";
+const EDSD_SYMBOL = "USDvf";
+const EDSD_DECIMALS = 6;
 const TESTNET_CHAIN_ID = 7410;
 const MAINNET_CHAIN_ID = 7411;
 
@@ -192,6 +199,7 @@ module.exports = {
   TRADE_FACT_PURPOSES, ENERGY_FACT_PURPOSES, ENERGY_REGISTRIES, ENERGY_PROGRAMME_TYPES,
   tradeFactTypesOfRole, energyFactTypesOfRole,
   DEV_MNEMONIC, devWallet, TRADE_DEMO_ATTESTORS, ENERGY_DEMO_ATTESTORS, UNAPPROVED_DEMO_ATTESTOR,
+  EDSD_NAME, EDSD_SYMBOL, EDSD_DECIMALS,
   LOCAL_CHAIN_IDS, TESTNET_CHAIN_ID, MAINNET_CHAIN_ID, L2_MESSENGER,
   REPO_ROOT, deploymentDirName, defaultAddressesPath, writeOut,
   ATTESTATION_TYPES, gateDomain, signAttestation,

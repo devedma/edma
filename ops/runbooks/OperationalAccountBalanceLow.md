@@ -1,7 +1,7 @@
 # Alert: OperationalAccountBalanceLow
 
 **Meaning:** a hot key that EDMA's services pay gas with is low: the **relayer** on L1 (proves and
-finalizes exports and EDSD withdrawals) or the **operator** on L2 (orders, devices, buybacks).
+finalizes exports and USDvf withdrawals) or the **operator** on L2 (orders, devices, buybacks).
 The `role` and `chain` labels say which. **Severity:** SEV-3. **Who:** on-call and the
 operations-wallet holder.
 **Fires when:** `edma_account_balance_ether{role="relayer",chain="l1"}` below
@@ -13,7 +13,7 @@ reports); held for `for: 10m`; `severity: warning`. Addresses: `EDMA_RELAYER_ADD
 
 ## Impact
 
-- Relayer empty: exports and EDSD withdrawals are not relayed by EDMA (anyone else, including the
+- Relayer empty: exports and USDvf withdrawals are not relayed by EDMA (anyone else, including the
   user, can still relay their own; `emergency-chain.md`, "Out of L1 gas money"). The keeper is a
   separate key (`KeeperBalanceLow.md`).
 - Operator empty on L2: the operator cannot create or fund orders, register devices or open and
