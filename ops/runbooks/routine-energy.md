@@ -35,7 +35,8 @@ or `EnergyApplication.pause()` — not by retiring the device.
    `registryId = keccak256("registry.<NAME>")`. One registry, one id: never list two spellings.
 2. **Set its serial format BEFORE its first serial**:
    `EnergyApplication.setRegistryFormat(<registryId>, <n>)` — 0 free (hyphens ignored: `AB-1-23`
-   and `AB-12-3` are one serial), 1 no hyphen, n ≥ 2 exactly n−1 hyphens (hyphens count). Once a
+   and `AB-12-3` are one serial), 1 no hyphen, n ≥ 2 exactly n−1 hyphens (hyphens count); at most
+   64 (`RegistryFormatUnsatisfiable` above: no serial of 128 bytes has more fields). Once a
    serial of the registry was used (`EnergyApplication.registrySerialsUsed(<registryId>)` > 0) it
    reverts `RegistryFormatLocked` (drill).
 3. Overlapping serial **ranges** are not detected on-chain: refusing them is the registry

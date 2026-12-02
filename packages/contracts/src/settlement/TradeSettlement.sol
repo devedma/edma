@@ -208,10 +208,7 @@ contract TradeSettlement is ITradeSettlement, PermanentAdmin, Pausable, Reentran
         // L2StandardBridge, for one, holds tokens only against its `deposits` accounting and has
         // no function that sends its own balance). EDSD itself refuses a lock for itself, and this
         // contract has no function that moves EDSD.
-        uint160 s = uint160(supplier);
-        if ((s >= PREDEPLOY_FIRST && s <= PREDEPLOY_LAST) || supplier == edsd || supplier == address(this)) {
-            revert SupplierNotAllowed(supplier);
-        }
+        if (_cannotUseEdsd(supplier, edsd)) revert SupplierNotAllowed(supplier);
         if (totalValue == 0) revert ZeroTotalValue();
         if (totalValue > type(uint160).max) revert TotalValueTooLarge(totalValue);
         uint256 n = milestones.length;
@@ -631,12 +628,23 @@ contract TradeSettlement is ITradeSettlement, PermanentAdmin, Pausable, Reentran
     }
 
     /// @dev A fee recipient cannot be zero or the EDSD contract (EDSD refuses both at release,
-    ///      which would block every settlement). It cannot be checked against the suppliers of
-    ///      open orders: if the admin points a recipient at one of them, `settle` of that
-    ///      supplier's milestones reverts (EDSD: FeeRecipientIsHolder) until the admin points it
-    ///      elsewhere; cancelling is not affected.
-    function _checkFeeRecipient(address account, address edsd_) private pure {
+    ///      which would block every settlement), nor any other address this contract knows could
+    ///      never move the EDSD it receives: this contract (it has no function that moves EDSD)
+    ///      and the OP Stack predeploys (the same rule as for a supplier, `_cannotUseEdsd`).
+    ///      It cannot be checked against the suppliers of open orders: if the admin points a
+    ///      recipient at one of them, `settle` of that supplier's milestones reverts (EDSD:
+    ///      FeeRecipientIsHolder) until the admin points it elsewhere; cancelling is not affected.
+    function _checkFeeRecipient(address account, address edsd_) private view {
         if (account == address(0)) revert ZeroAddress();
-        if (account == edsd_) revert InvalidRecipient(account);
+        if (_cannotUseEdsd(account, edsd_)) revert InvalidRecipient(account);
+    }
+
+    /// @dev True for an address that could never move EDSD it holds: an OP Stack predeploy
+    ///      (the L2StandardBridge, for one, holds tokens only against its `deposits` accounting
+    ///      and has no function that sends its own balance), the EDSD contract itself, or this
+    ///      contract, which has no function that moves EDSD.
+    function _cannotUseEdsd(address account, address edsd_) private view returns (bool) {
+        uint160 a = uint160(account);
+        return (a >= PREDEPLOY_FIRST && a <= PREDEPLOY_LAST) || account == edsd_ || account == address(this);
     }
 }

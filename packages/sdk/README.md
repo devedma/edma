@@ -1,7 +1,8 @@
 # @edma/sdk
 
-TypeScript client (ethers v6) for the EDMA L2 contracts. Version 0.5.2 follows the gas floors
-re-sized for Ethereum's Amsterdam fork; see [Changes in 0.5.2](#changes-in-052). Version 0.5.1
+TypeScript client (ethers v6) for the EDMA L2 contracts. Version 0.5.3 follows the hardening of
+decision D-29 (new custom errors); see [Changes in 0.5.3](#changes-in-053). Version 0.5.2 follows
+the gas floors re-sized for Ethereum's Amsterdam fork; see [Changes in 0.5.2](#changes-in-052). Version 0.5.1
 follows the public rename of the settlement token to USD Verified (USDvf); see
 [Changes in 0.5.1](#changes-in-051). Version
 0.5.0 added the bridge tokens (USDvf on Ethereum, EDM on EDMA L2) and follows the contracts after
@@ -463,6 +464,23 @@ packages/sdk/scripts/build.sh
 `Abi.test.js` fails until this is done, naming the contract whose ABI moved.
 
 With a working `npm install` on the host, `npm run build` (`tsc`) and `npm run typecheck` do the same.
+
+## Changes in 0.5.3
+
+ABIs regenerated for the hardening of spec decision D-29; no function or event changed, three
+custom errors are new, and the decoder names them:
+
+- `EDSD_ABI`: `VerifierNotContract(address verifier)` — `setHolderVerifier` with a non-zero
+  address that has no code.
+- `ENERGY_APPLICATION_ABI`: `RegistryFormatUnsatisfiable(uint8 fieldCount, uint256 maxFieldCount)` —
+  `setRegistryFormat` above 64 fields (`EnergyClient.setRegistryFormat` documents it).
+- `POV_REGISTRY_ABI`: `GateRegistryMismatch(address gate)` — `setGate` with a gate whose
+  `registry()` is not this registry.
+
+Behaviour that changed without a new error: `TradeSettlement.setTreasury` / `setBurnReserve` (and
+the constructor) also revert `InvalidRecipient` for the settlement contract itself and for an OP
+Stack predeploy; `changeDefaultAdminDelay` checks the role before the 30-day bound
+(`AccessControlUnauthorizedAccount` first).
 
 ## Changes in 0.5.2
 

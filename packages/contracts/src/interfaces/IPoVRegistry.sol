@@ -27,6 +27,9 @@ interface IPoVRegistry {
     error ZeroAddress();
     error ZeroValue();
     error GateAlreadySet();
+    /// @dev `setGate` with an address whose `registry()` is not this registry (or that has no
+    ///      such function, an account without code included).
+    error GateRegistryMismatch(address gate);
     error ApplicationExists();
     error ApplicationNotFound();
     /// @dev Same signature as in IPoVGate.
@@ -96,7 +99,10 @@ interface IPoVRegistry {
     /// @notice Complete a hand-over started with `transferNetworkAdmin`. Only the pending admin.
     function acceptNetworkAdmin() external;
 
-    /// @notice The gate allowed to write attestor figures. Settable once.
+    /// @notice The gate allowed to write attestor figures. Settable once, by the network admin.
+    /// @dev Reverts with ZeroAddress for zero, GateAlreadySet the second time, and
+    ///      GateRegistryMismatch unless `gate.registry()` returns this registry (the gate is
+    ///      deployed after the registry and names it in its constructor).
     function setGate(address gate) external;
 
     /// @notice Set the guardian: an address that can pause the gate (`IPoVGate.pause`) in an

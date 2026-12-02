@@ -1,6 +1,6 @@
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
-const { loadFixture, time } = require("@nomicfoundation/hardhat-network-helpers");
+const { loadFixture, time, impersonateAccount, setBalance } = require("@nomicfoundation/hardhat-network-helpers");
 const {
   id, AttestorStatus,
   APP_A, APP_B, ROLE_INSPECTOR, ROLE_CARRIER, ROLE_CUSTOMS, ORG_1, ORG_2, ORG_4,
@@ -90,7 +90,13 @@ describe("PoVRegistry", function () {
     });
 
     it("works exactly once", async function () {
-      const { registry, admin, g1, g2 } = await loadFixture(noGate);
+      const { registry, admin } = await loadFixture(noGate);
+      // Two gates that both name this registry (setGate requires it: GateRegistryMismatch otherwise).
+      const Gate = await ethers.getContractFactory("PoVGate");
+      const Ledger = await ethers.getContractFactory("OneClaimLedger");
+      const reg = await registry.getAddress();
+      const g1 = { address: await (await Gate.deploy(reg, await (await Ledger.deploy()).getAddress())).getAddress() };
+      const g2 = { address: await (await Gate.deploy(reg, await (await Ledger.deploy()).getAddress())).getAddress() };
       await expect(registry.connect(admin).setGate(g1.address)).to.emit(registry, "GateSet").withArgs(g1.address);
       expect(await registry.gate()).to.equal(g1.address);
       await expect(registry.connect(admin).setGate(g2.address))
@@ -984,15 +990,22 @@ describe("PoVRegistry", function () {
   });
 
   describe("figures written by the gate", function () {
-    // a registry whose "gate" is an EOA, so the gate-only functions can be called directly
+    // a registry whose gate's address is impersonated, so the gate-only functions can be called directly
     async function eoaGate() {
-      const [admin, ownerA, gateEoa, stranger, attestor, other] = await ethers.getSigners();
+      const [admin, ownerA, , stranger, attestor, other] = await ethers.getSigners();
       const registry = await (await ethers.getContractFactory("PoVRegistry")).deploy(admin.address);
       await registry.connect(admin).registerApplication(APP_A, ownerA.address, "A");
       await registry.connect(admin).registerApplication(APP_B, ownerA.address, "B");
       await registry.connect(ownerA).admitAttestor(APP_A, attestor.address, ORG_1, [ROLE_INSPECTOR]);
       await registry.connect(ownerA).admitAttestor(APP_B, attestor.address, ORG_1, [ROLE_INSPECTOR]);
-      await registry.connect(admin).setGate(gateEoa.address);
+      // setGate requires a gate that names this registry: deploy a real one and act from its address.
+      const ledger = await (await ethers.getContractFactory("OneClaimLedger")).deploy();
+      const gate = await (await ethers.getContractFactory("PoVGate")).deploy(await registry.getAddress(), await ledger.getAddress());
+      const gateAddr = await gate.getAddress();
+      await registry.connect(admin).setGate(gateAddr);
+      await impersonateAccount(gateAddr);
+      await setBalance(gateAddr, ethers.parseEther("10"));
+      const gateEoa = await ethers.getSigner(gateAddr);
       return { registry, admin, ownerA, gateEoa, stranger, attestor, other };
     }
 

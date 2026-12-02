@@ -694,7 +694,7 @@ describe("Review regressions / EDSD, TradeSettlement, FeeRouter", function () {
       expect((await f.settlement.getOrder(ORDER)).feesCharged).to.equal(fee);
     });
 
-    it("HELD: a holder verifier cannot re-enter or change state (STATICCALL) — a verifier that writes, and one with no code, only make requestRedemption revert", async function () {
+    it("HELD: a holder verifier cannot re-enter or change state (STATICCALL) — a verifier that writes, and one whose code is removed later, only make requestRedemption revert; one without code is refused by the setter (D-29)", async function () {
       const f = await loadFixture(h.deployFixture);
       const ORDER = id("PO-V");
       await h.createAndFund(f, ORDER);
@@ -703,7 +703,9 @@ describe("Review regressions / EDSD, TradeSettlement, FeeRouter", function () {
       await ethers.provider.send("hardhat_setCode", [f.recipient.address, "0x600160005500"]);
       await f.edsd.connect(f.admin).setHolderVerifier(f.recipient.address);
       await expect(f.edsd.connect(f.supplier).requestRedemption(u(1), id("iban"))).to.be.reverted;
-      await f.edsd.connect(f.admin).setHolderVerifier(f.stranger.address); // an EOA: accepted by the setter
+      await expect(f.edsd.connect(f.admin).setHolderVerifier(f.stranger.address)) // an EOA: refused by the setter (D-29)
+        .to.be.revertedWithCustomError(f.edsd, "VerifierNotContract").withArgs(f.stranger.address);
+      await ethers.provider.send("hardhat_setCode", [f.recipient.address, "0x"]); // the verifier's code goes away
       await expect(f.edsd.connect(f.supplier).requestRedemption(u(1), id("iban"))).to.be.reverted;
       // transfers, settlement and unwinding do not consult the verifier
       await f.edsd.connect(f.supplier).transfer(f.stranger.address, u(1));

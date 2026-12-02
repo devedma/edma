@@ -180,6 +180,68 @@ describe("PoVGatedEscrowExample (example L1 consumer of the mirror)", function (
     expect(await f.token.balanceOf(f.depositor.address)).to.equal(before + AMOUNT);
   });
 
+  // ─── Reference review (D-29): rollup pause, one deadline rule, empty refund ────────────────
+  describe("pause, deadline and empty refund (D-29)", function () {
+    it("release refuses while the rollup's L1 messenger is paused (EscrowMessengerPaused) and works again after the pause", async function () {
+      const f = await loadFixture(deployEscrow);
+      const recordId = await passClaim(f);
+      await mirrorRecord(f, recordId);
+      expect(await f.mirror.MESSENGER()).to.equal(await f.l1Messenger.getAddress());
+      await f.l1Messenger.setPaused(true);
+      await expect(f.escrow.release(recordId))
+        .to.be.revertedWithCustomError(f.escrow, "EscrowMessengerPaused").withArgs(await f.l1Messenger.getAddress());
+      expect(await f.escrow.recordUsed(recordId)).to.equal(false);
+      await f.l1Messenger.setPaused(false);
+      await f.escrow.release(recordId);
+      expect(await f.token.balanceOf(f.beneficiary.address)).to.equal(AMOUNT);
+    });
+
+    it("one rule at the deadline: release works up to refundAfter - 1 and is closed from refundAfter (EscrowReleaseClosed), when only refund pays", async function () {
+      const f = await loadFixture(deployEscrow);
+      const recordId = await passClaim(f);
+      await mirrorRecord(f, recordId);
+      const deadline = BigInt(f.refundAfter);
+
+      // At the deadline a VALID record no longer releases; the depositor's refund does.
+      await time.setNextBlockTimestamp(deadline);
+      await expect(f.escrow.release(recordId))
+        .to.be.revertedWithCustomError(f.escrow, "EscrowReleaseClosed").withArgs(deadline);
+      await expect(f.escrow.connect(f.depositor).refund()).to.emit(f.escrow, "EscrowRefunded").withArgs(f.depositor.address, AMOUNT);
+      expect(await f.escrow.recordUsed(recordId)).to.equal(false);
+      expect(await f.token.balanceOf(f.beneficiary.address)).to.equal(0);
+    });
+
+    it("one second before the deadline the record still releases", async function () {
+      const f = await loadFixture(deployEscrow);
+      const recordId = await passClaim(f);
+      await mirrorRecord(f, recordId);
+      const deadline = BigInt(f.refundAfter);
+      await time.setNextBlockTimestamp(deadline - 1n);
+      await f.escrow.release(recordId);
+      expect(await f.escrow.recordUsed(recordId)).to.equal(true);
+      expect(await f.token.balanceOf(f.beneficiary.address)).to.equal(AMOUNT);
+    });
+
+    it("refund reverts NothingToRefund on an empty escrow (after a release, or never funded)", async function () {
+      const f = await loadFixture(deployEscrow);
+      const recordId = await passClaim(f);
+      await mirrorRecord(f, recordId);
+      await f.escrow.release(recordId);
+      const empty = await f.deployUnfunded(APP_A, SUBJECT, SCHEMA_ON_BOARD);
+      await time.increaseTo(f.refundAfter);
+      await expect(f.escrow.connect(f.depositor).refund()).to.be.revertedWithCustomError(f.escrow, "NothingToRefund");
+      await expect(empty.connect(f.depositor).refund()).to.be.revertedWithCustomError(empty, "NothingToRefund");
+    });
+
+    it("a rollup pause does not hold a refund back", async function () {
+      const f = await loadFixture(deployEscrow);
+      await f.l1Messenger.setPaused(true);
+      await time.increaseTo(f.refundAfter);
+      await f.escrow.connect(f.depositor).refund();
+      expect(await f.token.balanceOf(await f.escrow.getAddress())).to.equal(0);
+    });
+  });
+
   // ─── Review finding F-7: a record is used once, and only after a wait ──────────────────────
   describe("the two protections of the pattern (review F-7)", function () {
     it("a record releases once: the same record cannot release a later funding", async function () {

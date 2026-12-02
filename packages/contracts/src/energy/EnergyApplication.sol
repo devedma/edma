@@ -38,9 +38,15 @@ interface IEnergyGateRegistryView {
 /// @dev Not upgradeable. The admin role is OpenZeppelin's AccessControlDefaultAdminRules: one
 ///      admin, handed over in two steps after a delay, never renounced and never handed to the
 ///      zero address (both revert with DefaultAdminRequired). State-changing entry points that reach
-///      other contracts are guarded against reentrancy, and this contract's own state is written
-///      before the ledger or the certificate contract is called. Both calls are atomic with the
-///      gate's record: if a mint or a binding reverts, the PASS is undone with it.
+///      other contracts are guarded against reentrancy (`nonReentrant`). The gate is asked first
+///      (its verdict decides whether anything is written); after a PASS this contract writes its
+///      own state before it calls the ledger or the certificate contract, with ONE exception:
+///      `submitCarbonClaim` stores the GRO's issue data (`carbonIssueOf`) after the mint, because
+///      it is keyed by the token id the certificate contract returns. That is safe: every entry
+///      point is `nonReentrant`, the certificate contract is fixed at deployment and mints with
+///      plain `_mint` (no `onERC721Received` callback, so no code of the recipient runs), and
+///      nothing in between reads the data. Both calls are atomic with the gate's record: if a
+///      mint or a binding reverts, the PASS is undone with it.
 contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules, Pausable, ReentrancyGuard {
     // ─── Roles ──────────────────────────────────────────────────────────────────
     /// @inheritdoc IEnergyApplication
@@ -210,6 +216,10 @@ contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules
         if (registryId == bytes32(0)) revert ZeroRegistryId();
         // Keys and facts already written under the old format would not match the new one.
         if (registrySerialsUsed[registryId] != 0) revert RegistryFormatLocked(registryId);
+        // n fields need n - 1 hyphens between n non-empty fields: at least 2n - 1 bytes. A format
+        // no serial of at most `_maxSerialLength` bytes can fit would block the registry.
+        uint256 maxFieldCount = (_maxSerialLength + 1) / 2;
+        if (fieldCount > maxFieldCount) revert RegistryFormatUnsatisfiable(fieldCount, maxFieldCount);
         registryFormat[registryId] = fieldCount;
         emit RegistryFormatSet(registryId, fieldCount);
     }
@@ -230,12 +240,13 @@ contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules
         super.renounceRole(role, account);
     }
 
-    /// @notice Schedule a new hand-over delay for the default admin. Reverts above
-    ///         MAX_DEFAULT_ADMIN_DELAY: with an absurd delay a hand-over could never complete
-    ///         and the role would be frozen with its holder.
-    function changeDefaultAdminDelay(uint48 newDelay) public override {
+    /// @dev Bounds every delay scheduled with `changeDefaultAdminDelay`: above
+    ///      MAX_DEFAULT_ADMIN_DELAY a hand-over could never complete and the role would be frozen
+    ///      with its holder. Checked here, inside the public function's `onlyRole`, so a caller
+    ///      without the role gets the access error whatever delay it asks for.
+    function _changeDefaultAdminDelay(uint48 newDelay) internal override {
         if (newDelay > MAX_DEFAULT_ADMIN_DELAY) revert DefaultAdminDelayTooLong(newDelay, MAX_DEFAULT_ADMIN_DELAY);
-        super.changeDefaultAdminDelay(newDelay);
+        super._changeDefaultAdminDelay(newDelay);
     }
 
     /// @dev A hand-over of the default admin role must name a successor.
@@ -464,6 +475,9 @@ contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules
         }
         if (result.recordId == bytes32(0)) revert GatePassWithoutRecord();
 
+        // Effects before the mint; the issue data needs the token id, so it follows the mint
+        // (see the contract's @dev: nonReentrant, and `_mint` makes no callback).
+        registrySerialsUsed[registryId] += 1;
         tokenId = IEnergyCertificate(certificate).mint(
             beneficiary,
             IEnergyCertificate.MintParams({
@@ -476,7 +490,6 @@ contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules
                 sourceConsumptionId: 0
             })
         );
-        registrySerialsUsed[registryId] += 1;
         _carbonIssues[tokenId] = CarbonIssue({
             projectId: projectId,
             vintage: vintage,
@@ -573,9 +586,10 @@ contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules
         }
         if (result.recordId == bytes32(0)) revert GatePassWithoutRecord();
 
-        // The certificate contract checks everything again and writes the serial.
-        IEnergyCertificate(certificate).bindSerial(tokenId, registryId, serial, result.recordId);
+        // Effect first, then the certificate contract, which checks everything again and writes
+        // the serial (a revert there undoes this count with the PASS).
         registrySerialsUsed[registryId] += 1;
+        IEnergyCertificate(certificate).bindSerial(tokenId, registryId, serial, result.recordId);
 
         emit CLESerialBound(tokenId, registryId, result.recordId, programmeType, serial);
         return (true, PoVTypes.Outcome.PASS);

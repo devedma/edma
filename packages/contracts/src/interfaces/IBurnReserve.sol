@@ -318,7 +318,10 @@ interface IBurnReserve {
 
     // ─── Views ──────────────────────────────────────────────────────────────────
 
-    /// @notice All EDSD that ever entered the reserve other than as a cancelled buyback's return.
+    /// @notice All EDSD that ever entered the reserve other than as a return of its own money:
+    ///         neither a cancelled buyback's return nor the uncovered part returned by the close
+    ///         that reaches BURN_CAP counts (both are in `totalEdsdReturned`). Computed as
+    ///         balance + withdrawn − returned + swept.
     function totalEdsdReceived() external view returns (uint256);
 
     /// @notice All EDSD ever taken out by `openBuyback` (including buybacks cancelled later).

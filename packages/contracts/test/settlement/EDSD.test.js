@@ -954,7 +954,7 @@ describe("EDSD", function () {
       // still the old admin, with all its powers
       expect(await edsd.defaultAdmin()).to.equal(admin.address);
       expect(await edsd.hasRole(DEFAULT_ADMIN_ROLE, newAdmin.address)).to.equal(false);
-      await edsd.connect(admin).setHolderVerifier(stranger.address);
+      await edsd.connect(admin).setHolderVerifier(await edsd.getAddress());
       await expect(edsd.connect(newAdmin).setHolderVerifier(ZERO_ADDR))
         .to.be.revertedWithCustomError(edsd, "AccessControlUnauthorizedAccount");
     });
@@ -993,11 +993,11 @@ describe("EDSD", function () {
       expect(await edsd.hasRole(DEFAULT_ADMIN_ROLE, admin.address)).to.equal(false);
       expect((await edsd.pendingDefaultAdmin())[0]).to.equal(ZERO_ADDR);
 
-      await expect(edsd.connect(admin).setHolderVerifier(stranger.address))
+      await expect(edsd.connect(admin).setHolderVerifier(await edsd.getAddress()))
         .to.be.revertedWithCustomError(edsd, "AccessControlUnauthorizedAccount");
       await expect(edsd.connect(admin).grantRole(CONTROLLER_ROLE, stranger.address))
         .to.be.revertedWithCustomError(edsd, "AccessControlUnauthorizedAccount");
-      await edsd.connect(newAdmin).setHolderVerifier(stranger.address);
+      await edsd.connect(newAdmin).setHolderVerifier(await edsd.getAddress());
       await edsd.connect(newAdmin).revokeRole(CONTROLLER_ROLE, controller.address);
       expect(await edsd.hasRole(CONTROLLER_ROLE, controller.address)).to.equal(false);
     });
@@ -1239,7 +1239,7 @@ describe("EDSD", function () {
         await edsd.connect(supplier).approve(other.address, U(7));
         expect(await edsd.allowance(supplier.address, other.address)).to.equal(U(7));
         await edsd.connect(admin).grantRole(CONTROLLER_ROLE, stranger.address);
-        await edsd.connect(admin).setHolderVerifier(stranger.address);
+        await edsd.connect(admin).setHolderVerifier(await edsd.getAddress());
         expect(await edsd.lockedOf(supplier.address)).to.equal(U(1000));
         expect(await edsd.freeBalanceOf(supplier.address)).to.equal(U(500 - 150 - 30));
       });

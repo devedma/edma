@@ -351,7 +351,7 @@ acting — `src/export/examples/PoVGatedEscrowExample.sol` shows the pattern wit
 (its "PROTECTION TWO — wait"); the delay must be longer than the withdrawal path plus the
 keeper's reaction time to be worth anything, and it narrows the window without closing it —
 and (b) read `paused()` on the address `mirror.MESSENGER()` returns and refuse to act while it
-is true.
+is true (the example does: `EscrowMessengerPaused`, its "PROTECTION THREE").
 
 ## Cost per revocation
 

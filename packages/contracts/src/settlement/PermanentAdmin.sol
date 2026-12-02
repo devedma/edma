@@ -41,10 +41,12 @@ abstract contract PermanentAdmin is AccessControlDefaultAdminRules {
         if (delay > MAX_DEFAULT_ADMIN_DELAY) revert DefaultAdminDelayTooLong(delay, MAX_DEFAULT_ADMIN_DELAY);
     }
 
-    /// @notice Schedule a new hand-over delay. Reverts above MAX_DEFAULT_ADMIN_DELAY.
-    function changeDefaultAdminDelay(uint48 newDelay) public virtual override {
+    /// @dev `changeDefaultAdminDelay` (default admin only) schedules through here: a delay above
+    ///      MAX_DEFAULT_ADMIN_DELAY reverts. The bound is checked after the role, so a caller
+    ///      without the role gets the access error whatever delay it asks for.
+    function _changeDefaultAdminDelay(uint48 newDelay) internal virtual override {
         if (newDelay > MAX_DEFAULT_ADMIN_DELAY) revert DefaultAdminDelayTooLong(newDelay, MAX_DEFAULT_ADMIN_DELAY);
-        super.changeDefaultAdminDelay(newDelay);
+        super._changeDefaultAdminDelay(newDelay);
     }
 
     /// @notice Start handing the default admin to `newAdmin`. Reverts for the zero address.

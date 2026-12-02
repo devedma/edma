@@ -278,7 +278,8 @@ export class EnergyClient extends ContractClient {
 
   /**
    * Admin: give a registry a fixed serial format, before its first serial (`RegistryFormatLocked`
-   * after). Emits RegistryFormatSet.
+   * after). At most 64 fields, the most a serial of 128 bytes can have (`RegistryFormatUnsatisfiable`
+   * above). Emits RegistryFormatSet.
    */
   async setRegistryFormat(registryId: Hex, fieldCount: number): Promise<TxResult> {
     return this.send("setRegistryFormat", registryId, fieldCount);

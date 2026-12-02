@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.24;
 
-/// @title IOneClaimLedger — one fact, one valid record, for every application and network
+/// @title IOneClaimLedger — one record per uniqueness key, for ever, for every application and network
 /// @notice The reason the PoV core lives on its own chain: attestor signatures can be checked
 ///         anywhere, but only one ledger can say that a fact has not been used before.
-///         Written only by the gate. A claimed key is never released.
+///         Written only by the gate. A claimed key is never released, not even when the record
+///         that claimed it is REVOKED: a revoked fact cannot be claimed again.
 /// @dev This interface declares every external function, event and custom error of OneClaimLedger.
 interface IOneClaimLedger {
     error NotDeployer();

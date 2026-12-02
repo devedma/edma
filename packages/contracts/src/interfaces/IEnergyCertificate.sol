@@ -167,7 +167,8 @@ interface IEnergyCertificate {
     /// @notice Mint one certificate to `to`.
     /// @dev Reverts unless: caller is the application; `to` non-zero; family is CLE or GRO;
     ///      0 < quantity < 2^128; registryId and serial are both set or both empty; the serial is at most
-    ///      MAX_SERIAL_LENGTH bytes and canonical; the (registryId, serial) pair is unused;
+    ///      MAX_SERIAL_LENGTH bytes and canonical; it fits the registry's format as the application
+    ///      reports it (`SerialFormatMismatch`); the (registryId, serial) pair is unused;
     ///      CLE: sourceConsumptionId non-zero, recordId zero, NO registry reference;
     ///      GRO: recordId non-zero, sourceConsumptionId zero, registry reference present.
     ///      Uses plain `_mint` (no `onERC721Received` callback): minting never hands control to
@@ -198,11 +199,13 @@ interface IEnergyCertificate {
     /// @notice Certificate data. Reverts for a token that does not exist.
     function getCertificate(uint256 tokenId) external view returns (Certificate memory);
     function isRetired(uint256 tokenId) external view returns (bool);
-    /// @notice True when a certificate (of either family, retired or not) holds this serial under
-    ///         any hyphenation (the lookup is by `serialKey`).
+    /// @notice True when a certificate (of either family, retired or not) holds this serial's key
+    ///         (the lookup is by `serialKey`): under any hyphenation for a registry of format 0 or 1,
+    ///         as spelled (hyphens included) for a registry of format n >= 2.
     function serialUsed(bytes32 registryId, string calldata serial) external view returns (bool);
-    /// @notice Token holding this serial (under any hyphenation), or 0. The spelling the token
-    ///         stores is in `getCertificate(tokenId).serial`.
+    /// @notice Token holding this serial's key, or 0: under any hyphenation for a registry of
+    ///         format 0 or 1, as spelled for format n >= 2 (see `serialKey`). The spelling the
+    ///         token stores is in `getCertificate(tokenId).serial`.
     function tokenOfSerial(bytes32 registryId, string calldata serial) external view returns (uint256);
     /// @notice True when `serial` is in canonical spelling: non-empty, made only of ASCII `0-9`,
     ///         `A-Z` and `-` (upper case only, no whitespace), not starting or ending with `-`

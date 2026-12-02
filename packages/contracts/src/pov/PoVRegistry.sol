@@ -124,6 +124,12 @@ contract PoVRegistry is IPoVRegistry {
     function setGate(address gate_) external onlyNetworkAdmin {
         if (gate_ == address(0)) revert ZeroAddress();
         if (gate != address(0)) revert GateAlreadySet();
+        // The gate names its registry at construction (immutable); it must be this one, or the
+        // gate would read another registry's attestors while this one counts its passes.
+        (bool ok, bytes memory data) = gate_.staticcall(abi.encodeWithSignature("registry()"));
+        if (!ok || data.length != 32 || abi.decode(data, (uint256)) != uint256(uint160(address(this)))) {
+            revert GateRegistryMismatch(gate_);
+        }
         gate = gate_;
         emit GateSet(gate_);
     }

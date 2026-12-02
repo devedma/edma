@@ -12,7 +12,7 @@ Fiecare parte se încheie cu fluxuri de la un capăt la altul.
 
 **Convenții.** Tokenul de decontare se numește public „USD Verified", simbol USDvf; în cod, contractul lui se numește încă `EDSD`. Numele de funcții, erori, evenimente și roluri apar exact ca în cod.
 
-**Stare.** Contractele sunt construite și testate local (1755 de teste) și au trecut prin trei review-uri interne. Nu au audit extern și nu sunt instalate pe o rețea publică.
+**Stare.** Contractele sunt construite și testate local (1767 de teste) și au trecut prin trei review-uri interne. Nu au audit extern și nu sunt instalate pe o rețea publică.
 
 ---
 
@@ -76,10 +76,10 @@ Atestatorul trimite, pe lângă semnătură, `(attestor, role, issuedAt, expires
 | Valoare | Când apare |
 |---|---|
 | `PASS` (0) | Afirmația a trecut toate verificările. |
-| `FAIL_INCOMPLETE` (1) | Schemă lipsă sau inactivă, tip de fapt partajat nepermis aplicației, prea puține atestări, rol cerut neacoperit. |
+| `FAIL_INCOMPLETE` (1) | Schemă lipsă sau inactivă (`E_SCHEMA_NOT_FOUND`), tip de fapt partajat nepermis aplicației (`E_FACT_TYPE_NOT_ALLOWED`), prea puține atestări, rol cerut neacoperit. |
 | `FAIL_SIG` (2) | Semnătură greșită (sau făcută pentru alt consumator), semnatar neadmis în aplicație, neaprobat de rețea pentru un tip de fapt partajat, rol nedeținut. |
 | `FAIL_CONFLICT` (3) | Același atestator de două ori sau doi atestatori ai aceleiași organizații. |
-| `FAIL_DUPLICATE` (4) | Faptul (cheia de unicitate) a fost deja folosit sau subiectul are deja o înregistrare VALID. |
+| `FAIL_DUPLICATE` (4) | Subiectul are deja o înregistrare VALID sau cheia de unicitate a faptului a fost revendicată vreodată: cheia rămâne revendicată pentru totdeauna, și după ce înregistrarea care a folosit-o a fost revocată (REVOKED). |
 | `FAIL_STALE` (5) | Atestare expirată, încă nevalabilă, mai veche decât permite schema sau datată înainte de începutul perioadei active a cheii. |
 | `FAIL_PENDING_FUNDS` (6) | Rezervat aplicațiilor; poarta nu îl întoarce niciodată. |
 | `FAIL_REVOKED` (7) | Atestator suspendat sau revocat (de aplicație sau la nivel de rețea). |
@@ -138,8 +138,8 @@ Atestatorul trimite, pe lângă semnătură, `(attestor, role, issuedAt, expires
 
 #### `changeDefaultAdminDelay(newDelay)`
 - **Cine o poate apela:** administratorul.
-- **Ce face, pas cu pas:** 1. refuză o valoare peste 30 de zile; 2. lasă OpenZeppelin să programeze schimbarea (o creștere intră în vigoare după cel mult 5 zile, `defaultAdminDelayIncreaseWait`; o scădere după diferența dintre cele două întârzieri).
-- **Când refuză:** `DefaultAdminDelayTooLong`; apelant fără rol → `AccessControlUnauthorizedAccount`.
+- **Ce face, pas cu pas:** 1. verifică rolul de administrator (OpenZeppelin); 2. refuză o valoare peste 30 de zile; 3. lasă OpenZeppelin să programeze schimbarea (o creștere intră în vigoare după cel mult 5 zile, `defaultAdminDelayIncreaseWait`; o scădere după diferența dintre cele două întârzieri).
+- **Când refuză:** apelant fără rol → `AccessControlUnauthorizedAccount` (verificat primul, oricare ar fi valoarea cerută); valoare peste 30 de zile → `DefaultAdminDelayTooLong`.
 - **Ce evenimente emite:** `DefaultAdminDelayChangeScheduled` (și eventual `DefaultAdminDelayChangeCanceled`).
 - **De reținut:** fără plafon, o întârziere absurdă (OpenZeppelin acceptă până la 2^48 secunde) ar îngheța rolul la deținătorul curent.
 
@@ -224,10 +224,10 @@ Atestatorul trimite, pe lângă semnătură, `(attestor, role, issuedAt, expires
 
 #### `setGate(gate_)`
 - **Cine o poate apela:** administratorul de rețea, o singură dată.
-- **Ce face:** fixează poarta, singura care poate scrie cifrele atestatorilor.
-- **Când refuză:** `NotNetworkAdmin`; adresă zero → `ZeroAddress`; deja setată → `GateAlreadySet`.
+- **Ce face:** verifică faptul că poarta indicată folosește chiar acest registru (îi citește `registry()`) și o fixează ca singura care poate scrie cifrele atestatorilor.
+- **Când refuză:** `NotNetworkAdmin`; adresă zero → `ZeroAddress`; deja setată → `GateAlreadySet`; `registry()` al porții nu este acest registru, sau adresa nu are o asemenea funcție (inclusiv o adresă fără cod) → `GateRegistryMismatch(gate)`.
 - **Ce evenimente emite:** `GateSet`.
-- **De reținut:** registrul nu verifică dacă poarta indicată folosește chiar acest registru; corectitudinea legăturii ține de scriptul de instalare. Nu se mai poate schimba.
+- **De reținut:** poarta se instalează după registru și îl primește în constructor, deci verificarea e posibilă la `setGate`; scriptul de instalare o repetă. Nu se mai poate schimba.
 
 #### `setGuardian(guardian_)`
 - **Cine o poate apela:** administratorul de rețea.
@@ -765,13 +765,15 @@ Schimbările produse de regulile „înlocuită" și „ambiguă" nu emit evenim
 
 **La ce folosește.** Exemplu didactic, **nu pentru producție**, neauditat. Arată unei terțe părți cum să folosească `PoVMirror`: un escrow pe Ethereum ține un token ERC-20 pentru un anumit (aplicație, subiect) și îl plătește beneficiarului doar dacă oglinda raportează o înregistrare VALID exact pentru acea aplicație, acel subiect și schema așteptată. Ideea de copiat este tiparul din `release`, nu contractul.
 
-**Cum se leagă de restul.** Citește din `PoVMirror` (`getRecord`, `recordOf`, `receivedAt`, `recordHashOf`) și mută tokenul ERC-20 cu SafeERC20.
+**Cum se leagă de restul.** Citește din `PoVMirror` (`getRecord`, `recordOf`, `receivedAt`, `recordHashOf`, `MESSENGER`), citește `paused()` pe mesageria L1 a rollup-ului și mută tokenul ERC-20 cu SafeERC20.
+
+**O singură regulă la termen.** Înainte de `refundAfter` doar `release` poate plăti (beneficiarului); de la `refundAfter` încolo doar `refund` poate plăti (depozitarului), iar `release` refuză chiar și o înregistrare VALID. Cele două nu se pot întrece la limită, iar riscul unei plăți pe un VALID învechit nu crește cu timpul. Depozitarul trebuie să aleagă `refundAfter` cu o marjă pentru drumul mesajelor L2→L1 și pentru o eventuală pauză a rollup-ului.
 
 **Roluri și cine le deține.**
 | Rol | Ce poate face | Ce NU poate face |
 |---|---|---|
-| Oricine | Alimentează escrow-ul; cere plata cu un `recordId` | Nu poate alege beneficiarul sau suma |
-| `depositor` | Retrage soldul după `refundAfter` | Nu poate retrage înainte |
+| Oricine | Alimentează escrow-ul; cere plata cu un `recordId`, înainte de `refundAfter` | Nu poate alege beneficiarul sau suma; nu poate cere plata după termen |
+| `depositor` | Retrage soldul de la `refundAfter` încolo | Nu poate retrage înainte |
 | `beneficiary` | Primește plata | — |
 
 **Ce ține minte (stare).** Toate setările sunt imuabile: oglinda, tokenul, `appId`, `subject`, `expectedSchemaId`, `beneficiary`, `depositor`, `refundAfter`, `releaseDelay`. Variabil: `recordUsed[recordId]` (o înregistrare plătește o singură dată).
@@ -791,30 +793,31 @@ Schimbările produse de regulile „înlocuită" și „ambiguă" nu emit evenim
 #### `release(recordId)`
 - **Cine o poate apela:** oricine; înregistrarea decide.
 - **Ce face, pas cu pas:**
-  1. citește înregistrarea din oglindă (nu crede câmpuri de la apelant);
-  2. trebuie cunoscută și VALID;
-  3. aplicația, subiectul și schema trebuie să fie cele așteptate;
-  4. trebuie să fie înregistrarea curentă a subiectului (`recordOf`);
-  5. nu a mai plătit aici (protecția 1);
-  6. au trecut `releaseDelay` secunde de la sosirea pe L1 (protecția 2);
-  7. soldul e nenul;
-  8. marchează înregistrarea folosită, emite evenimentul, transferă tot soldul beneficiarului.
-- **Când refuză:** `EscrowRecordUnknown`; `EscrowRecordNotValid(recordId, status)`; `WrongApplication`; `WrongSubject`; `WrongSchema`; `EscrowRecordNotCurrent(recordId, current)`; `EscrowRecordAlreadyUsed`; `EscrowReleaseDelayNotOver(recordId, releasableAt)`; `NothingToRelease`.
+  1. refuză de la `refundAfter` încolo (după termen plătește doar `refund`);
+  2. refuză cât timp mesageria L1 a rollup-ului (`mirror.MESSENGER()`) e în pauză: atunci nicio revocare nu poate ajunge în oglindă (protecția 3);
+  3. citește înregistrarea din oglindă (nu crede câmpuri de la apelant) și cere să fie cunoscută și VALID;
+  4. aplicația, subiectul și schema trebuie să fie cele așteptate;
+  5. trebuie să fie înregistrarea curentă a subiectului (`recordOf`);
+  6. nu a mai plătit aici (protecția 1);
+  7. au trecut `releaseDelay` secunde de la sosirea pe L1 (protecția 2);
+  8. soldul e nenul;
+  9. marchează înregistrarea folosită, emite evenimentul, transferă tot soldul beneficiarului.
+- **Când refuză:** `EscrowReleaseClosed(refundAfter)`; `EscrowMessengerPaused(messenger)`; `EscrowRecordUnknown`; `EscrowRecordNotValid(recordId, status)`; `WrongApplication`; `WrongSubject`; `WrongSchema`; `EscrowRecordNotCurrent(recordId, current)`; `EscrowRecordAlreadyUsed`; `EscrowReleaseDelayNotOver(recordId, releasableAt)`; `NothingToRelease`.
 - **Ce evenimente emite:** `EscrowReleased(recordId, recordHash, beneficiary, amount)`.
-- **De reținut:** risc rezidual: o revocare făcută pe L2 prea târziu ca să ajungă în fereastra de așteptare, sau netrimisă de nimeni, nu oprește plata. Exemplul nu verifică pauza mesageriei L1, deși `IPoVMirror` o recomandă.
+- **De reținut:** risc rezidual: o revocare făcută pe L2 prea târziu ca să ajungă în fereastra de așteptare, sau netrimisă de nimeni, nu oprește plata. Verificarea pauzei acoperă doar pauza în curs: o revocare întârziată de o pauză deja încheiată poate fi încă pe drum.
 
 #### `refund()`
 - **Cine o poate apela:** `depositor`.
-- **Ce face:** după `refundAfter`, îi transferă tot soldul.
-- **Când refuză:** alt apelant → `NotDepositor`; prea devreme → `RefundNotOpen(refundAfter)`.
+- **Ce face:** de la `refundAfter` încolo, îi transferă tot soldul.
+- **Când refuză:** alt apelant → `NotDepositor`; prea devreme → `RefundNotOpen(refundAfter)`; sold zero → `NothingToRefund`.
 - **Ce evenimente emite:** `EscrowRefunded(depositor, amount)`.
-- **De reținut:** funcționează și cu sold zero (emite cu suma 0). După `refundAfter`, `release` rămâne și ea posibilă: cine apelează primul ia soldul.
+- **De reținut:** de la `refundAfter` `release` este închisă, deci cele două nu se pot întrece. `refund` nu citește oglinda și nici mesageria: o pauză a rollup-ului nu o oprește.
 
 ### Funcții de citire
 | Funcție | Ce întoarce |
 |---|---|
 | `mirror()`, `token()`, `appId()`, `subject()`, `expectedSchemaId()`, `beneficiary()`, `depositor()` | Setările imuabile. |
-| `refundAfter()` | Momentul L1 de la care depozitarul poate retrage. |
+| `refundAfter()` | Momentul L1 de la care depozitarul poate retrage și de la care `release` este închisă. |
 | `releaseDelay()` | Secundele de așteptare după sosirea înregistrării pe L1. |
 | `recordUsed(recordId)` | Dacă înregistrarea a plătit deja aici. |
 
@@ -846,13 +849,13 @@ Schimbările produse de regulile „înlocuită" și „ambiguă" nu emit evenim
 1. Off-chain, fiecare atestator calculează `PoVGate.attestationDigest(claim, role, consumer, issuedAt, expiresAt)` și semnează.
 2. Oricine apelează contractul consumator (de exemplu `TradeSettlement.settle`), care construiește afirmația și apelează `PoVGate.verify(claim, attestations)`.
 3. Poarta: `registry.claimContext(...)`, apoi pentru fiecare atestare `registry.attestorContext(...)`, verificările 1–6, `ledger.isClaimed(key)`.
-4. La PASS: `ledger.claim(key, recordId, appId)`, `registry.recordPasses(appId, attestors)`, eveniment `ClaimPassed`; consumatorul primește `recordId` și acționează (de exemplu eliberează o tranșă).
+4. La PASS: poarta salvează înregistrarea, apoi `ledger.claim(key, recordId, appId)`, `registry.recordPasses(appId, attestors)`, eveniment `ClaimPassed`; consumatorul primește `recordId` și acționează (de exemplu eliberează o tranșă).
 5. La FAIL: eveniment `ClaimFailed`, eventual `registry.recordFail` (o dată pe atestare); consumatorul primește verdictul și nu face nimic.
 
 ### Flux 3 · Export pe Ethereum și consum de un escrow
 1. Pe L2, oricine: `PoVExporter.exportRecord(recordId, 2_200_000)` (opțional și `exportAttestors(recordId, minAttestorsGasLimit(recordId))`).
 2. Mesajul e dovedit și finalizat pe L1 (relayer-ul `script/relay/relay.js` sau oricine); `L1CrossDomainMessenger` apelează `PoVMirror.receiveRecord(...)`, care verifică `recordHash` și salvează înregistrarea.
-3. După `releaseDelay` de la `mirror.receivedAt(recordId)`, oricine apelează `PoVGatedEscrowExample.release(recordId)`; escrow-ul verifică `getRecord`, `recordOf`, `recordUsed` și plătește beneficiarul.
+3. După `releaseDelay` de la `mirror.receivedAt(recordId)` și înainte de `refundAfter`, oricine apelează `PoVGatedEscrowExample.release(recordId)`; escrow-ul verifică pauza mesageriei L1, `getRecord`, `recordOf`, `recordUsed` și plătește beneficiarul.
 
 ### Flux 4 · Revocare și propagarea ei pe L1
 1. Pe L2, proprietarul aplicației sau administratorul de rețea: `PoVGate.revoke(recordId, reason)` → status REVOKED, `registry.recordReversal` pentru fiecare atestator, eveniment `RecordRevoked`. Cheia de unicitate rămâne folosită.
@@ -900,7 +903,7 @@ Această parte descrie contractele prin care trec banii în EDMA L2.
 | `beginDefaultAdminTransfer(newAdmin)` | administratorul | Programează predarea rolului de administrator către `newAdmin`, după `defaultAdminDelay`. Emite `DefaultAdminTransferScheduled`. | `DefaultAdminRequired` dacă `newAdmin` e zero |
 | `acceptDefaultAdminTransfer()` | noul administrator programat | Finalizează predarea după expirarea întârzierii. Emite `RoleRevoked` (vechiul) și `RoleGranted` (noul). | `AccessControlInvalidDefaultAdmin` (nu ești cel programat); `AccessControlEnforcedDefaultAdminDelay` (întârzierea nu a trecut) |
 | `cancelDefaultAdminTransfer()` | administratorul | Anulează o predare programată. Emite `DefaultAdminTransferCanceled` dacă exista una. | `AccessControlUnauthorizedAccount` |
-| `changeDefaultAdminDelay(newDelay)` | administratorul | Programează o nouă întârziere de predare. O creștere intră în vigoare după cel mult 5 zile (`defaultAdminDelayIncreaseWait`); o scădere, după diferența dintre vechea și noua valoare. Emite `DefaultAdminDelayChangeScheduled`. | `DefaultAdminDelayTooLong` peste 30 de zile |
+| `changeDefaultAdminDelay(newDelay)` | administratorul | Programează o nouă întârziere de predare. O creștere intră în vigoare după cel mult 5 zile (`defaultAdminDelayIncreaseWait`); o scădere, după diferența dintre vechea și noua valoare. Emite `DefaultAdminDelayChangeScheduled`. | `AccessControlUnauthorizedAccount` (verificat primul); `DefaultAdminDelayTooLong` peste 30 de zile |
 | `rollbackDefaultAdminDelay()` | administratorul | Anulează schimbarea de întârziere programată. Emite `DefaultAdminDelayChangeCanceled`. | `AccessControlUnauthorizedAccount` |
 
 **Funcții de citire moștenite:** `hasRole`, `getRoleAdmin`, `defaultAdmin` (administratorul actual), `owner` (același), `pendingDefaultAdmin` (cine e programat și când), `defaultAdminDelay`, `pendingDefaultAdminDelay`, `defaultAdminDelayIncreaseWait` (5 zile), `supportsInterface`, `DEFAULT_ADMIN_ROLE` (0x00…00), `MAX_DEFAULT_ADMIN_DELAY`.
@@ -1024,9 +1027,9 @@ Această parte descrie contractele prin care trec banii în EDMA L2.
 #### `setHolderVerifier(verifier)`
 - **Cine o poate apela:** `DEFAULT_ADMIN_ROLE`.
 - **Ce face:** setează (sau șterge, cu adresa zero) contractul care spune cine poate cere răscumpărare.
-- **Când refuză (erori):** `AccessControlUnauthorizedAccount`.
+- **Când refuză (erori):** `AccessControlUnauthorizedAccount`; adresă nenulă fără cod → `VerifierNotContract(verifier)`.
 - **Ce evenimente emite:** `HolderVerifierSet(verifier)`.
-- **De reținut:** Adresa nu este verificată. Un verificator fără cod sau care eșuează face ca **toate** cererile de răscumpărare să eșueze până la corectare. Verificatorul nu limitează transferurile.
+- **De reținut:** Se acceptă doar zero (fără verificare) sau o adresă cu cod: un apel către o adresă fără cod nu întoarce date, deci toate cererile ar eșua. Că un contract cu cod răspunde corect la `isVerified` ține de administrator: un verificator care eșuează face ca **toate** cererile de răscumpărare să eșueze până la corectare. Verificatorul nu limitează transferurile.
 
 #### `pause()` / `unpause()`
 - **Cine o poate apela:** `pause` — `PAUSER_ROLE`; `unpause` — doar `DEFAULT_ADMIN_ROLE`.
@@ -1114,7 +1117,7 @@ Această parte descrie contractele prin care trec banii în EDMA L2.
 | `PAUSER_ROLE` (guardian) | `pause` | Nu poate relua |
 | Oricine | `settle` | Nu alege aplicația, subiectul sau schema; furnizează doar cele două hash-uri și atestările |
 
-Constructorul acordă doar rolul de administrator.
+Constructorul acordă doar rolul de administrator. Aplică celor doi destinatari ai taxelor aceleași reguli ca `setTreasury` / `setBurnReserve` (`ZeroAddress`, `InvalidRecipient`).
 
 **Ce ține minte (stare).**
 - Fix la instalare (imutabile): adresa porții (`gate`), a registrului PoV (`registry`, citit din poartă), a tokenului (`edsd`), a routerului de taxe (`feeRouter`), id-ul aplicației PoV (`appId`), codul taxei de etapă.
@@ -1180,9 +1183,9 @@ Constructorul acordă doar rolul de administrator.
 #### `setTreasury(treasury)` / `setBurnReserve(burnReserve)`
 - **Cine o poate apela:** `DEFAULT_ADMIN_ROLE`.
 - **Ce face:** schimbă destinatarul jumătății de taxă pentru trezorerie, respectiv pentru rezerva de ardere.
-- **Când refuză (erori):** `AccessControlUnauthorizedAccount`; `ZeroAddress`; `InvalidRecipient` (adresa contractului `EDSD`).
+- **Când refuză (erori):** `AccessControlUnauthorizedAccount`; `ZeroAddress`; `InvalidRecipient` pentru o adresă care n-ar putea muta niciodată USDvf primiți: contractul `EDSD`, chiar `TradeSettlement` sau un predeploy OP Stack (0x4200…0000–0x4200…07ff; aceleași adrese pe care `createOrder` le refuză ca furnizor).
 - **Ce evenimente emite:** `TreasurySet(treasury)` / `BurnReserveSet(burnReserve)`.
-- **De reținut:** Efect imediat pentru toate decontările următoare, ale comenzilor vechi și noi. Dacă noua adresă este furnizorul unei comenzi deschise, `settle` pentru acel furnizor eșuează (`FeeRecipientIsHolder` din `EDSD`) până la o nouă schimbare; anularea nu e afectată. Contractul nu verifică altceva: o adresă care nu poate muta USDvf (de exemplu chiar `TradeSettlement`) ar bloca taxele acolo.
+- **De reținut:** Efect imediat pentru toate decontările următoare, ale comenzilor vechi și noi. Dacă noua adresă este furnizorul unei comenzi deschise, `settle` pentru acel furnizor eșuează (`FeeRecipientIsHolder` din `EDSD`) până la o nouă schimbare; anularea nu e afectată. Dincolo de adresele de mai sus, contractul nu poate ști dacă destinatarul poate muta USDvf: alegerea rămâne a administratorului.
 
 #### `pause()` / `unpause()`
 - **Cine o poate apela:** `pause` — `PAUSER_ROLE`; `unpause` — `DEFAULT_ADMIN_ROLE`.
@@ -1486,7 +1489,7 @@ Plus funcțiile moștenite de administrare (vezi `PermanentAdmin`).
 
 | Funcție | Ce întoarce |
 |---|---|
-| `totalEdsdReceived()` | Tot ce a intrat vreodată ca USDvf (sold + retras − returnat + mutat la trezorerie). |
+| `totalEdsdReceived()` | Tot ce a intrat vreodată ca USDvf, fără banii proprii întorși: nici returul unui buyback anulat, nici restul neacoperit întors de închiderea care atinge `BURN_CAP` (ambele sunt în `totalEdsdReturned`). Calculat ca sold + retras − returnat + mutat la trezorerie. |
 | `totalEdsdWithdrawn()` | Tot ce a ieșit prin `openBuyback`, inclusiv anulate ulterior. |
 | `totalEdsdCovered()` | USDvf acoperiți de arderi (buyback-uri închise). |
 | `totalEdsdReturned()` | USDvf întorși: buyback-uri anulate plus restul închiderii finale. |
@@ -2221,10 +2224,11 @@ S este seria fără cratime (formatele 0 și 1) sau cu cratime (format n ≥ 2).
 - **Ce face, pas cu pas:**
   1. refuză id-ul zero;
   2. refuză dacă registrul a avut deja o serie folosită (`registrySerialsUsed` ≠ 0: un GRO emis sau un CLE legat);
-  3. salvează formatul (0 liber, 1 fără cratimă, n ≥ 2 exact n câmpuri).
-- **Când refuză (erori):** `AccessControlUnauthorizedAccount`; `ZeroRegistryId`; `RegistryFormatLocked`.
+  3. refuză un format pe care nicio serie nu-l poate îndeplini: n câmpuri cer cel puțin 2n − 1 octeți, deci peste (128 + 1) / 2 = 64 câmpuri;
+  4. salvează formatul (0 liber, 1 fără cratimă, n ≥ 2 exact n câmpuri).
+- **Când refuză (erori):** `AccessControlUnauthorizedAccount`; `ZeroRegistryId`; `RegistryFormatLocked`; `RegistryFormatUnsatisfiable(fieldCount, 64)`.
 - **Ce evenimente emite:** `RegistryFormatSet`.
-- **De reținut:** formatul se blochează după prima serie, pentru că cheile și fact hash-urile deja scrise nu s-ar mai potrivi. Este independent de lista albă (trebuie setate ambele). Regula de operare: formatul se setează înainte de prima serie (O-32). Contractul acceptă orice valoare 0–255; un format peste 64 nu poate fi îndeplinit de nicio serie de maxim 128 de octeți (n câmpuri cer cel puțin 2n − 1 octeți), deci ar bloca registrul până la corectare (corectarea e posibilă, nefiind încă nicio serie).
+- **De reținut:** formatul se blochează după prima serie, pentru că cheile și fact hash-urile deja scrise nu s-ar mai potrivi. Este independent de lista albă (trebuie setate ambele). Regula de operare: formatul se setează înainte de prima serie (O-32). Valorile acceptate sunt 0–64; 64 de câmpuri de câte un caracter fac exact 127 de octeți, sub limita de 128.
 
 #### `setEnergyProgramme(programmeType, allowed)`
 - **Cine o poate apela:** `DEFAULT_ADMIN_ROLE`.
@@ -2311,8 +2315,8 @@ S este seria fără cratime (formatele 0 și 1) sau cu cratime (format n ≥ 2).
   4. schema de carbon trebuie să fie configurată;
   5. construiește cererea și apelează `PoVGate.verify`;
   6. dacă nu e PASS: emite `CarbonClaimRejected` și întoarce `issued = false` fără revert;
-  7. la PASS: cere id de înregistrare nenul; apelează `EnergyCertificate.mint` pentru un GRO cu cantitatea = tone, programul, registrul, seria și înregistrarea;
-  8. crește `registrySerialsUsed` pentru registru (ceea ce blochează formatul) și salvează datele GRO (proiect, vintage, `povHash`, înregistrare, beneficiar);
+  7. la PASS: cere id de înregistrare nenul; crește `registrySerialsUsed` pentru registru (ceea ce blochează formatul), apoi apelează `EnergyCertificate.mint` pentru un GRO cu cantitatea = tone, programul, registrul, seria și înregistrarea;
+  8. salvează datele GRO (proiect, vintage, `povHash`, înregistrare, beneficiar) sub id-ul întors de `mint`: singura scriere de stare după apelul extern, sigură pentru că toate intrările sunt `nonReentrant`, certificatul e fixat la instalare și emite cu `_mint` simplu (fără apel `onERC721Received` către destinatar);
   9. emite `CarbonCertificateIssued`, întoarce `(true, PASS, tokenId)`.
 - **Când refuză (erori):** `ReentrancyGuardReentrantCall`; `EnforcedPause`; `ZeroAddress`; `ZeroAmount`; `ZeroRegistryId`; `RegistryNotAllowed`; `EmptySerial`; `SerialTooLong`; `SerialNotCanonical`; `SerialFormatMismatch`; `SerialAlreadyUsed`; `SchemaNotConfigured`; erorile porții; `GatePassWithoutRecord`; erorile certificatului (de exemplu `ValueOutOfRange` pentru o cantitate ≥ 2^128).
 - **Ce evenimente emite:** `CarbonCertificateIssued` sau `CarbonClaimRejected`; plus `CertificateMinted` și `Transfer` din certificat.
@@ -2340,8 +2344,8 @@ S este seria fără cratime (formatele 0 și 1) sau cu cratime (format n ≥ 2).
   4. schema de legare trebuie să fie configurată;
   5. construiește cererea (subiect cu token, registru, serie, program) și apelează `PoVGate.verify`;
   6. dacă nu e PASS: emite `SerialBindRejected`, întoarce `bound = false` fără revert;
-  7. la PASS: cere id de înregistrare nenul; apelează `EnergyCertificate.bindSerial` (care reverifică totul și scrie seria);
-  8. crește `registrySerialsUsed`; emite `CLESerialBound`.
+  7. la PASS: cere id de înregistrare nenul; crește `registrySerialsUsed`, apoi apelează `EnergyCertificate.bindSerial` (care reverifică totul și scrie seria; dacă eșuează, se anulează și creșterea, odată cu PASS-ul);
+  8. emite `CLESerialBound`.
 - **Când refuză (erori):** `ReentrancyGuardReentrantCall`; `EnforcedPause`; `ZeroRegistryId`; `ERC721NonexistentToken`; `NotCLE`; `SerialAlreadyBound`; `CertificateIsRetired`; `RegistryNotAllowed`; `EmptySerial`; `SerialTooLong`; `SerialNotCanonical`; `SerialFormatMismatch`; `SerialAlreadyUsed`; `SchemaNotConfigured`; erorile porții; `GatePassWithoutRecord`; erorile certificatului.
 - **Ce evenimente emite:** `CLESerialBound` sau `SerialBindRejected`; plus `SerialBound` din certificat.
 - **De reținut:** pentru că eticheta certificatului e în subiect, atestările făcute pentru o serie a altui program nu se potrivesc (`FAIL_SIG`); un CLE legat are deci o etichetă confirmată. Legarea nu schimbă eticheta. Fact hash-ul e același ca la carbon, dar scopul diferă, deci în poartă sunt chei diferite; unicitatea între familii o asigură certificatul.
@@ -2381,10 +2385,10 @@ S este seria fără cratime (formatele 0 și 1) sau cu cratime (format n ≥ 2).
 
 #### `changeDefaultAdminDelay(newDelay)`
 - **Cine o poate apela:** `DEFAULT_ADMIN_ROLE`.
-- **Ce face, pas cu pas:** refuză o întârziere peste 30 de zile; programează noua întârziere (intrarea în vigoare urmează regulile OpenZeppelin).
-- **Când refuză (erori):** `DefaultAdminDelayTooLong`; `AccessControlUnauthorizedAccount`.
+- **Ce face, pas cu pas:** verifică rolul; refuză o întârziere peste 30 de zile; programează noua întârziere (intrarea în vigoare urmează regulile OpenZeppelin).
+- **Când refuză (erori):** `AccessControlUnauthorizedAccount`; `DefaultAdminDelayTooLong`.
 - **Ce evenimente emite:** `DefaultAdminDelayChangeScheduled` (și `DefaultAdminDelayChangeCanceled` dacă înlocuiește o schimbare în curs).
-- **De reținut:** limita de 30 de zile se verifică înaintea rolului, deci un neautorizat cu o valoare > 30 de zile primește `DefaultAdminDelayTooLong`, nu eroarea de acces.
+- **De reținut:** rolul se verifică înaintea limitei de 30 de zile, deci un neautorizat primește mereu eroarea de acces, oricare ar fi valoarea cerută.
 
 #### `rollbackDefaultAdminDelay()`
 - **Cine o poate apela:** `DEFAULT_ADMIN_ROLE`.

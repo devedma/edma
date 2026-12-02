@@ -50,9 +50,11 @@ import {PoVTypes} from "../libraries/PoVTypes.sol";
 ///           (`setRegistryFormat`).
 ///           Serial in subject and fact. The SUBJECT carries the serial as submitted
 ///           (`keccak256(bytes(serial))`): the attestors sign one spelling, and that spelling
-///           is what the certificate stores. The FACT, like the certificate's `serialKey`,
-///           ignores the hyphens (EnergySerial.keyHash), so two spellings of one serial are one
-///           fact for the gate and one key for the certificate contract: the second spelling
+///           is what the certificate stores. The FACT, like the certificate's `serialKey`, is
+///           built on S: for a registry of format 0 or 1 it ignores the hyphens
+///           (EnergySerial.keyHash), so two spellings of one serial are one fact for the gate and
+///           one key for the certificate contract (for format n >= 2 the hyphens count, and a
+///           spelling with another number of hyphens is refused by the format check): the second spelling
 ///           reverts with `SerialAlreadyUsed` before the gate is asked, and would be
 ///           FAIL_DUPLICATE / E_FACT_ALREADY_CLAIMED at the gate under the same purpose.
 ///           `programmeType` is the label the certificate carries (read from the certificate
@@ -374,6 +376,10 @@ interface IEnergyApplication {
     /// @dev `setRegistryFormat` after a serial of that registry was used
     ///      (`registrySerialsUsed(registryId) != 0`).
     error RegistryFormatLocked(bytes32 registryId);
+    /// @dev `setRegistryFormat` with a field count no serial can fit: n fields need at least
+    ///      2n - 1 bytes, so above (MAX_SERIAL_LENGTH + 1) / 2 = 64 for the certificate
+    ///      contract's 128-byte limit.
+    error RegistryFormatUnsatisfiable(uint8 fieldCount, uint256 maxFieldCount);
     /// @dev `tokenId` is the certificate that holds the serial. Same layout as
     ///      IEnergyCertificate.SerialAlreadyUsed.
     error SerialAlreadyUsed(bytes32 registryId, string serial, uint256 tokenId);
@@ -422,7 +428,9 @@ interface IEnergyApplication {
     ///              a spelling with another number of hyphens reverts `SerialFormatMismatch`.
     ///         Independent of the allow-list (set both: `setRegistryAllowed(id, true)` and
     ///         `setRegistryFormat(id, n)`). Emits RegistryFormatSet.
-    /// @dev Reverts on a zero id (`ZeroRegistryId`), and with `RegistryFormatLocked` once a
+    /// @dev Reverts on a zero id (`ZeroRegistryId`); with `RegistryFormatUnsatisfiable` when
+    ///      `fieldCount` is above (MAX_SERIAL_LENGTH + 1) / 2 (64), as no serial of at most
+    ///      MAX_SERIAL_LENGTH bytes could fit it; and with `RegistryFormatLocked` once a
     ///      serial of the registry was used (`registrySerialsUsed(registryId) != 0`): keys and
     ///      facts already written under one format would not match another. Set the format
     ///      BEFORE the registry's first serial. The certificate contract reads this value.
@@ -520,9 +528,10 @@ interface IEnergyApplication {
     ///         `tCO2Amount` whole tonnes to `beneficiary`. One transaction. Anyone may submit.
     /// @dev Reverts (caller error) if: the contract is paused; beneficiary is zero; tCO2Amount
     ///      is zero; registryId is zero or not on the allow-list; the serial is empty, longer
-    ///      than the certificate contract allows or not canonical; no carbon schema is
-    ///      configured; or the (registryId, serial) pair already belongs to a certificate of
-    ///      either family (a GRO, or a CLE it was bound to).
+    ///      than the certificate contract allows or not canonical; the serial does not fit the
+    ///      registry's format (`SerialFormatMismatch`); no carbon schema is configured; or the
+    ///      (registryId, serial) pair already belongs to a certificate of either family (a GRO,
+    ///      or a CLE it was bound to).
     ///      The programme type is attested: a value other than the one the attestors signed
     ///      yields FAIL_SIG.
     ///      Returns issued=false WITHOUT reverting, emitting CarbonClaimRejected with the gate's
@@ -562,8 +571,9 @@ interface IEnergyApplication {
     ///      allow-list; the token does not exist (the certificate contract's
     ///      ERC721NonexistentToken); it is not a CLE; it already has a serial; it is retired;
     ///      the serial is empty, longer than the certificate contract allows or not canonical;
-    ///      the (registryId, serial) pair already belongs to a certificate of either family; or
-    ///      no binding schema is configured.
+    ///      the serial does not fit the registry's format (`SerialFormatMismatch`); the
+    ///      (registryId, serial) pair already belongs to a certificate of either family; or no
+    ///      binding schema is configured.
     ///      Returns bound=false WITHOUT reverting, emitting SerialBindRejected with the gate's
     ///      outcome and reason, when the gate does not return PASS. In particular attestations
     ///      made for another programme type than the certificate's label yield FAIL_SIG.

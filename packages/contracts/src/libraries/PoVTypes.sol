@@ -16,11 +16,15 @@ library PoVTypes {
     ///         gate itself never returns it.
     enum Outcome {
         PASS,
-        FAIL_INCOMPLETE,     // schema missing/inactive, too few attestations, required role missing
+        FAIL_INCOMPLETE,     // schema missing/inactive (E_SCHEMA_NOT_FOUND), shared fact type not allowed for
+                             // the application (E_FACT_TYPE_NOT_ALLOWED), too few attestations, required
+                             // role missing
         FAIL_SIG,            // bad signature (or one made for another consumer), signer not admitted for
                              // this application or not network-approved for a shared fact type, role not held
         FAIL_CONFLICT,       // same attestor twice, or two attestors of the same organisation
-        FAIL_DUPLICATE,      // the fact (uniqueness key) or the subject already has a valid record
+        FAIL_DUPLICATE,      // the subject already has a VALID record, or the fact's uniqueness key was
+                             // ever claimed: a key stays claimed for ever, also after the record that
+                             // claimed it was REVOKED
         FAIL_STALE,          // attestation expired, not yet valid, older than the schema allows, or
                              // issued before the attestor (last) became active
         FAIL_PENDING_FUNDS,  // application-level

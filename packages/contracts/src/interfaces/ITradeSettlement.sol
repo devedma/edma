@@ -125,7 +125,8 @@ interface ITradeSettlement {
     error ZeroWeight(bytes32 milestoneId);
     error ZeroTranche(bytes32 milestoneId);
     error ZeroReference();
-    /// @dev A fee recipient cannot be the EDSD contract.
+    /// @dev A fee recipient (constructor, `setTreasury`, `setBurnReserve`) cannot be the EDSD
+    ///      contract, this contract or an OP Stack predeploy: none of them could move what it receives.
     error InvalidRecipient(address account);
     /// @dev `createOrder`: the supplier is the current treasury or burn reserve.
     error SupplierIsFeeRecipient(address supplier);
@@ -202,7 +203,10 @@ interface ITradeSettlement {
 
     // ─── Admin ──────────────────────────────────────────────────────────────────
     /// @notice Default admin: set the recipient of the treasury half of every fee. Reverts for
-    ///         the zero address (ZeroAddress) and for the EDSD contract (InvalidRecipient).
+    ///         the zero address (ZeroAddress), and with InvalidRecipient for an address that could
+    ///         never move what it receives: the EDSD contract, this contract, or an OP Stack
+    ///         predeploy (0x4200…0000 to 0x4200…07ff; the same addresses `createOrder` refuses
+    ///         as a supplier). The constructor applies the same rules to both recipients.
     /// @dev It takes effect for every later settlement, of old and new orders alike. It must not
     ///      be the supplier of an open order: EDSD refuses a fee paid to the lock's holder, so
     ///      `settle` of that supplier's milestones reverts (EDSD error FeeRecipientIsHolder) until

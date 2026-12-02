@@ -105,8 +105,10 @@ interface IPoVGate {
     ///        4. every required role covered by a distinct attestation → FAIL_INCOMPLETE E_QUORUM_MISSING
     ///        5. (appId, subject) has no VALID record              → FAIL_DUPLICATE   E_SUBJECT_ALREADY_VERIFIED
     ///        6. uniqueness key is free in the One-Claim ledger    → FAIL_DUPLICATE   E_FACT_ALREADY_CLAIMED
-    ///      On PASS: claim the key, store the record (with `attestorsHash`) and its attestors, bump pass counters,
-    ///      emit ClaimPassed, return (PASS, recordId, key, "PASS").
+    ///      On PASS: store the record (whose `attestorsHash` the views compute from the stored
+    ///      attestors) and its attestors, then claim the key in the One-Claim ledger
+    ///      (`ledger.claim`), bump pass counters, emit ClaimPassed, return (PASS, recordId, key,
+    ///      "PASS"). If the ledger call reverts the whole transaction, record included, reverts.
     ///      Fail counters: bumped only for an attestor whose own attestation failed checks c–g2
     ///      (its signature was valid, so the failure is attributable to it), and at most once per
     ///      attestation: submitting the same failing attestation again counts nothing.

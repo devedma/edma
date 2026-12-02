@@ -23,9 +23,10 @@ import {IOneClaimLedger} from "../interfaces/IOneClaimLedger.sol";
 ///      is emitted and a PASS is stored; V-5 nothing supplied by the submitter outside the signed
 ///      content affects the verdict. Not upgradeable; the registry and the ledger are immutable.
 ///
-///      Emergency stop (decision D-17): the registry's guardian or network admin can pause the
-///      gate; only the network admin can unpause. While paused `verify` reverts, so no new record
-///      can be created anywhere; `revoke` and every view keep working.
+///      Emergency stop (requirement P-23 of the spec, built beyond decision D-17, which it extends:
+///      D-17 names a pause on settlement and USDvf only): the registry's guardian or network admin
+///      can pause the gate; only the network admin can unpause. While paused `verify` reverts, so
+///      no new record can be created anywhere; `revoke` and every view keep working.
 ///
 ///      Gas: `verify` asks the registry once for the claim (`claimContext`), once per attestation
 ///      (`attestorContext`) and once to count the passes (`recordPasses`). Under a global schema

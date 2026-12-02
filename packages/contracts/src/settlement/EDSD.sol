@@ -328,6 +328,9 @@ contract EDSD is ERC20, PermanentAdmin, Pausable, IEDSD {
 
     /// @inheritdoc IEDSD
     function setHolderVerifier(address verifier) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        // Zero clears the check. Any other address must be a contract: a call to an address
+        // without code returns no data, so every `requestRedemption` would revert.
+        if (verifier != address(0) && verifier.code.length == 0) revert VerifierNotContract(verifier);
         holderVerifier = verifier;
         emit HolderVerifierSet(verifier);
     }

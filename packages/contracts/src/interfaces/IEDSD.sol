@@ -118,6 +118,8 @@ interface IEDSD is IERC20 {
     error ControllerRetired(address controller);
     error RedemptionNotPending(uint256 redemptionId, RedemptionState state);
     error HolderNotVerified(address holder);
+    /// @dev `setHolderVerifier` with a non-zero address that has no code.
+    error VerifierNotContract(address verifier);
 
     // ─── Controller (the settlement application) ────────────────────────────────
     /// @notice Mint `amount` to `holder` as a locked balance under (caller, `lockId`).
@@ -171,6 +173,9 @@ interface IEDSD is IERC20 {
     function rejectRedemption(uint256 redemptionId, string calldata reason) external;
 
     /// @notice Admin: set (or clear with address(0)) the contract that says who is a verified holder.
+    /// @dev Reverts with VerifierNotContract for a non-zero address without code: every
+    ///      `requestRedemption` would revert against it. That a contract with code answers
+    ///      `isVerified` correctly is the admin's responsibility.
     function setHolderVerifier(address verifier) external;
 
     // ─── Emergency pause ────────────────────────────────────────────────────────

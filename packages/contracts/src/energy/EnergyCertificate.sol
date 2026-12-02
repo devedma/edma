@@ -295,9 +295,6 @@ contract EnergyCertificate is ERC721, IEnergyCertificate {
 
     // ─── Internal ───────────────────────────────────────────────────────────────
 
-    /// @dev Every movement of a token goes through here (transfer, safeTransfer, and a burn if
-    ///      one were ever added). A retired certificate cannot move. Minting is unaffected: a
-    ///      token that does not exist yet is not retired.
     /// @dev The key of `serial` under the registry format `format` (EnergySerial.keyHashFor).
     function _serialKey(bytes32 registryId, string calldata serial, uint8 format) private pure returns (bytes32) {
         return keccak256(abi.encode(registryId, EnergySerial.keyHashFor(bytes(serial), format)));
@@ -312,6 +309,9 @@ contract EnergyCertificate is ERC721, IEnergyCertificate {
         return IEnergySerialFormatSource(app).registryFormat(registryId);
     }
 
+    /// @dev Every movement of a token goes through here (transfer, safeTransfer, and a burn if
+    ///      one were ever added). A retired certificate cannot move. Minting is unaffected: a
+    ///      token that does not exist yet is not retired.
     function _update(address to, uint256 tokenId, address auth) internal override returns (address) {
         if (_certificates[tokenId].retired) revert CertificateIsRetired(tokenId);
         return super._update(to, tokenId, auth);

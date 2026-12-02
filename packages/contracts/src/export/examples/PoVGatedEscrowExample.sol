@@ -7,6 +7,13 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 import {PoVTypes} from "../../libraries/PoVTypes.sol";
 import {IPoVMirror} from "../../interfaces/IPoVMirror.sol";
 
+/// @dev The one view of the rollup's L1CrossDomainMessenger this example reads: true while the
+///      rollup is paused (SuperchainConfig), when no message — revocations included — reaches
+///      the mirror.
+interface IL1MessengerPaused {
+    function paused() external view returns (bool);
+}
+
 /// @title PoVGatedEscrowExample — EXAMPLE ONLY, NOT FOR PRODUCTION
 /// @notice A minimal escrow on Ethereum L1 that pays out when a PoV record issued on EDMA L2
 ///         says the agreed event happened. It shows a third party how to consume the
@@ -19,7 +26,15 @@ import {IPoVMirror} from "../../interfaces/IPoVMirror.sol";
 /// revoked on L2 still reads VALID on L1 until somebody exports the new status
 /// (`PoVExporter.exportStatus`) and that message is proven, finalized and relayed — days on a
 /// mainnet configuration, and longer while the rollup's L1 contracts are paused (see IPoVMirror).
-/// The two protections in `release` narrow that window; they do not close it (see `release`).
+/// The protections in `release` narrow that window; they do not close it (see `release`).
+///
+/// ONE RULE FOR THE DEADLINE — no race between `release` and `refund`. Before `refundAfter`
+/// only `release` can pay (to the beneficiary); from `refundAfter` on only `refund` can (to the
+/// depositor), and `release` reverts with EscrowReleaseClosed even for a record that is VALID.
+/// The refund wins after the deadline because the risk of paying on a stale VALID only grows
+/// with time, and because neither party can then front-run the other at the boundary. A
+/// beneficiary must release before the deadline; a depositor should set `refundAfter` with a
+/// margin for the L2→L1 message time and for a rollup pause (during which `release` refuses).
 ///
 /// Not audited; no fee handling, no partial release, no support for rebasing or
 /// fee-on-transfer tokens. Copy the pattern in `release`, not the contract.
@@ -37,7 +52,8 @@ contract PoVGatedEscrowExample {
     bytes32 public immutable expectedSchemaId;
     address public immutable beneficiary;
     address public immutable depositor;
-    /// @notice From this L1 time on the depositor may take back whatever was not released.
+    /// @notice From this L1 time on the depositor may take back whatever was not released, and
+    ///         `release` is closed.
     uint64 public immutable refundAfter;
     /// @notice Seconds a record must have been on L1 (`mirror.receivedAt`) before it can release.
     uint64 public immutable releaseDelay;
@@ -63,6 +79,11 @@ contract PoVGatedEscrowExample {
     error NothingToRelease();
     error NotDepositor(address caller);
     error RefundNotOpen(uint64 refundAfter);
+    /// @notice `release` at or after `refundAfter`: from then on only `refund` can pay.
+    error EscrowReleaseClosed(uint64 refundAfter);
+    /// @notice The rollup's L1 messenger is paused: no revocation can reach the mirror now.
+    error EscrowMessengerPaused(address messenger);
+    error NothingToRefund();
 
     /// @param releaseDelay_ Seconds between a record's arrival on L1 and the earliest release
     ///                      against it. Choose it longer than the time a revocation needs to get
@@ -116,7 +137,11 @@ contract PoVGatedEscrowExample {
     ///           on L2;
     ///        5. PROTECTION TWO — wait. Require that `releaseDelay` has passed since
     ///           `mirror.receivedAt(recordId)`, the L1 time the record arrived. A revocation made
-    ///           on L2 in the meantime then has time to arrive and stop the release.
+    ///           on L2 in the meantime then has time to arrive and stop the release;
+    ///        6. PROTECTION THREE — refuse while the rollup is paused. Read `paused()` on the
+    ///           mirror's `MESSENGER()` (as IPoVMirror recommends): during a pause no revocation
+    ///           can arrive, so the mirror's VALID cannot be trusted to be current;
+    ///        7. pay only before the deadline (`refundAfter`, see the contract's notice).
     ///      The id comes from the caller, so one subject having several records over time
     ///      (revoked and verified again on L2) needs no special handling: only the subject's
     ///      current record passes, and only while it is VALID, unused and of the right
@@ -133,6 +158,10 @@ contract PoVGatedEscrowExample {
     ///      cannot accept this needs something stronger than a delay (a dispute period with a
     ///      challenger who can cancel, or a pay-out that can be reversed).
     function release(bytes32 recordId) external {
+        if (block.timestamp >= refundAfter) revert EscrowReleaseClosed(refundAfter);
+        address messenger = mirror.MESSENGER();
+        if (IL1MessengerPaused(messenger).paused()) revert EscrowMessengerPaused(messenger);
+
         PoVTypes.Record memory rec = mirror.getRecord(recordId);
 
         if (rec.status == PoVTypes.RecordStatus.NONE) revert EscrowRecordUnknown(recordId);
@@ -155,11 +184,15 @@ contract PoVGatedEscrowExample {
         token.safeTransfer(beneficiary, amount);
     }
 
-    /// @notice After `refundAfter`, the depositor takes back what was not released.
+    /// @notice From `refundAfter` on, the depositor takes back what was not released. From that
+    ///         moment `release` is closed, so the two cannot race. Reverts with NothingToRefund
+    ///         when the escrow holds nothing. It does not read the mirror or the messenger: a
+    ///         rollup pause does not hold a refund back.
     function refund() external {
         if (msg.sender != depositor) revert NotDepositor(msg.sender);
         if (block.timestamp < refundAfter) revert RefundNotOpen(refundAfter);
         uint256 amount = token.balanceOf(address(this));
+        if (amount == 0) revert NothingToRefund();
         emit EscrowRefunded(depositor, amount);
         token.safeTransfer(depositor, amount);
     }
