@@ -33,7 +33,10 @@ const RESERVE = [
   "event BuybackOpened(uint256 indexed id, address indexed operator, address indexed to, uint256 edsdAmount, bytes32 ref, uint64 dueAt)",
   "event BuybackClosed(uint256 indexed id, address indexed operator, uint256 edsdCovered, uint256 edmBought, uint256 edmBurned, uint256 priceE18, bytes32 purchaseRef, bool destroyedInSupply, bool late)",
 ];
+// minGasLimit: deposits (L1 → L2) 200,000; withdrawals to Ethereum 450,000, sized for Amsterdam
+// (script/bridge/lib.js BRIDGE_GAS_LIMIT, decision D-27).
 const GAS = 200_000;
+const GAS_TO_L1 = 450_000;
 const OUT = "/run/smoke/bridge.json";
 
 async function phaseOut(c, d, b, out) {
@@ -91,7 +94,7 @@ async function phaseOut(c, d, b, out) {
   const l2Bridge = new ethers.Contract(PREDEPLOYS.L2StandardBridge, BRIDGE, supplierL2);
   const amt = ethers.parseUnits("100", 6);
   await send("approve L2StandardBridge for 100 USDvf", edsd.approve(l2Bridge.target, amt));
-  const w = await send("bridgeERC20To(USDvf → L1EDSD, 100)", l2Bridge.bridgeERC20To(d.contracts.EDSD, b.l1Edsd.address, supplier, amt, GAS, "0x"));
+  const w = await send("bridgeERC20To(USDvf → L1EDSD, 100)", l2Bridge.bridgeERC20To(d.contracts.EDSD, b.l1Edsd.address, supplier, amt, GAS_TO_L1, "0x"));
   out.edsdOut = { l2Tx: w.hash, l2Gas: w.gasUsed, amount: amt, escrow: await l2Bridge.deposits(d.contracts.EDSD, b.l1Edsd.address) };
   console.log(`     ✓ withdrawal initiated (L2 tx ${w.hash}); USDvf held by the L2 bridge for L1EDSD: ${ethers.formatUnits(out.edsdOut.escrow, 6)}`);
 }

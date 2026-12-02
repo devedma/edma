@@ -49,8 +49,8 @@ const DEFAULTS = {
   backoffMaxSeconds: 3600,
   txTimeoutSeconds: 300,
   maxL1GasPriceGwei: "100",
-  maxL1SpendPerDayEth: "0.5",
-  minL1BalanceEth: "0.2",
+  maxL1SpendPerDayEth: "1.0",
+  minL1BalanceEth: "0.4",
   maxL2GasPriceGwei: "10",
   maxL2SpendPerDayEth: "0.05",
   minL2BalanceEth: "0.01",
@@ -65,7 +65,12 @@ const DEFAULTS = {
   burnReserve: null, // BurnReserve on L2 (default: contracts.BurnReserve of the deployment file)
   l2StandardBridge: "0x4200000000000000000000000000000000000010",
   reportBurns: false, // after BuybackClosed: L2EDM.reportBurned and carry the report to L1EDMBurnLedger
-  burnReportGasLimit: 150000, // minGasLimit of the report (L2EDM.MIN_REPORT_GAS_LIMIT is 150,000)
+  burnReportGasLimit: 400000, // minGasLimit of the report (L2EDM.MIN_REPORT_GAS_LIMIT is 400,000 since the Amsterdam re-sizing)
+  // How finalize transactions get their gas limit: "estimate" (from the estimation address, plus
+  // the buffer: what a successful relay needs) or "floor" (the least gas limit the portal accepts,
+  // so the target gets only what the message's minGasLimit guarantees — a test of the floors, for
+  // rehearsals; a message that fails there is replayed with the estimate).
+  finalizeGas: "estimate",
   bridgeChecks: true, // alerts: L1EDSD supply above the escrow, bridge messages failed on L1
   once: false,
   sweepNow: false,
@@ -112,6 +117,7 @@ const ENV = {
   EDMA_KEEPER_L2_STANDARD_BRIDGE: "l2StandardBridge",
   EDMA_KEEPER_REPORT_BURNS: "reportBurns",
   EDMA_KEEPER_BURN_REPORT_GAS_LIMIT: "burnReportGasLimit",
+  EDMA_KEEPER_FINALIZE_GAS: "finalizeGas",
   EDMA_KEEPER_BRIDGE_CHECKS: "bridgeChecks",
 };
 
@@ -217,7 +223,9 @@ function loadConfig({ env = {}, argv = [], readFile = (f) => fs.readFileSync(f, 
   for (const k of ["edsd", "l1Edsd", "l2Edm", "burnReserve", "l2StandardBridge"]) {
     if (c[k] !== null && !/^0x[0-9a-fA-F]{40}$/.test(String(c[k]))) throw new Error(`${k} must be an address, got: ${c[k]}`);
   }
-  if (c.burnReportGasLimit < 150000) throw new Error(`burnReportGasLimit must be at least 150000 (L2EDM.MIN_REPORT_GAS_LIMIT), got: ${c.burnReportGasLimit}`);
+  if (c.burnReportGasLimit < 400000) throw new Error(`burnReportGasLimit must be at least 400000 (L2EDM.MIN_REPORT_GAS_LIMIT), got: ${c.burnReportGasLimit}`);
+  c.finalizeGas = String(c.finalizeGas).toLowerCase();
+  if (!["estimate", "floor"].includes(c.finalizeGas)) throw new Error(`finalizeGas must be "estimate" or "floor", got: ${c.finalizeGas}`);
   c.safetyLevel = parseSafety(c.safety);
   c.safety = String(c.safety).toLowerCase();
   c.limits = {

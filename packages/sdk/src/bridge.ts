@@ -15,6 +15,7 @@ import { decodeLogs, type AddressBook } from "./decode";
 import { edmAddressesFromDeployment, edsdBridgeAddressesFromDeployment } from "./deployment";
 import {
   DEFAULT_BRIDGE_GAS_LIMIT,
+  DEFAULT_DEPOSIT_GAS_LIMIT,
   L2_CROSS_DOMAIN_MESSENGER,
   L2_STANDARD_BRIDGE,
   L2_TO_L1_MESSAGE_PASSER,
@@ -41,7 +42,10 @@ export interface BridgeOptions {
    * the bridge for a contract caller; give `to` then, which uses `bridgeERC20To`).
    */
   to?: Hex;
-  /** gas the other chain's messenger must give the bridge; default 200,000 (script/bridge/README.md) */
+  /**
+   * gas the other chain's messenger must give the bridge; default 450,000 to Ethereum
+   * (DEFAULT_BRIDGE_GAS_LIMIT) and 200,000 to EDMA L2 (DEFAULT_DEPOSIT_GAS_LIMIT); script/bridge/README.md
+   */
   minGasLimit?: number;
   /** passed to the bridge as `_extraData`; default empty */
   extraData?: Hex;
@@ -423,7 +427,7 @@ export class EdsdBridgeClient {
       const check = await this.checkBridgeToL2(amount, { ...options, from });
       if (!check.ok) throw new BridgeRefusedError("bridgeToL2", check);
     }
-    const gas = options.minGasLimit ?? DEFAULT_BRIDGE_GAS_LIMIT;
+    const gas = options.minGasLimit ?? DEFAULT_DEPOSIT_GAS_LIMIT;
     const extra = options.extraData ?? "0x";
     const bridge = await this.l1Bridge();
     const to = options.to !== undefined ? ethers.getAddress(options.to) : from;

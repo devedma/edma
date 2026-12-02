@@ -158,7 +158,7 @@ describeWithScripts("deploy: the bridge leg (script/lib/bridge.js in deployAll, 
         l1Token: b.L1EDM, l1TokenIsStandIn: true, l1TokenHasBurnSelector: false, l2Token: b.L2EDM, name: "EDMA (stand-in, test only)",
         symbol: "EDM", decimals: 18, ledger: b.L1EDMBurnLedger, deployedHere: true, l2Deployer: s[0].address, l1Deployer: s[10].address,
       });
-      expect(b.gasLimits).to.deep.equal({ bridgeMessage: 200_000, burnReport: 150_000, minBurnReport: 150_000, maxBurnReport: Number(await f.l2Edm.MAX_REPORT_GAS_LIMIT()) });
+      expect(b.gasLimits).to.deep.equal({ bridgeMessage: 450_000, depositMessage: 200_000, burnReport: 400_000, minBurnReport: 400_000, maxBurnReport: Number(await f.l2Edm.MAX_REPORT_GAS_LIMIT()) });
       // the stand-in's whole supply is with the L1 deployer
       expect(await f.l1Edm.balanceOf(s[10].address)).to.equal(edmUnits(500_000_000));
       expect(JSON.parse(JSON.stringify(d))).to.deep.equal(d);

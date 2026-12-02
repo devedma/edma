@@ -31,7 +31,7 @@ L1 consumers that read `PoVMirror.isValid` may act on a revoked record.
 
 ## Act
 
-Fix the blocker. If the status was never sent: `PoVExporter.exportStatus(<recordId>, 100000)` by
+Fix the blocker. If the status was never sent: `PoVExporter.exportStatus(<recordId>, 250000)` by
 hand. Then let the keeper or the relayer (`script/relay/run.sh -- --all-pending --no-wait`) carry
 it (`routine-export-and-mirror.md`). Tell the known L1 consumers of the record **now**, with the
 record id; they should stop acting on it whatever the mirror says.

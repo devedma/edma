@@ -7,8 +7,11 @@
 ## Export
 
 1. On L2, anyone: `PoVExporter.exportRecord(<recordId>, <gas ≥ PoVExporter.MIN_RECORD_GAS_LIMIT()>)`
-   (450,000); optionally `PoVExporter.exportAttestors(<recordId>, <gas ≥ PoVExporter.MIN_ATTESTORS_GAS_LIMIT()>)`
-   (1,200,000).
+   (2,200,000); optionally `PoVExporter.exportAttestors(<recordId>, <gas ≥ PoVExporter.minAttestorsGasLimit(<recordId>)>)`
+   (200,000 + 335,000 per attestor: 870,000 for two, 5,560,000 for sixteen = `MIN_ATTESTORS_GAS_LIMIT()`).
+   These floors are sized for Ethereum after the Amsterdam fork (spec D-27); the L1 finalize
+   transaction must carry a gas limit of at least ≈ the floor × 1.03 + 0.3 M (the relayer and keeper
+   estimate it).
 2. Relay on L1: `script/relay/run.sh -- --all-pending --no-wait` from a scheduler (hourly). With
    the standard clocks a message is executable about **7 days** after the proposal that covers it
    [local: measured 1 min 46 s with 12 s / 6 s clocks; 7 days not observed]. The relayer reads

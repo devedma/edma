@@ -27,7 +27,7 @@ started (`KeeperRevocationStuck.md`).
 ## Act
 
 - Keeper down or blocked: its page.
-- Send by hand (anyone may): `PoVExporter.exportStatus(<recordId>, 100000)` per stale record, then
+- Send by hand (anyone may): `PoVExporter.exportStatus(<recordId>, 250000)` per stale record, then
   let the keeper carry it, or relay with `script/relay/run.sh -- --all-pending --no-wait`.
 
 ## Verify

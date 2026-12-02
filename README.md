@@ -429,11 +429,12 @@ contracts. It is not used and does not work with the current ones.
 | Signed attestation | `Attestation(bytes32 appId,bytes32 subject,bytes32 schemaId,bytes32 povHash,bytes32 factHash,bytes32 role,address consumer,uint64 issuedAt,uint64 expiresAt)`; `consumer` is the contract that calls `PoVGate.verify` |
 | Record format | `PoVGate.RECORD_TYPEHASH`, `RECORD_VERSION` = 1; `recordHash` covers the chain id, the gate and the attestors |
 | L2 messenger used by the exporter | OP Stack predeploy `0x4200000000000000000000000000000000000007` |
-| Exporter gas floors | record 450,000; status 100,000; attestors 1,200,000; ceiling 2,000,000 |
+| Exporter gas floors (sized for Amsterdam, spec D-27) | record 2,200,000; status 250,000; attestors 200,000 + 335,000 per attestor (5,560,000 for 16); ceiling 10,000,000 |
 | L2 → Ethereum delay on a public network | 7 days from proof to finalisation with op-contracts v9.0.0 and standard values (`testnet/README.md` §6.4); fixed when the rollup's L1 contracts are bootstrapped |
 | L1 gas per relayed message on op-contracts v9.0.0 | record ≈ 0.84 M, attestor list ≈ 0.58–1.29 M, revocation ≈ 0.52–0.55 M, USDvf withdrawal ≈ 0.62 M, burn report ≈ 0.59 M (prove + finalize; `testnet/README.md` §8.1) |
 | Standard bridge on L2 | OP Stack predeploy `0x4200000000000000000000000000000000000010` |
-| `L2EDM.reportBurned` gas | at least 150,000 (`MIN_REPORT_GAS_LIMIT`) |
+| `L2EDM.reportBurned` gas | at least 400,000 (`MIN_REPORT_GAS_LIMIT`, sized for Amsterdam) |
+| USDvf / EDM bridge `minGasLimit` | to Ethereum 450,000 (sized for Amsterdam); to EDMA L2 200,000 |
 | Admin hand-over delay | at most 30 days (`MAX_DEFAULT_ADMIN_DELAY`) |
 | USDvf | "USD Verified", 6 decimals, on L2 (contract `EDSD`) and as `L1EDSD` ("USD Verified (bridged)", symbol USDvf) on Ethereum. `EDSD.totalSupply()` on L2 is the whole supply; `L1EDSD.totalSupply()` is the part of it held in the L2 bridge's escrow, not an addition |
 | ETT | no decimals; 1 unit = 10 kWh; 100 units = 1 CLE |

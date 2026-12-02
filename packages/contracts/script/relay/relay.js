@@ -50,6 +50,14 @@ const USAGE = `usage: relay.js [options] <l2 tx hash>... | --all-pending
   --dump <file>           write everything that was computed (withdrawals, proofs, gas) as JSON
   --poll <seconds>        polling interval while waiting (default 6)
   --gas-buffer <percent>  added on top of the estimated gas of finalize and replay (default 25)
+  --finalize-gas <mode>   how a finalize transaction's gas limit is chosen:
+                            estimate  (default) the estimate of a SUCCESSFUL relay, from the portal's
+                                      estimation address, plus --gas-buffer
+                            floor     the least gas limit the portal accepts (found with eth_call):
+                                      the messenger then gets only the withdrawal's baseGas and the
+                                      target about the message's minGasLimit — what any finalizer can
+                                      do. A test of the senders' gas floors: a message that fails is
+                                      reported as a floor failure (exit 4), then replayed as usual
 
   The L1 key is read from EDMA_L1_RELAYER_KEY. On the local devnet (L1 chain 900) it defaults to
   account 9 of the public test mnemonic.`;
@@ -57,7 +65,7 @@ const USAGE = `usage: relay.js [options] <l2 tx hash>... | --all-pending
 const SOURCES = ["export", "edsd-bridge", "edm-burn"];
 
 function parseArgs(argv) {
-  const o = { txs: [], allPending: false, status: false, noWait: false, poll: 6, gasBuffer: 25 };
+  const o = { txs: [], allPending: false, status: false, noWait: false, poll: 6, gasBuffer: 25, finalizeGas: "estimate" };
   const value = (i, name) => {
     if (i + 1 >= argv.length) throw new Error(`${name} needs a value`);
     return argv[i + 1];
@@ -85,11 +93,13 @@ function parseArgs(argv) {
     else if (a === "--dump") o.dump = value(i++, a);
     else if (a === "--poll") o.poll = Number(value(i++, a));
     else if (a === "--gas-buffer") o.gasBuffer = Number(value(i++, a));
+    else if (a === "--finalize-gas") o.finalizeGas = value(i++, a);
     else if (ethers.isHexString(a, 32)) o.txs.push(a);
     else throw new Error(`unknown argument: ${a}`);
   }
   if (!Number.isFinite(o.poll) || o.poll <= 0) throw new Error("--poll needs a positive number");
   if (!Number.isFinite(o.gasBuffer) || o.gasBuffer < 0) throw new Error("--gas-buffer needs a number ≥ 0");
+  if (!["estimate", "floor"].includes(o.finalizeGas)) throw new Error(`--finalize-gas must be "estimate" or "floor", got: ${o.finalizeGas}`);
   for (const name of ["exporter", "l1Messenger", "portal", "mirror", "edsd", "l1Edsd", "l2Edm"]) {
     if (o[name] !== undefined && !ethers.isAddress(o[name])) throw new Error(`not an address: ${o[name]}`);
   }
@@ -780,6 +790,15 @@ async function finalize(ctx, item) {
   const data = ctx.portal.interface.encodeFunctionData(fn, args);
   const to = await ctx.portal.getAddress();
 
+  if (ctx.o.finalizeGas === "floor") {
+    const gasLimit = await leastFinalizeGas(ctx, item, to, data);
+    const receipt = await send(ctx, `finalized ${item.label} AT THE FLOOR (gas limit ${fmtGas(gasLimit)}: the least the portal accepts; withdrawal gas limit ${fmtGas(item.withdrawal.gasLimit)})`, () =>
+      ctx.portal[fn](...args, { gasLimit })
+    );
+    item.txs.finalize = { hash: receipt.hash, gasUsed: receipt.gasUsed, block: receipt.blockNumber, gasLimit, estimate: null, atFloor: true };
+    return receipt;
+  }
+
   // Estimating from ESTIMATION_ADDRESS makes the portal and the messenger revert when the
   // inner call fails, so the estimate is the gas a SUCCESSFUL relay needs. A plain estimate
   // would return the gas at which the outer transaction merely does not revert, and the
@@ -802,6 +821,37 @@ async function finalize(ctx, item) {
   );
   item.txs.finalize = { hash: receipt.hash, gasUsed: receipt.gasUsed, block: receipt.blockNumber, gasLimit, estimate };
   return receipt;
+}
+
+/// The least gas limit with which the finalize transaction does not revert, by bisection over
+/// eth_call from the relayer's own address (not the estimation address: there the portal also
+/// reverts when the message fails, and the answer would be the gas of a successful relay). Below
+/// it the portal's SafeCall.callWithMinGas cannot forward the withdrawal's gas limit (baseGas) and
+/// reverts; at it the messenger gets about baseGas, and so the target about the message's
+/// minGasLimit — the least any finalizer can give. Exact to the gas unit (eth_estimateGas may
+/// overshoot by its error ratio).
+async function leastFinalizeGas(ctx, item, to, data) {
+  const from = ctx.signer.address;
+  const ok = async (gas) => {
+    try {
+      await ctx.l1.call({ from, to, data, gasLimit: gas });
+      return true;
+    } catch (_) {
+      return false;
+    }
+  };
+  const block = await ctx.l1.getBlock("latest");
+  let hi = (block.gasLimit * 9n) / 10n;
+  if (hi > 30_000_000n) hi = 30_000_000n;
+  if (!(await ok(hi))) throw new Error(`finalize of ${item.label} reverts even with ${fmtGas(hi)} gas`);
+  let lo = BigInt(item.withdrawal.gasLimit); // the portal cannot forward baseGas with less
+  if (await ok(lo)) return lo;
+  while (hi - lo > 1n) {
+    const mid = (lo + hi) / 2n;
+    if (await ok(mid)) hi = mid;
+    else lo = mid;
+  }
+  return hi;
 }
 
 /// " — inner revert X" from a call trace of a simulated transaction, or "" when the node has
@@ -926,7 +976,16 @@ async function verifyMirror(ctx, items) {
     };
     log(`  record ${recordId}`);
     entry.known = await ctx.mirror.isKnown(recordId);
-    log(`   ${entry.known ? "✓" : "✗"} PoVMirror.isKnown = ${entry.known}`);
+    const recordMessageHere = items.some((i) => i.payload && i.payload.kind === "record" && i.payload.recordId === recordId);
+    log(`   ${entry.known ? "✓" : recordMessageHere ? "✗" : "·"} PoVMirror.isKnown = ${entry.known}`);
+    if (!entry.known && !recordMessageHere) {
+      // Only a status message of this record was relayed here (messages may arrive in any
+      // order): the mirror holds its status and nonce, not its fields. Nothing to compare yet.
+      entry.lastNonce = (await ctx.mirror.lastNonce(recordId)).toString();
+      log(`   · its record message was not relayed by this run: the mirror holds only its status (lastNonce ${entry.lastNonce})`);
+      report.records.push(entry);
+      continue;
+    }
     if (!entry.known) {
       entry.ok = false;
       report.ok = false;
@@ -1153,6 +1212,11 @@ async function main() {
           item.relayTx = receipt.hash;
           const outcome = relayOutcome(ctx, item, receipt);
           if (item.message) log(`     L1CrossDomainMessenger: ${outcome === true ? "RelayedMessage" : outcome === false ? "FailedRelayedMessage" : "no relay event (!)"}`);
+          if (item.txs.finalize.atFloor) {
+            // A bridge withdrawal without a messenger message has no target floor to test.
+            item.floor = { ok: item.message ? outcome === true : receipt.status === 1 };
+            if (!item.floor.ok) log(`   ✗ FLOOR: ${item.label} did not succeed with the least gas the portal accepts`);
+          }
           await readState(ctx, item);
         }
       });
@@ -1202,6 +1266,15 @@ async function main() {
         const floor = item.message.minGasLimit;
         const pct = ((Number(trace.target.gasUsed) / Number(floor)) * 100).toFixed(1);
         log(`      call into ${item.message.target}: gas used ${fmtGas(trace.target.gasUsed)} of ${fmtGas(trace.target.gasGiven)} given; minGasLimit of the message ${fmtGas(floor)} (${pct}% used)${trace.target.error ? `  REVERTED: ${revertReason({ data: trace.target.output }, L.mirrorInterface)}` : ""}`);
+        if (item.floor && item.txs.finalize && relayTx === item.txs.finalize.hash) {
+          Object.assign(item.floor, {
+            minGasLimit: floor, targetGasGiven: trace.target.gasGiven, targetGasUsed: trace.target.gasUsed,
+            withdrawalGasLimit: BigInt(item.withdrawal.gasLimit), messengerGasGiven: trace.messenger ? trace.messenger.gasGiven : null,
+            finalizeGasLimit: item.txs.finalize.gasLimit,
+          });
+          const m = item.floor.messengerGasGiven;
+          log(`      at the floor: finalize gas limit ${fmtGas(item.txs.finalize.gasLimit)}; messenger given ${m === null ? "?" : fmtGas(m)} for a withdrawal gas limit (baseGas) of ${fmtGas(item.withdrawal.gasLimit)}${m === null ? "" : ` (+${fmtGas(m - BigInt(item.withdrawal.gasLimit))})`}; target given ${fmtGas(trace.target.gasGiven)} = minGasLimit + ${fmtGas(trace.target.gasGiven - BigInt(floor))}, used ${fmtGas(trace.target.gasUsed)}: ${item.floor.ok ? "SUCCEEDED" : "FAILED"}`);
+        }
         gasRows.push({ label: item.label, kind: item.payload ? item.payload.kind : item.bridge ? item.bridge.kind : "message", source: item.source, used: trace.target.gasUsed, floor, txGas: item.txs.replay ? item.txs.replay.gasUsed : item.txs.finalize.gasUsed, proveGas: item.txs.prove ? item.txs.prove.gasUsed : null });
       } else if (trace.unavailable) {
         log(`      (no call trace: ${trace.unavailable})`);
@@ -1248,7 +1321,7 @@ async function main() {
         l2Receipt: { status: receipt.status, blockNumber: receipt.blockNumber, logs: receipt.logs.map((l) => ({ address: l.address, topics: l.topics, data: l.data, logIndex: l.logIndex })) },
         withdrawal: item.withdrawal, withdrawalHash: item.withdrawalHash, storageSlot: item.storageSlot,
         message: item.message, payload: item.payload, bridge: item.bridge || null, source: item.source, proof: item.proof || null,
-        state: item.state, txs: item.txs, trace: item.trace || null,
+        state: item.state, txs: item.txs, trace: item.trace || null, floor: item.floor || null,
       });
     }
     fs.mkdirSync(path.dirname(path.resolve(o.dump)), { recursive: true });
@@ -1271,6 +1344,14 @@ async function main() {
     log("✗ not everything is relayed (see above)");
     return 3;
   }
+  const floorFailures = items.filter((i) => i.floor && !i.floor.ok);
+  if (floorFailures.length) {
+    log("");
+    log(`✗ ${floorFailures.length} message(s) failed when finalized with the least gas the portal accepts (--finalize-gas floor): ${floorFailures.map((i) => i.label).join("; ")}`);
+    return 4;
+  }
+  const atFloor = items.filter((i) => i.floor);
+  if (atFloor.length) log(`✓ ${atFloor.length} withdrawal(s) finalized at the floor, every one succeeded on L1`);
   log("");
   log(`✓ all ${items.length} withdrawal(s) are relayed on L1${verification.checked ? ` and ${verification.checked} record(s) in the mirror match the L2 gate` : ""}`);
   return 0;
@@ -1314,6 +1395,7 @@ module.exports = {
   tryResolve,
   finalizeBlocker,
   finalize,
+  leastFinalizeGas,
   replay,
   relayOutcome,
   verifyMirror,

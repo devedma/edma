@@ -467,8 +467,8 @@ async function runDemo(hre, deployment, options = {}) {
     const l2BlockBefore = await ethers.provider.getBlockNumber();
     const escrowBefore = await l1Bridge.deposits(bridge.edm.l1Token, c.EDM);
     const depositReceipt = await send(
-      `L1StandardBridge.bridgeERC20To(EDM → L2EDM, to the operator, ${E.formatUnits(EDM_BOUGHT, 18)} EDM, minGasLimit ${B.BRIDGE_GAS_LIMIT})`,
-      l1Bridge.bridgeERC20To(bridge.edm.l1Token, c.EDM, deployer.address, EDM_BOUGHT, B.BRIDGE_GAS_LIMIT, "0x"), "L1"
+      `L1StandardBridge.bridgeERC20To(EDM → L2EDM, to the operator, ${E.formatUnits(EDM_BOUGHT, 18)} EDM, minGasLimit ${B.DEPOSIT_GAS_LIMIT})`,
+      l1Bridge.bridgeERC20To(bridge.edm.l1Token, c.EDM, deployer.address, EDM_BOUGHT, B.DEPOSIT_GAS_LIMIT, "0x"), "L1"
     );
     bridgeInfo.edmDeposit = {
       l1TxHash: depositReceipt.hash, l1Block: depositReceipt.blockNumber, from, to: deployer.address, amount: edmU(EDM_BOUGHT),
@@ -1129,20 +1129,21 @@ async function runDemo(hre, deployment, options = {}) {
   };
   const mirrorAddr = await exporter.mirror();
   if (same(mirrorAddr, E.ZeroAddress)) {
-    const reason = await mustRevert("exportRecord without a mirror", () => exporter.exportRecord.staticCall(results.DELIVERY.recordId, 450_000), known);
+    const reason = await mustRevert("exportRecord without a mirror", () => exporter.exportRecord.staticCall(results.DELIVERY.recordId, 2_200_000), known);
     exportInfo.note = `skipped: the exporter has no mirror (exportRecord reverts ${reason})`;
     line(`   · ${exportInfo.note}`);
     line("   · no record is revoked either: the revocation is shown only together with its export");
   } else {
     const l2Messenger = await exporter.MESSENGER();
     const viaMessenger = (r) => r.logs.some((log) => same(log.address, l2Messenger));
-    const [recordGas, attestorsGas, statusGas] = [await exporter.MIN_RECORD_GAS_LIMIT(), await exporter.MIN_ATTESTORS_GAS_LIMIT(), await exporter.MIN_STATUS_GAS_LIMIT()];
+    // The attestor floor depends on the list's length: each record's own (minAttestorsGasLimit).
+    const [recordGas, statusGas] = [await exporter.MIN_RECORD_GAS_LIMIT(), await exporter.MIN_STATUS_GAS_LIMIT()];
     /// exportRecord + exportAttestors of one milestone's record.
     const exportOne = async (name) => {
       const recordId = results[name].recordId;
       const recordHash = await gate.recordHash(recordId);
       const r1 = await send(`exportRecord ${short(recordId)} (the ${name} record) → mirror ${mirrorAddr}`, exporter.exportRecord(recordId, recordGas));
-      const r2 = await send(`exportAttestors of the ${name} record (who signed, with roles)`, exporter.exportAttestors(recordId, attestorsGas));
+      const r2 = await send(`exportAttestors of the ${name} record (who signed, with roles)`, exporter.exportAttestors(recordId, await exporter.minAttestorsGasLimit(recordId)));
       const [attestors] = await gate.getRecordAttestors(recordId);
       const info = {
         milestone: name, recordId, recordHash, nonce: (await exporter.exportCount(recordId)).toString(), attestors: attestors.length,

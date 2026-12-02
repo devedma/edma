@@ -159,15 +159,22 @@ gets a larger gas buffer on top of the estimate with every attempt: 25 %, 50 %, 
 | rail | default | effect |
 | --- | --- | --- |
 | `maxL1GasPriceGwei` | 100 | above it nothing is sent on L1; below it the keeper still never offers more than the cap as `maxFeePerGas` |
-| `maxL1SpendPerDayEth` | 0.5 | a transaction whose worst case (gas limit × fee cap) would take the last 24 hours over the limit is not sent |
-| `minL1BalanceEth` | 0.2 | alarm only (health `degraded`, `edma_keeper_balance_low`) |
+| `maxL1SpendPerDayEth` | 1.0 (0.5 before the Amsterdam re-sizing) | a transaction whose worst case (gas limit × fee cap) would take the last 24 hours over the limit is not sent |
+| `minL1BalanceEth` | 0.4 (was 0.2) | alarm only (health `degraded`, `edma_keeper_balance_low`) |
 | `maxL2GasPriceGwei`, `maxL2SpendPerDayEth`, `minL2BalanceEth` | 10, 0.05, 0.01 | the same for the export on L2 |
 
 The rails sit in the signer the keeper hands to the relayer's functions, so no transaction can
 bypass them. A refusal is logged (`REFUSED finalize: …`), counted, shown as the message's
 `blocker` and as `budget.l1.refusing` / `reason` in health; the revocation stays queued.
 A value of 0 switches a rail off. The daily limit is conservative: a finalize of a status
-message reserves its gas limit (≈ 738,000) and uses ≈ 187,000.
+message reserves its gas limit (≈ 738,000 on the devnet) and uses ≈ 187,000. **On Ethereum after
+the Amsterdam fork** (Sepolia since 6 Oct 2026) a revocation took prove 565,082 + finalize
+437,043 ≈ 1.0 M L1 gas and a burn report 535,794 + 645,214 ≈ 1.18 M (`testnet/README.md` §8.0),
+about twice the earlier figures, and the floors the keeper's messages carry were raised (status
+250,000, burn report 400,000; spec D-27), which raises the finalize gas limits it reserves. The
+defaults were doubled accordingly (1.0 ETH a day, alarm below 0.4 ETH): at the 100 gwei cap that
+still holds back revocations after about three to four a day while the reservations stand;
+size the rail for the expected volume at the expected price.
 
 ### When a revocation counts as delivered
 
@@ -188,7 +195,7 @@ so a superseded VALID record is "in sync", not "inconsistent".
 With `L2EDM` as BurnReserve's EDM (script/bridge), a buyback burns EDM in supply on L2 and
 `L2EDM.totalBurned` grows; `L1EDMBurnLedger` on Ethereum learns the total only from an L2→L1
 message, `L2EDM.reportBurned(minGasLimit)`, which anybody may send. After a `BuybackClosed` event
-of the BurnReserve (and in every sweep) the keeper sends `reportBurned(150000)` when `totalBurned`
+of the BurnReserve (and in every sweep) the keeper sends `reportBurned(400000)` when `totalBurned`
 is above `lastReportedBurned`, then carries the report to L1 like a revocation (prove, resolve,
 finalize, replay), under the same budget rails (`reportBurned` counts against the L2 budget, the
 L1 steps against the L1 budget). It also carries reports somebody else sent. The ledger keeps the
@@ -345,11 +352,12 @@ must not contain keys (it is refused if it does).
 | `EDMA_KEEPER_MAX_L1_GAS_PRICE_GWEI`, `_MAX_L1_SPEND_PER_DAY_ETH`, `_MIN_L1_BALANCE_ETH` and the three `…L2…` | see "Budget rails" | | |
 | `EDMA_KEEPER_GAS_BUFFER_PERCENT`, `_MAX_GAS_BUFFER_PERCENT` | `gasBufferPercent`, `maxGasBufferPercent` | 25, 400 | buffer on the gas estimate of finalize and replay; the cap for replays |
 | `EDMA_KEEPER_BACKOFF_BASE_SECONDS`, `_BACKOFF_MAX_SECONDS`, `_TX_TIMEOUT_SECONDS` | | 15, 3600, 300 | retries |
-| `EDMA_KEEPER_STATUS_GAS_LIMIT` | `statusGasLimit` | the exporter's `MIN_STATUS_GAS_LIMIT` (100,000) | `minGasLimit` of the status message |
+| `EDMA_KEEPER_STATUS_GAS_LIMIT` | `statusGasLimit` | the exporter's `MIN_STATUS_GAS_LIMIT` (250,000 since the Amsterdam re-sizing) | `minGasLimit` of the status message |
 | `EDMA_KEEPER_HTTP_PORT`, `EDMA_KEEPER_HTTP_HOST` | `httpPort`, `httpHost` | 9464, 127.0.0.1 | health endpoint (0 = off; `run.sh` and the compose file bind 0.0.0.0 inside the container and publish on 127.0.0.1) |
 | `EDMA_BRIDGE_ADDRESSES` | `bridgeFile` | — | `bridge-addresses.json` of script/bridge (L1EDSD, L2EDM, ledger); else a `bridge` section of the deployment file |
 | `EDMA_KEEPER_EDSD`, `_L1_EDSD`, `_L2_EDM`, `_BURN_RESERVE`, `_L2_STANDARD_BRIDGE` | `edsd`, `l1Edsd`, `l2Edm`, `burnReserve`, `l2StandardBridge` | bridge file / deployment file; the predeploy `0x4200…0010` | explicit addresses |
-| `EDMA_KEEPER_REPORT_BURNS`, `_BURN_REPORT_GAS_LIMIT` | `reportBurns`, `burnReportGasLimit` | false, 150000 | the EDM burn duty (above); the gas limit must be ≥ `L2EDM.MIN_REPORT_GAS_LIMIT` |
+| `EDMA_KEEPER_REPORT_BURNS`, `_BURN_REPORT_GAS_LIMIT` | `reportBurns`, `burnReportGasLimit` | false, 400000 | the EDM burn duty (above); the gas limit must be ≥ `L2EDM.MIN_REPORT_GAS_LIMIT` (400,000) |
+| `EDMA_KEEPER_FINALIZE_GAS` | `finalizeGas` | `estimate` | `floor`: finalize with the least gas limit the portal accepts (relay.js `--finalize-gas floor`), a test of the senders' floors for rehearsals; a message that fails there is replayed with the estimate. Not for production |
 | `EDMA_KEEPER_BRIDGE_CHECKS` | `bridgeChecks` | true | the bridge alerts (above) |
 | `EDMA_KEEPER_KEY` or `EDMA_KEEPER_KEY_FILE` | — | devnet only: account 18 of the public test mnemonic | the key, for both chains. `EDMA_KEEPER_L1_KEY` / `EDMA_KEEPER_L2_KEY` (and `…_FILE`) give two different keys |
 
@@ -364,7 +372,7 @@ log…"). If the key leaks, the loss is its balance; nothing in the protocol can
 Do not share the key with the relayer or any other service: the keeper relies on being the only
 sender of its key's transactions.
 
-**Funding.** Per revocation about 0.43 M L1 gas, 0.62 M if the keeper resolves the game (table
+**Funding.** Per revocation about 0.43 M L1 gas before Amsterdam, about 1.0 M on Ethereum after it (§ Budget rails), 0.62 M if the keeper resolves the game on the older contracts (table
 above), and one L2 transaction of about 0.21 M L2 gas. Keep `minL1BalanceEth` at a few days of the expected volume at
 the gas price cap, and `maxL1SpendPerDayEth` at what a bad day may cost: a mass revocation is
 then spread over days instead of emptying the key. On the devnet account 18 is pre-funded on

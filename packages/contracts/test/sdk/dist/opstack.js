@@ -13,7 +13,7 @@
 // import from script/: the two copies are kept equal by test/sdk/Bridge.test.js, which checks
 // both against hashes a real devnet computed on-chain.
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.GAME_STATUS = exports.OP_STACK_ABIS = exports.DISPUTE_GAME_ABI = exports.OPTIMISM_PORTAL_ABI = exports.L2_TO_L1_MESSAGE_PASSER_ABI = exports.CROSS_DOMAIN_MESSENGER_ABI = exports.STANDARD_BRIDGE_ABI = exports.DEFAULT_BRIDGE_GAS_LIMIT = exports.L2_TO_L1_MESSAGE_PASSER = exports.L2_CROSS_DOMAIN_MESSENGER = exports.L2_STANDARD_BRIDGE = void 0;
+exports.GAME_STATUS = exports.OP_STACK_ABIS = exports.DISPUTE_GAME_ABI = exports.OPTIMISM_PORTAL_ABI = exports.L2_TO_L1_MESSAGE_PASSER_ABI = exports.CROSS_DOMAIN_MESSENGER_ABI = exports.STANDARD_BRIDGE_ABI = exports.DEFAULT_DEPOSIT_GAS_LIMIT = exports.DEFAULT_BRIDGE_GAS_LIMIT = exports.L2_TO_L1_MESSAGE_PASSER = exports.L2_CROSS_DOMAIN_MESSENGER = exports.L2_STANDARD_BRIDGE = void 0;
 exports.hashWithdrawal = hashWithdrawal;
 exports.decodeVersionedNonce = decodeVersionedNonce;
 exports.hashCrossDomainMessage = hashCrossDomainMessage;
@@ -25,8 +25,18 @@ const ethers_1 = require("ethers");
 exports.L2_STANDARD_BRIDGE = "0x4200000000000000000000000000000000000010";
 exports.L2_CROSS_DOMAIN_MESSENGER = "0x4200000000000000000000000000000000000007";
 exports.L2_TO_L1_MESSAGE_PASSER = "0x4200000000000000000000000000000000000016";
-/** `minGasLimit` script/bridge/README.md recommends for a USDvf or EDM bridge message (both directions). */
-exports.DEFAULT_BRIDGE_GAS_LIMIT = 200000;
+/**
+ * `minGasLimit` of a USDvf or EDM bridge message to Ethereum (L2 → L1), as script/bridge/README.md
+ * recommends: sized for Ethereum after the Amsterdam fork (EIP-8037), where the L1 bridge's
+ * finalize call with a first mint used 275,802 gas; 450,000 = 1.63 × that (200,000 before).
+ */
+exports.DEFAULT_BRIDGE_GAS_LIMIT = 450000;
+/**
+ * `minGasLimit` of a bridge message to EDMA L2 (L1 → L2, a deposit). The L2 does not reprice
+ * state like Amsterdam, and every unit of a deposit's gas limit is paid on L1 (the portal's
+ * resource metering), so it stays at 200,000.
+ */
+exports.DEFAULT_DEPOSIT_GAS_LIMIT = 200000;
 /** The ERC-20 part of StandardBridge (both sides), with the legacy events of each side. */
 exports.STANDARD_BRIDGE_ABI = [
     "function bridgeERC20(address _localToken, address _remoteToken, uint256 _amount, uint32 _minGasLimit, bytes _extraData)",

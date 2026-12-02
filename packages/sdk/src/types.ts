@@ -720,7 +720,11 @@ export interface CarbonClaimResult extends TxResult, Verdict {
 export interface ExportGasLimits {
   minRecord: number;
   minStatus: number;
+  /** the attestor floor of the longest list (16): enough for any record */
   minAttestors: number;
+  /** the attestor floor of a record is `attestorsBase + perAttestor × n` (ExporterClient.minAttestorsGasLimit) */
+  attestorsBase: number;
+  perAttestor: number;
   max: number;
 }
 

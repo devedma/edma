@@ -20,8 +20,19 @@ export const L2_STANDARD_BRIDGE: Hex = "0x42000000000000000000000000000000000000
 export const L2_CROSS_DOMAIN_MESSENGER: Hex = "0x4200000000000000000000000000000000000007";
 export const L2_TO_L1_MESSAGE_PASSER: Hex = "0x4200000000000000000000000000000000000016";
 
-/** `minGasLimit` script/bridge/README.md recommends for a USDvf or EDM bridge message (both directions). */
-export const DEFAULT_BRIDGE_GAS_LIMIT = 200_000;
+/**
+ * `minGasLimit` of a USDvf or EDM bridge message to Ethereum (L2 → L1), as script/bridge/README.md
+ * recommends: sized for Ethereum after the Amsterdam fork (EIP-8037), where the L1 bridge's
+ * finalize call with a first mint used 275,802 gas; 450,000 = 1.63 × that (200,000 before).
+ */
+export const DEFAULT_BRIDGE_GAS_LIMIT = 450_000;
+
+/**
+ * `minGasLimit` of a bridge message to EDMA L2 (L1 → L2, a deposit). The L2 does not reprice
+ * state like Amsterdam, and every unit of a deposit's gas limit is paid on L1 (the portal's
+ * resource metering), so it stays at 200,000.
+ */
+export const DEFAULT_DEPOSIT_GAS_LIMIT = 200_000;
 
 /** The ERC-20 part of StandardBridge (both sides), with the legacy events of each side. */
 export const STANDARD_BRIDGE_ABI: readonly string[] = [

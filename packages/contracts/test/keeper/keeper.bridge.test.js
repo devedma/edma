@@ -121,7 +121,7 @@ describe("keeper: wave-8 duties (storedStatusOf, EDM burn reports, bridge alerts
       const f = await loadFixture(deployAll);
       const { x } = f;
       const { older, newer } = await supersededSetup(x, "sweep");
-      await x.exporter.exportStatus(older, 100000); // somebody exported the status; nobody relayed it
+      await x.exporter.exportStatus(older, 250000); // somebody exported the status; nobody relayed it
       const { keeper, w } = await start(f, { env: { EDMA_KEEPER_FOREIGN_GRACE_SECONDS: "3600" } });
       await w.sync();
       await keeper.tick({ sweep: true });
@@ -176,9 +176,9 @@ describe("keeper: wave-8 duties (storedStatusOf, EDM burn reports, bridge alerts
       // No grace for somebody else's report (the default leaves it 600 s to its sender's keeper).
       const { keeper, w } = await start(f, { env: { EDMA_KEEPER_REPORT_BURNS: "0", EDMA_KEEPER_FOREIGN_GRACE_SECONDS: "0" } });
       await buyback(b, 1);
-      await b.l2Edm.connect(b.stranger).reportBurned(150000); // 4000
+      await b.l2Edm.connect(b.stranger).reportBurned(400000); // 4000
       await buyback(b, 2, 1000, 3000);
-      await b.l2Edm.connect(b.stranger).reportBurned(150000); // 7000
+      await b.l2Edm.connect(b.stranger).reportBurned(400000); // 7000
       await runToEnd(w, keeper);
       expect(await b.ledger.burnedOnL2()).to.equal(e(7000));
       const byTotal = Object.fromEntries(Object.values(keeper.state.burns).map((m) => [m.nonce, m]));
@@ -302,10 +302,11 @@ describe("keeper lib: burn reports and bridge alerts (pure)", function () {
 
   it("loadConfig: the bridge options, their checks and defaults", function () {
     const c = K.loadConfig({});
-    expect(c).to.include({ reportBurns: false, bridgeChecks: true, burnReportGasLimit: 150000, l2StandardBridge: "0x4200000000000000000000000000000000000010" });
-    const d = K.loadConfig({ env: { EDMA_KEEPER_REPORT_BURNS: "yes", EDMA_KEEPER_L2_EDM: "0x" + "11".repeat(20), EDMA_KEEPER_BURN_REPORT_GAS_LIMIT: "200000" } });
-    expect(d).to.include({ reportBurns: true, l2Edm: "0x" + "11".repeat(20), burnReportGasLimit: 200000 });
-    expect(() => K.loadConfig({ env: { EDMA_KEEPER_BURN_REPORT_GAS_LIMIT: "149999" } })).to.throw(/at least 150000/);
+    expect(c).to.include({ reportBurns: false, bridgeChecks: true, burnReportGasLimit: 400000, finalizeGas: "estimate", l2StandardBridge: "0x4200000000000000000000000000000000000010" });
+    const d = K.loadConfig({ env: { EDMA_KEEPER_REPORT_BURNS: "yes", EDMA_KEEPER_L2_EDM: "0x" + "11".repeat(20), EDMA_KEEPER_BURN_REPORT_GAS_LIMIT: "500000", EDMA_KEEPER_FINALIZE_GAS: "floor" } });
+    expect(d).to.include({ reportBurns: true, l2Edm: "0x" + "11".repeat(20), burnReportGasLimit: 500000, finalizeGas: "floor" });
+    expect(() => K.loadConfig({ env: { EDMA_KEEPER_BURN_REPORT_GAS_LIMIT: "399999" } })).to.throw(/at least 400000/);
+    expect(() => K.loadConfig({ env: { EDMA_KEEPER_FINALIZE_GAS: "cheap" } })).to.throw(/finalizeGas must be/);
     expect(() => K.loadConfig({ env: { EDMA_KEEPER_L1_EDSD: "0x1234" } })).to.throw(/l1Edsd must be an address/);
   });
 

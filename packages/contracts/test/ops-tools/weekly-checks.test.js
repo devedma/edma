@@ -140,7 +140,7 @@ T.describeTools("OPS TOOL weekly-checks", function () {
     await b.l2Edm.connect(b.bob).burn(T.e18(10));
     let out = await check(section);
     expect(out.map((x) => [x.severity, x.message])).to.deep.equal([["warning", `burn ledger: ${T.e18(10)} EDM burned on L2 not reported yet (L2EDM.reportBurned)`]]);
-    await b.l2Edm.connect(b.stranger).reportBurned(150000);
+    await b.l2Edm.connect(b.stranger).reportBurned(400000);
     await b.relayToL1((await b.l2Messenger.sentCount()) - 1n);
     expect([...(await check(section))]).to.deep.equal([]);
     // mismatch through mock bridges whose deposits are empty

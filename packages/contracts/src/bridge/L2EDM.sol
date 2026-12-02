@@ -46,13 +46,21 @@ interface IEDMBurnReceiver {
 ///      `burn(uint256)` is the holder's. With ethers the overloads are called as
 ///      `token["burn(uint256)"](amount)`.
 contract L2EDM is ERC20, IOptimismMintableERC20, ILegacyMintableERC20 {
-    /// @notice Least `minGasLimit` accepted by `reportBurned`. Measured for the ledger's
-    ///         `receiveTotalBurned` (first update: two storage writes, an event, and a read of
-    ///         the bridge's escrow through its proxy): 70,241 gas on the devnet's real
-    ///         L1CrossDomainMessenger, 57,767 with the mock bridge (test/bridge/L2EDM.test.js
-    ///         "gas"). A message that still runs short is not lost: the L1 messenger records
-    ///         it as failed and anyone can replay it with more gas.
-    uint32 public constant MIN_REPORT_GAS_LIMIT = 150_000;
+    /// @notice Least `minGasLimit` accepted by `reportBurned`. Sized for Ethereum after the
+    ///         Glamsterdam/Amsterdam fork (live on Sepolia since 6 Oct 2026; decision D-27 of
+    ///         the specification), whose EIP-8037 charges ≈ 88,000 more gas for every storage
+    ///         slot written for the first time. Worst case of the ledger's `receiveTotalBurned`:
+    ///         the first update, which fills two fresh slots (`burnedOnL2`, `updatedAt`), emits an
+    ///         event and reads the bridge's escrow through its proxy — 247,525 gas measured on a
+    ///         local post-Amsterdam L1 with op-contracts v9.0.0 on 2 Dec 2026 (70,285 before the
+    ///         fork; testnet/README.md section 8.1). Later updates overwrite the same slots and
+    ///         cost less. Rule: ≥ 1.5 × the worst case, rounded up to 50,000: 400,000 = 1.62 ×
+    ///         247,525 (pre-Amsterdam floor: 150,000). A message that still runs short is not
+    ///         lost: the L1 messenger records it as failed and anyone can replay it with more
+    ///         gas. On L2 the floor costs nothing extra (the L2 messenger does not charge per
+    ///         unit of `minGasLimit`); the finalizing L1 transaction must carry a gas limit of
+    ///         at least ≈ minGasLimit × (64/63)² + 0.3 M.
+    uint32 public constant MIN_REPORT_GAS_LIMIT = 400_000;
     /// @notice Most `minGasLimit` accepted by `reportBurned` (a withdrawal whose gas limit one
     ///         L1 transaction cannot carry could never be finalized).
     uint32 public constant MAX_REPORT_GAS_LIMIT = 1_000_000;

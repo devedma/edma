@@ -279,7 +279,7 @@ class EdsdBridgeClient {
             if (!check.ok)
                 throw new BridgeRefusedError("bridgeToL2", check);
         }
-        const gas = options.minGasLimit ?? opstack_1.DEFAULT_BRIDGE_GAS_LIMIT;
+        const gas = options.minGasLimit ?? opstack_1.DEFAULT_DEPOSIT_GAS_LIMIT;
         const extra = options.extraData ?? "0x";
         const bridge = await this.l1Bridge();
         const to = options.to !== undefined ? ethers_1.ethers.getAddress(options.to) : from;

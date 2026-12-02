@@ -35,7 +35,7 @@ class OpStackTransport {
     // (October 2024 portal or op-contracts v9 with its AnchorStateRegistry). `status`/`noWait`
     // make its functions return instead of looping; `status` is switched on while planning
     // (read-only) and off to act.
-    const o = { txs: [], allPending: false, status: false, noWait: true, poll: cfg.pollSeconds, gasBuffer: cfg.gasBufferPercent };
+    const o = { txs: [], allPending: false, status: false, noWait: true, poll: cfg.pollSeconds, gasBuffer: cfg.gasBufferPercent, finalizeGas: cfg.finalizeGas || "estimate" };
     this.ctx = await this.relay.makeContext({ o, l1, l2, signer, l1Messenger: this.p.l1Messenger, portal: this.p.portal || null });
     const c = this.ctx.cfg;
     this.info = {

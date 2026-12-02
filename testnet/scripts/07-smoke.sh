@@ -11,10 +11,24 @@
 #        against super-root games, finalized, mirror checked field by field
 #   I    smoke/smoke-bridge.js back: L1EDSD back to L2
 #   G/J  smoke/smoke-keeper.js: a revocation and the burn report reach L1 through the keeper alone
+#   S    (floor mode) smoke/status-first.js: a status message relayed before its record
+#
+# EDMA_FINALIZE_AT_FLOOR=1 (decision D-27, the Amsterdam gas floors): the relayer and the keeper
+# finalize every withdrawal with the LEAST gas limit the portal accepts (`--finalize-gas floor`,
+# EDMA_KEEPER_FINALIZE_GAS=floor) instead of an estimate, so each L1 target gets only what the
+# sender's minGasLimit guarantees; step S adds the status-first case, and the gas report
+# (smoke/message-gas.js --require-floor) fails the run unless every message was finalized at the
+# floor and succeeded on L1.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 T=$(t0)
 mkdir -p "$RUN_DIR/smoke" "$RUN_DIR/keeper"
 KEEPER_NAME="${PROJECT}-keeper"
+AT_FLOOR="${EDMA_FINALIZE_AT_FLOOR:-0}"
+RELAY_FLOOR=(); KEEPER_FLOOR=(); GAS_REPORT_FLOOR=()
+if [ "$AT_FLOOR" = "1" ]; then
+  RELAY_FLOOR=(--finalize-gas floor); KEEPER_FLOOR=(--env EDMA_KEEPER_FINALIZE_GAS=floor); GAS_REPORT_FLOOR=(--require-floor)
+  say "Floor mode: every finalization with the least gas the portal accepts"
+fi
 step_begin smoke
 say "7 A–E. smoke.js (trade)"
 node_net -- smoke/smoke.js
@@ -33,13 +47,13 @@ say "7 K. Start the revocation keeper ($KEEPER_NAME, reportBurns on, state in .r
 cp "$RUN_DIR/edma/addresses.json" "$RUN_DIR/edma/bridge-addresses.json" "$RUN_DIR/keeper/"
 docker rm -f "$KEEPER_NAME" >/dev/null 2>&1 || true
 export EDMA_KEEPER_KEY; EDMA_KEEPER_KEY="$(key_of KEEPER)"
-# Rehearsal rails: the defaults (100 gwei, 0.5 ETH/day on L1) fit; the L1 balance alarm is set
+# Rehearsal rails: the defaults (100 gwei, 1.0 ETH/day on L1) fit; the L1 balance alarm is set
 # under the rehearsal funding (0.5 ETH) so that the health shows "ok" when nothing is wrong.
 EDMA_DEVNET_NETWORK="$NETWORK" EDMA_L1_RPC_URL="$L1_RPC_IN" EDMA_L2_RPC_URL="$L2_RPC_IN" \
   "$REPO_DIR/packages/contracts/script/keeper/run.sh" --state "$RUN_DIR/keeper" --name "$KEEPER_NAME" --detach \
   --env EDMA_ADDRESSES=/state/addresses.json --env EDMA_BRIDGE_ADDRESSES=/state/bridge-addresses.json \
   --env EDMA_KEEPER_REPORT_BURNS=1 --env EDMA_KEEPER_POLL_SECONDS=3 --env EDMA_KEEPER_SAFETY=safe \
-  --env EDMA_KEEPER_MIN_L1_BALANCE_ETH=0.1 --env EDMA_KEEPER_SWEEP_SECONDS=300 -- >/dev/null
+  --env EDMA_KEEPER_MIN_L1_BALANCE_ETH=0.1 --env EDMA_KEEPER_SWEEP_SECONDS=300 ${KEEPER_FLOOR[@]+"${KEEPER_FLOOR[@]}"} -- >/dev/null
 unset EDMA_KEEPER_KEY
 sleep 5
 docker logs "$KEEPER_NAME" 2>&1 | head -12 | cut -c1-220
@@ -56,7 +70,7 @@ for attempt in 1 2 3; do
   if EDMA_DEVNET_NETWORK="$NETWORK" EDMA_L1_RPC_URL="$L1_RPC_IN" EDMA_L2_RPC_URL="$L2_RPC_IN" \
       "$REPO_DIR/packages/contracts/script/relay/run.sh" --out "$RUN_DIR" --env EDMA_L1_RELAYER_KEY \
       -- --deployment /out/edma/addresses.json --bridge /out/edma/bridge-addresses.json --rollup-config /out/config/rollup.json \
-         --all-pending --sources export,edsd-bridge --dump /out/smoke/relay.json \
+         --all-pending --sources export,edsd-bridge --dump /out/smoke/relay.json ${RELAY_FLOOR[@]+"${RELAY_FLOOR[@]}"} \
       >> "$RUN_DIR/smoke/relay-output.txt" 2>&1; then relayed=true; break; fi
   echo "   attempt $attempt stopped: $(grep -E '✗' "$RUN_DIR/smoke/relay-output.txt" | tail -1 | cut -c12-200)"
   sleep 6
@@ -87,9 +101,33 @@ docker rm "$KEEPER_NAME" >/dev/null 2>&1 || true
 grep -E "exported the status|prove|finalize|effective on L1|reported|burn report|ALERT|failed" "$RUN_DIR/smoke/keeper-log.txt" | cut -c1-200 | tail -20
 [ $rc -eq 0 ] || die "the keeper did not deliver (log: .run/smoke/keeper-log.txt)"
 jq '{status, problems, failing, lastDelivery, burns: .bridge.burns, alerts: .bridge.alerts, l1: .budget.l1.totalGasUsed}' "$RUN_DIR/smoke/keeper-status.json" 2>/dev/null || true
-took "$T" "07g-keeper"
+took "$T" "07g-keeper"; T=$(t0)
+
+if [ "$AT_FLOOR" = "1" ]; then
+  say "7 S. status-first.js: a status message relayed at the floor before its record"
+  node_net -- smoke/status-first.js
+  STATUS_TX="$(jq -r .exportStatusTx "$RUN_DIR/smoke/status-first.json")"
+  export EDMA_L1_RELAYER_KEY; EDMA_L1_RELAYER_KEY="$(key_of RELAYER)"
+  set +e
+  EDMA_DEVNET_NETWORK="$NETWORK" EDMA_L1_RPC_URL="$L1_RPC_IN" EDMA_L2_RPC_URL="$L2_RPC_IN" \
+    "$REPO_DIR/packages/contracts/script/relay/run.sh" --out "$RUN_DIR" --env EDMA_L1_RELAYER_KEY \
+    -- --deployment /out/edma/addresses.json --bridge /out/edma/bridge-addresses.json --rollup-config /out/config/rollup.json \
+       --finalize-gas floor --dump /out/smoke/relay-status-first.json "$STATUS_TX" \
+    > "$RUN_DIR/smoke/relay-status-first.txt" 2>&1
+  rc=$?
+  set -e
+  unset EDMA_L1_RELAYER_KEY
+  grep -E "AT THE FLOOR|at the floor|RelayedMessage|FailedRelayedMessage|FLOOR|✓ all|✗" "$RUN_DIR/smoke/relay-status-first.txt" | cut -c12-260
+  [ $rc -eq 0 ] || die "the status-first relay at the floor failed (exit $rc; log: .run/smoke/relay-status-first.txt)"
+  took "$T" "07h-status-first"
+fi
 step_end smoke
 say "7 gas. L1 gas of every relayed message type against its floor"
-node_net -- smoke/message-gas.js | tee "$RUN_DIR/smoke/message-gas.txt" || echo "   (message gas report failed; the smoke test itself passed)"
+if [ "$AT_FLOOR" = "1" ]; then
+  node_net -- smoke/message-gas.js --require-floor | tee "$RUN_DIR/smoke/message-gas.txt"
+  [ "${PIPESTATUS[0]}" -eq 0 ] || die "floor check failed (see .run/smoke/message-gas.txt)"
+else
+  node_net -- smoke/message-gas.js | tee "$RUN_DIR/smoke/message-gas.txt" || echo "   (message gas report failed; the smoke test itself passed)"
+fi
 echo
 echo "SMOKE TEST PASSED: trade, energy, 16-attestor export, USDvf both ways with L1EDSD, L2EDM burn reported to L1, revocation by the keeper."

@@ -30,7 +30,7 @@ const id = (s) => ethers.id(s);
 const u = (n) => ethers.parseUnits(String(n), 6); // EDSD
 const e18 = (n) => ethers.parseUnits(String(n), 18); // EDM
 const quiet = () => {};
-const RELAY_GAS = 3_000_000;
+const RELAY_GAS = 12_000_000; // above the largest message floor (attestors ×16: 5,560,000 since the Amsterdam re-sizing)
 /// Admin hand-over delay used by the drills (2 days). A launch uses the value decided in H14.
 const ADMIN_DELAY = 2 * 24 * 3600;
 

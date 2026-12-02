@@ -259,6 +259,7 @@ function bridgeSection(plan, { edsd, l1Edsd, edm, given, limits }) {
     edm: edmPart,
     gasLimits: {
       bridgeMessage: B.BRIDGE_GAS_LIMIT,
+      depositMessage: B.DEPOSIT_GAS_LIMIT,
       burnReport: B.BURN_REPORT_GAS_LIMIT,
       minBurnReport: limits ? limits.min : null,
       maxBurnReport: limits ? limits.max : null,

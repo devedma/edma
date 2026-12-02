@@ -1,7 +1,9 @@
 # @edma/sdk
 
-TypeScript client (ethers v6) for the EDMA L2 contracts. Version 0.5.1 follows the public rename of
-the settlement token to USD Verified (USDvf); see [Changes in 0.5.1](#changes-in-051). Version
+TypeScript client (ethers v6) for the EDMA L2 contracts. Version 0.5.2 follows the gas floors
+re-sized for Ethereum's Amsterdam fork; see [Changes in 0.5.2](#changes-in-052). Version 0.5.1
+follows the public rename of the settlement token to USD Verified (USDvf); see
+[Changes in 0.5.1](#changes-in-051). Version
 0.5.0 added the bridge tokens (USDvf on Ethereum, EDM on EDMA L2) and follows the contracts after
 the second and third internal reviews; see [Changes from 0.4.0](#changes-from-040). For exchanges
 and wallets: [Integrating USDvf on Ethereum](#integrating-usdvf-on-ethereum).
@@ -293,9 +295,11 @@ const stale = await exporter.staleRecords(exporterDeploymentBlock);   // exporte
 await exporter.exportStaleStatuses(exporterDeploymentBlock);          // one exportStatus per stale record
 ```
 
-The gas floors (`MIN_RECORD_GAS_LIMIT` is 450,000 on the current exporter) are read from the
-exporter (`gasLimits()`), never written into the SDK: the defaults of `exportRecord`,
-`exportStatus` and `exportAttestors` are the deployed contract's own minimums.
+The gas floors (`MIN_RECORD_GAS_LIMIT` is 2,200,000 on the current exporter; the attestor floor
+is 200,000 + 335,000 per attestor) are read from the exporter (`gasLimits()`,
+`minAttestorsGasLimit(recordId)`), never written into the SDK: the defaults of `exportRecord`,
+`exportStatus` and `exportAttestors` are the deployed contract's own minimums (for
+`exportAttestors`, the record's own floor).
 
 A mirrored record has two statuses; `statusDetail` reads both at one L1 block:
 
@@ -379,7 +383,7 @@ For exchanges, wallets and explorers. Sources: `packages/contracts/script/bridge
 - **Redemption.** L1EDSD has none: bridge back to EDMA L2, then `EDSD.requestRedemption` there.
 - **Deposit / withdraw.** L1 → L2:
   `L1StandardBridge.bridgeERC20To(L1EDSD, EDSD, to, amount, 200000, "")`, no approval. L2 → L1:
-  `approve` + `L2StandardBridge.bridgeERC20To(EDSD, L1EDSD, to, amount, 200000, "")`,
+  `approve` + `L2StandardBridge.bridgeERC20To(EDSD, L1EDSD, to, amount, 450000, "")`,
   then prove and finalize on Ethereum. Never pass another remote-token address; never send to
   the token or bridge contracts or to the zero address (lost for good).
   Only free (unlocked) USDvf can be bridged. The legacy `withdraw` / `withdrawTo` do not work for
@@ -459,6 +463,26 @@ packages/sdk/scripts/build.sh
 `Abi.test.js` fails until this is done, naming the contract whose ABI moved.
 
 With a working `npm install` on the host, `npm run build` (`tsc`) and `npm run typecheck` do the same.
+
+## Changes in 0.5.2
+
+The contracts' gas floors for messages to Ethereum were re-sized for the Amsterdam fork
+(EIP-8037 state-gas pricing, live on Sepolia since 6 Oct 2026; spec decision D-27): the exporter's
+record floor is 2,200,000, the status floor 250,000, the attestor floor `200,000 + 335,000 × n`
+(new exporter constants `ATTESTORS_BASE_GAS_LIMIT`, `ATTESTOR_GAS_LIMIT` and view
+`minAttestorsGasLimit(recordId)`; `MIN_ATTESTORS_GAS_LIMIT` is the floor of 16 attestors,
+5,560,000), the ceiling 10,000,000, and `L2EDM.MIN_REPORT_GAS_LIMIT` 400,000.
+
+- `ExporterClient.gasLimits()` also returns `attestorsBase` and `perAttestor`; new
+  `ExporterClient.minAttestorsGasLimit(recordId)`; `exportAttestors` defaults to the record's own
+  floor instead of the flat constant. ABIs regenerated (`POV_EXPORTER_ABI` has the new members).
+- `DEFAULT_BRIDGE_GAS_LIMIT` (L2 → L1, used by `bridgeToL1`) is **450,000** (was 200,000): the
+  L1 bridge's finalize with a first `L1EDSD` mint used 275,802 gas on Amsterdam. New
+  `DEFAULT_DEPOSIT_GAS_LIMIT` = 200,000 is the default of `bridgeToL2` (deposits: the L2 is not
+  repriced, and a deposit pays for its gas limit on L1).
+
+Nothing else changed. An exporter or `L2EDM` deployed before this change keeps its old floors;
+the SDK reads whatever the deployed contract says.
 
 ## Changes in 0.5.1
 

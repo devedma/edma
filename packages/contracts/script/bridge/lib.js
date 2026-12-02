@@ -27,10 +27,16 @@ const DEV_MNEMONIC = "test test test test test test test test test test test jun
 // #0, the demo uses #1–#16, the relayer #9).
 const DEFAULT_DEV_INDEX = 27;
 
-// minGasLimit of a bridge message of either token (README: the L1 bridge's finalize call,
-// first mint included, used 93,999 gas on the devnet) and of L2EDM.reportBurned (its minimum).
-const BRIDGE_GAS_LIMIT = 200_000;
-const BURN_REPORT_GAS_LIMIT = 150_000;
+// minGasLimit of a bridge message of either token to Ethereum (L2 → L1) and of L2EDM.reportBurned
+// (its minimum, L2EDM.MIN_REPORT_GAS_LIMIT). Sized for Ethereum after the Amsterdam fork (EIP-8037,
+// decision D-27): the L1 bridge's finalize call, first mint to a new holder included, used 275,802
+// gas on a post-Amsterdam L1 (98,462 before; testnet/README.md 8.1); 450,000 = 1.63 × that.
+// Deposits (L1 → L2) keep 200,000: the L2 has no EIP-8037 (the L1StandardBridge mint on L2 used
+// 93,999 on the devnet), and every unit of a deposit's gas limit is paid on L1 through the
+// portal's resource metering, so it is not raised without need.
+const BRIDGE_GAS_LIMIT = 450_000;
+const DEPOSIT_GAS_LIMIT = 200_000;
+const BURN_REPORT_GAS_LIMIT = 400_000;
 const DEFAULT_L1_EDSD_NAME = "USD Verified (bridged)";
 const DEFAULT_L1_EDSD_SYMBOL = "USDvf";
 
@@ -499,7 +505,7 @@ function writeOut(name, data) {
 
 module.exports = {
   L2_STANDARD_BRIDGE, L2_MESSENGER, LOCAL_L1_CHAIN_IDS, LOCAL_L2_CHAIN_IDS, PUBLIC_L1_CHAIN_IDS, DEV_MNEMONIC, DEFAULT_DEV_INDEX,
-  BRIDGE_GAS_LIMIT, BURN_REPORT_GAS_LIMIT, DEFAULT_L1_EDSD_NAME, DEFAULT_L1_EDSD_SYMBOL,
+  BRIDGE_GAS_LIMIT, DEPOSIT_GAS_LIMIT, BURN_REPORT_GAS_LIMIT, DEFAULT_L1_EDSD_NAME, DEFAULT_L1_EDSD_SYMBOL,
   IFACE_OPTIMISM_MINTABLE, IFACE_LEGACY_MINTABLE, IFACE_ERC165, BRIDGE_ABI, TOKEN_ABI,
   devWallet, addressOption, isLocalPair, standInL1EdmAllowed, bridgeRefusals, checkBridges, supports, hasBurnSelector,
   checkL1EDSD, failIfAny, deployL1EDSD, deployEdmBridge, optionsFromEnv, edsdFromDeployment, writeOut,

@@ -3,7 +3,7 @@
 // claim attested by the maximum of 16 attestors of 16 organisations and exports the record and
 // its attestor list. That attestor message is the largest the exporter can send; relaying it
 // (script/relay) measures PoVMirror.receiveAttestors at its worst case against the exporter's
-// floor of 1,200,000 gas. The logic is script/lib/export-max.js (runExportMax).
+// per-call floor for 16 attestors, 5,560,000 gas (1,200,000 before the Amsterdam re-sizing). The logic is script/lib/export-max.js (runExportMax).
 //
 // Kept out of the main demo on purpose: it needs an application, a schema and 16 attestors of
 // its own, which would bury the trade and energy story.

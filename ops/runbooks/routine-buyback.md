@@ -33,7 +33,7 @@ first (`BurnReserve.setMinEdmPerEdsd`, cannot be removed once set).
 4. **Report the burn**: from the `BuybackClosed` event — `edsdCovered`, `edmBought`, `edmBurned`,
    `priceE18`, `destroyedInSupply` — and `BurnReserve.totalEdmBurned()`. With L2EDM the EDM is
    destroyed in supply (`destroyedInSupply` true) and the keeper (`EDMA_KEEPER_REPORT_BURNS=1`)
-   sends `L2EDM.reportBurned(150000)` and carries it to `L1EDMBurnLedger` (≈7 days; check
+   sends `L2EDM.reportBurned(400000)` and carries it to `L1EDMBurnLedger` (≈7 days; check
    `L1EDMBurnLedger.burnedOnL2()`). With the fallback mock EDM (local only) it goes to the sink.
 5. Could not buy: return the USDvf — approve the reserve and `BurnReserve.cancelBuyback(<id>, <reason>)`.
    The period cap still counts the cancelled amount until it is `periodLength` old.

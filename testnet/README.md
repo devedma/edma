@@ -399,6 +399,8 @@ script removes. op-deployer was unchanged: as in local mode the L1 id 7409 goes 
 
 ```bash
 EDMA_L1_MODE=beacon bash testnet/scripts/run-all.sh   # steps 0-7 + gas report on the beacon L1
+EDMA_L1_MODE=beacon EDMA_L1_GLOAS_EPOCH=1 EDMA_FINALIZE_AT_FLOOR=1 bash testnet/scripts/run-all.sh
+                                                      # on Amsterdam, every finalization at the floor (8.1)
 bash testnet/scripts/replica-check.sh                 # fresh op-reth + op-node from L1 blobs alone
 bash testnet/scripts/blob-measure.sh <label> <s> <tx/s> <payload B> [blobs|calldata|auto] [max channel duration] [target frames]
 bash testnet/scripts/beacon-failure.sh beacon|funds   # beacon API outage / batcher without funds
@@ -724,6 +726,38 @@ the message fail on L1 (it stays replayable on the `L1CrossDomainMessenger`; the
 still untested, section 11). That the "target gas" includes the state gas is our reading of the
 trace, not checked against the EIP's accounting in detail. Change needed outside `testnet/` (section 10 item 6).
 
+**Finalizing at the floor (new floors, spec D-27; run of 2 Dec 2026, records
+`.run.final-wave10-gloas-floors/`).** `EDMA_L1_MODE=beacon EDMA_L1_GLOAS_EPOCH=1
+EDMA_FINALIZE_AT_FLOOR=1 bash testnet/scripts/run-all.sh`: the whole rehearsal on a post-Gloas L1
+with the re-sized contracts, where the relayer (`relay.js --finalize-gas floor`) and the keeper
+(`EDMA_KEEPER_FINALIZE_GAS=floor`) give every finalize transaction the **least gas limit the
+portal accepts** (bisection with `eth_call`, exact to the unit), not an estimate; step 7 S adds a
+status message relayed before its record (`smoke/status-first.js`); `smoke/message-gas.js
+--require-floor` checks every finalize transaction from its call trace. All passed in 37 min
+(`SMOKE TEST PASSED`, `FLOOR CHECK PASSED: all 8 messages …`):
+
+| by | message | target gas | floor | used | finalize gas limit | baseGas | messenger got above baseGas | target given | outcome |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| relayer | `receiveRecord` (×2) | 1,443,929 | 2,200,000 | 65.6 % | 3,041,977 | 2,657,312 | 36,339 | 2,466,521 | relayed |
+| relayer | `receiveAttestors`, 1 | 342,348 | 535,000 | 64.0 % | 1,288,502 | 962,300 | 36,339 | 798,696 | relayed |
+| relayer | `receiveAttestors`, 16 | 3,659,803 | 5,560,000 | 65.8 % | 6,588,314 | 6,082,421 | 36,339 | 5,835,799 | relayed |
+| relayer | `finalizeBridgeERC20` (100 USDvf) | 275,802 | 450,000 | 61.3 % | 1,199,113 | 875,950 | 36,339 | 713,695 | relayed |
+| relayer | `receiveStatus` **before its record** | 117,146 | 250,000 | 46.9 % | 986,081 | 670,728 | 36,339 | 512,081 | relayed |
+| keeper | `receiveStatus` (REVOKED) | 38,396 | 250,000 | 15.4 % | 986,081 | 670,728 | 36,339 | 512,081 | relayed |
+| keeper | `receiveTotalBurned` (first update) | 247,525 | 400,000 | 61.9 % | 1,141,521 | 822,085 | 36,339 | 661,273 | relayed |
+
+Read: at the least accepted gas limit the portal hands the messenger baseGas + 36,339 (its
+`callWithMinGas` forwards all but 1/64 of what is left), and the messenger gives the target the
+message's `minGasLimit` plus what it does not spend of its 200,000 constant overhead and the
+calldata allowance (≈ 262,000–276,000 here). So "at the floor" means the target got about
+floor + 0.27 M, the least ANY finalizer can make it get; every target used at most 66 % of its
+floor. The target figures equal the measurements above to the gas unit (same handlers, same
+state). Finalize gas limits needed: ≈ floor × 1.03 + 0.38 M (the portal's own work before the
+call). The status-first case, not measured before, used 117,146: below the 133,004 the floor was
+sized on. L2 gas per export is unchanged by the floors: `exportRecord` 195,547 L2 gas (195,503
+in the run with the old floors; the difference is calldata bytes of a different record id and
+floor), `exportAttestors` 116,667 (116,518; +149 for the per-call floor computed from the list).
+
 ### 8.2 Blob vs calldata: what the batcher costs (measured in mode `beacon`, 2 Dec 2026)
 
 `scripts/blob-measure.sh` restarted op-batcher with one setting, ran `smoke/load.js` (or nothing),
@@ -869,16 +903,22 @@ rehearsal's hardhat runs use `--network edma-testnet-rehearsal_default` and the 
    cause = the RPC's `eth_estimateGas` cap, not op-deployer; the full rehearsal passed on a
    post-Gloas L1), H9's deployer line by section 8's Amsterdam figures, and add to 5.x / H3 the
    provider requirement "`eth_estimateGas` must accept ≥ 60 M gas" (7 here).
-6. **Message gas floors for Amsterdam (`packages/contracts/src`, not changed here)**: measured
-   targets on Amsterdam (8.1) exceed four floors. Suggested (≈ 1.5 × measured, rounded up; needs
-   the owners of those contracts, a redeploy, and the relayer/keeper tests' expectations):
-   `PoVExporter.MIN_RECORD_GAS_LIMIT` 450,000 → **2,200,000**; `MIN_ATTESTORS_GAS_LIMIT` 1,200,000 →
-   **5,500,000** (16 attestors used 3.66 M; it grows with the list: size it for the maximum list
-   length, or make it per-call ≈ 250,000 × attestors + 300,000); `L2EDM.MIN_REPORT_GAS_LIMIT`
-   150,000 → **400,000**; `MIN_STATUS_GAS_LIMIT` 100,000 stays (38 % used). The USDvf bridge-out
-   `minGasLimit` (200,000 in `smoke/smoke-bridge.js` and wherever the bridge UI sets it) →
-   **450,000**. Each new floor makes the L2 sender pay more L2 gas for the message (the L2
-   messenger charges for the floor) — small on L2.
+6. **Message gas floors for Amsterdam: done (2 Dec 2026, spec D-27).** Rule: floor ≥ 1.5 × the
+   Amsterdam worst case of 8.1, rounded up. `PoVExporter.MIN_RECORD_GAS_LIMIT` 450,000 →
+   **2,200,000**; `MIN_STATUS_GAS_LIMIT` 100,000 → **250,000** (the status-before-record case writes
+   a fresh slot: ≈ 133,000 on Amsterdam, above the old floor; the revocation measured in 8.1 does
+   not); attestors: per call **200,000 + 335,000 × n** (`minAttestorsGasLimit(recordId)`;
+   `MIN_ATTESTORS_GAS_LIMIT` = 5,560,000 is the floor of 16); `MAX_GAS_LIMIT` 2,000,000 →
+   **10,000,000** (2 M no longer admitted 16 attestors); `L2EDM.MIN_REPORT_GAS_LIMIT` 150,000 →
+   **400,000**; USDvf / EDM bridged to L1: **450,000** in `script/bridge/lib.js`
+   (`BRIDGE_GAS_LIMIT`), `smoke/smoke-bridge.js` and the SDK (`DEFAULT_BRIDGE_GAS_LIMIT`, 0.5.2);
+   deposits to L2 stay 200,000 (`DEPOSIT_GAS_LIMIT`, `DEFAULT_DEPOSIT_GAS_LIMIT`). Correction to
+   the note above: the L2 messenger does **not** charge per unit of the floor (it only folds it
+   into the withdrawal's gas limit; `L2ToL1MessagePasser` stores one hash) — the L2 gas of an
+   export is unchanged; what grows is the finalize transaction's gas *limit* on L1 (≥ floor ×
+   (64/63)² + 0.3 M). Keeper defaults: burn report 400,000, L1 spend 1.0 ETH/day, balance alarm
+   0.4 ETH. The deployed devnet and any earlier rehearsal chain keep the old floors until redeployed.
+   Proof on the Amsterdam L1: see "Finalizing at the floor" below.
 7. **Relayer / keeper (`script/relay`, `script/keeper`)**: no change needed for this run — both
    worked unchanged on Amsterdam (op-contracts v9 stays). Their L1 budget rails should use the
    Amsterdam figures of 8.0 (finalize up to 4.1 M gas; prove ≈ 0.55 M).
@@ -903,7 +943,8 @@ rehearsal's hardhat runs use `--network edma-testnet-rehearsal_default` and the 
       inconsistent), the inferred 367 M gas of op-deployer on Sepolia's state, anvil's Amsterdam
       (`--hardfork amsterdam`) differs from Sepolia by 301,302 gas on a 24 KB creation; the L1 gas
       limit of the local L1 drifts (6.9); calldata batches on Amsterdam not measured; message
-      floors below their Amsterdam targets (8.1) — a finalization at the floor not tried.
+      floors below their Amsterdam targets (8.1): since raised (D-27) and a finalization at the floor
+      proven for every message type on the local Amsterdam L1 (8.1), not on Sepolia.
 - [ ] Still open on blobs: the `auto` switch at real Sepolia prices (locally blobs always cost 1 wei),
       expired blobs and a blob archiver (retention was 4,096 epochs, nothing expired), the
       provider's beacon API (rate limits, `/eth/v1/beacon/blobs` support; after Gloas `blob_sidecars`

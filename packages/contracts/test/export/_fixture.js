@@ -10,8 +10,10 @@ const {
   RecordStatus, ROLE_INSPECTOR, ROLE_CARRIER, APP_A, APP_B, RECORD_TYPE, RECORD_VERSION, offchainRecordHash,
 } = core;
 
-/// Gas limit of relay transactions in the tests (well above any message's minGasLimit + overhead).
-const RELAY_GAS = 3_000_000;
+/// Gas limit of relay transactions in the tests (well above any message's minGasLimit + overhead:
+/// the largest floor, attestors ×16, is 5,560,000 since the Amsterdam re-sizing; the exporter's
+/// ceiling is 10,000,000).
+const RELAY_GAS = 12_000_000;
 
 /// The immutable fields of PoVTypes.Record, in struct order (status comes last and is mutable).
 const RECORD_FIELDS = [
@@ -46,6 +48,8 @@ async function deployExport() {
   const MIN_STATUS_GAS = await exporter.MIN_STATUS_GAS_LIMIT();
   const MIN_ATTESTORS_GAS = await exporter.MIN_ATTESTORS_GAS_LIMIT();
   const MAX_GAS = await exporter.MAX_GAS_LIMIT();
+  const ATTESTORS_BASE_GAS = await exporter.ATTESTORS_BASE_GAS_LIMIT();
+  const ATTESTOR_GAS = await exporter.ATTESTOR_GAS_LIMIT();
 
   // Relay message `index` of the L2 messenger on "L1" the way the real messenger does (a
   // failing target marks the message failed, the relay itself does not revert). The gas limit
@@ -55,7 +59,7 @@ async function deployExport() {
 
   return {
     ...f, chainId, l2Messenger, l1Messenger, exporter, mirror, deployer, relay,
-    MIN_RECORD_GAS, MIN_STATUS_GAS, MIN_ATTESTORS_GAS, MAX_GAS,
+    MIN_RECORD_GAS, MIN_STATUS_GAS, MIN_ATTESTORS_GAS, MAX_GAS, ATTESTORS_BASE_GAS, ATTESTOR_GAS,
   };
 }
 

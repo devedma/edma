@@ -47,20 +47,21 @@ describe("SDK ExporterClient and MirrorClient: PoV records on L1", function () {
     const limits = await exporter.gasLimits();
     expect(limits).to.deep.equal({
       minRecord: Number(f.MIN_RECORD_GAS), minStatus: Number(f.MIN_STATUS_GAS), minAttestors: Number(f.MIN_ATTESTORS_GAS),
-      max: Number(f.MAX_GAS),
+      attestorsBase: Number(f.ATTESTORS_BASE_GAS), perAttestor: Number(f.ATTESTOR_GAS), max: Number(f.MAX_GAS),
     });
-    expect(limits.minAttestors).to.equal(1_200_000);
+    expect(limits.minAttestors).to.equal(5_560_000);
+    expect([limits.attestorsBase, limits.perAttestor]).to.deep.equal([200_000, 335_000]);
     expect(await exporter.gasLimits()).to.equal(limits); // cached
-    // The record floor is the deployed exporter's own constant (450,000 today), read from the chain…
+    // The record floor is the deployed exporter's own constant (2,200,000 today), read from the chain…
     expect(limits.minRecord).to.equal(Number(await f.exporter.MIN_RECORD_GAS_LIMIT()));
     expect(limits.minStatus).to.equal(Number(await f.exporter.MIN_STATUS_GAS_LIMIT()));
     expect(limits.minAttestors).to.equal(Number(await f.exporter.MIN_ATTESTORS_GAS_LIMIT()));
     expect(limits.max).to.equal(Number(await f.exporter.MAX_GAS_LIMIT()));
-    expect(limits.minRecord).to.equal(450_000);
+    expect(limits.minRecord).to.equal(2_200_000);
     // …and nowhere in the SDK's code: no gas floor is written into the build that is under test.
     const built = fs.readFileSync(path.join(sdk.__origin.dist, "export.js"), "utf8");
     expect(built).to.contain("MIN_RECORD_GAS_LIMIT");
-    for (const literal of ["450000", "450_000", "400000", "400_000", "1200000", "1_200_000"]) {
+    for (const literal of ["2200000", "2_200_000", "250000", "250_000", "5560000", "5_560_000", "335000", "335_000", "450000", "1200000"]) {
       expect(built.includes(literal), literal).to.equal(false);
     }
 
@@ -161,7 +162,10 @@ describe("SDK ExporterClient and MirrorClient: PoV records on L1", function () {
     expect(sent).to.include({ recordId, count: 2 });
     expect(sent.attestorsHash).to.equal(sdk.attestorsHashOf(l2List.attestors, l2List.roles));
     expect(sent.attestorsHash).to.equal((await gate.getRecord(recordId)).attestorsHash);
-    expect((await f.l2Messenger.sentMessage(1)).minGasLimit).to.equal(f.MIN_ATTESTORS_GAS);
+    // The default is the record's own floor (two attestors), read from the exporter.
+    const floor = await exporter.minAttestorsGasLimit(recordId);
+    expect(floor).to.equal(Number(f.ATTESTORS_BASE_GAS + 2n * f.ATTESTOR_GAS));
+    expect((await f.l2Messenger.sentMessage(1)).minGasLimit).to.equal(BigInt(floor));
     // The attestor message carries no nonce and does not count as an export.
     expect(await exporter.exportCount(recordId)).to.equal(1);
 
@@ -399,8 +403,11 @@ describe("SDK ExporterClient and MirrorClient: PoV records on L1", function () {
     expect(e.errorName).to.equal("GasLimitTooHigh");
     expect(e.errorArgs).to.deep.equal({ given: BigInt(max + 1), maximum: BigInt(max) });
     await stranger.exportRecord(recordId);
-    e = await revertOf(() => stranger.exportAttestors(recordId, minAttestors - 1));
+    const attestorsFloor = await stranger.minAttestorsGasLimit(recordId);
+    expect(attestorsFloor).to.be.lessThan(minAttestors); // two attestors, not sixteen
+    e = await revertOf(() => stranger.exportAttestors(recordId, attestorsFloor - 1));
     expect(e.errorName).to.equal("GasLimitTooLow");
+    expect(e.errorArgs).to.deep.equal({ given: BigInt(attestorsFloor - 1), minimum: BigInt(attestorsFloor) });
 
     e = await revertOf(() => exporterAs(f.deployer).setMirror(f.stranger.address));
     expect(e.errorName).to.equal("MirrorAlreadySet");

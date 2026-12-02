@@ -61,25 +61,40 @@ export class ExporterClient extends ContractClient {
   /**
    * Bounds of `minGasLimit` for the three messages. They are read from the exporter itself
    * (its constants `MIN_RECORD_GAS_LIMIT`, `MIN_STATUS_GAS_LIMIT`, `MIN_ATTESTORS_GAS_LIMIT`,
-   * `MAX_GAS_LIMIT`), once per client: the SDK hard-codes none of them, so the floors of the
-   * deployed exporter are the ones used as defaults by `exportRecord`, `exportStatus` and
-   * `exportAttestors`.
+   * `ATTESTORS_BASE_GAS_LIMIT`, `ATTESTOR_GAS_LIMIT`, `MAX_GAS_LIMIT`), once per client: the SDK
+   * hard-codes none of them, so the floors of the deployed exporter are the ones used as
+   * defaults by `exportRecord`, `exportStatus` and `exportAttestors`.
    */
   async gasLimits(): Promise<ExportGasLimits> {
     if (!this.cachedLimits) {
-      const [minRecord, minStatus, minAttestors, max] = await Promise.all(
-        ["MIN_RECORD_GAS_LIMIT", "MIN_STATUS_GAS_LIMIT", "MIN_ATTESTORS_GAS_LIMIT", "MAX_GAS_LIMIT"].map((m) =>
-          this.view(m)
-        )
+      const [minRecord, minStatus, minAttestors, attestorsBase, perAttestor, max] = await Promise.all(
+        [
+          "MIN_RECORD_GAS_LIMIT",
+          "MIN_STATUS_GAS_LIMIT",
+          "MIN_ATTESTORS_GAS_LIMIT",
+          "ATTESTORS_BASE_GAS_LIMIT",
+          "ATTESTOR_GAS_LIMIT",
+          "MAX_GAS_LIMIT",
+        ].map((m) => this.view(m))
       );
       this.cachedLimits = {
         minRecord: Number(minRecord),
         minStatus: Number(minStatus),
         minAttestors: Number(minAttestors),
+        attestorsBase: Number(attestorsBase),
+        perAttestor: Number(perAttestor),
         max: Number(max),
       };
     }
     return this.cachedLimits;
+  }
+
+  /**
+   * The least `minGasLimit` `exportAttestors(recordId, …)` accepts: it grows with the record's
+   * attestor list (base + per attestor × n), read from the exporter.
+   */
+  async minAttestorsGasLimit(recordId: Hex): Promise<number> {
+    return Number(await this.view("minAttestorsGasLimit", recordId));
   }
 
   /** Number of record/status messages sent for the record (= nonce of the latest one). */
@@ -202,9 +217,12 @@ export class ExporterClient extends ContractClient {
     return { ...tx, recordId: e.args.recordId as Hex, status: Number(e.args.status), nonce: Number(e.args.nonce) };
   }
 
-  /** Anyone: send the attestor list of an already exported record (who signed, and as what). */
+  /**
+   * Anyone: send the attestor list of an already exported record (who signed, and as what).
+   * `minGasLimit` defaults to the record's own floor (`minAttestorsGasLimit`).
+   */
   async exportAttestors(recordId: Hex, minGasLimit?: number): Promise<ExportAttestorsResult> {
-    const gas = minGasLimit ?? (await this.gasLimits()).minAttestors;
+    const gas = minGasLimit ?? (await this.minAttestorsGasLimit(recordId));
     const tx = await this.send("exportAttestors", recordId, gas);
     const e = findEvent(tx.events, "AttestorsExported", "PoVExporter");
     if (!e) throw new Error(`exportAttestors: transaction ${tx.txHash} has no AttestorsExported event`);

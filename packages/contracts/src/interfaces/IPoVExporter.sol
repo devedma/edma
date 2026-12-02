@@ -117,7 +117,10 @@ interface IPoVExporter {
     ///      accepts the list only after the record itself arrived; if the two messages are
     ///      relayed in the other order this one fails and can be replayed later. May be called
     ///      again at any time (the mirror ignores a list it already holds).
-    /// @param minGasLimit Must be within [MIN_ATTESTORS_GAS_LIMIT, MAX_GAS_LIMIT].
+    ///      The gas floor depends on the length n of the list:
+    ///      ATTESTORS_BASE_GAS_LIMIT + ATTESTOR_GAS_LIMIT × n (`minAttestorsGasLimit(recordId)`);
+    ///      MIN_ATTESTORS_GAS_LIMIT, the floor for the longest list, is enough for any record.
+    /// @param minGasLimit Must be within [minAttestorsGasLimit(recordId), MAX_GAS_LIMIT].
     function exportAttestors(bytes32 recordId, uint32 minGasLimit) external;
 
     // ─── Views ──────────────────────────────────────────────────────────────────
@@ -147,9 +150,18 @@ interface IPoVExporter {
     function MIN_RECORD_GAS_LIMIT() external view returns (uint32);
     /// @notice Lower bound for `minGasLimit` of `exportStatus`.
     function MIN_STATUS_GAS_LIMIT() external view returns (uint32);
-    /// @notice Lower bound for `minGasLimit` of `exportAttestors` (sized for a record with the
-    ///         gate's maximum of 16 attestors).
+    /// @notice Lower bound for `minGasLimit` of `exportAttestors` for a record with the gate's
+    ///         maximum of 16 attestors; enough for every record. The floor of a given record is
+    ///         `minAttestorsGasLimit(recordId)`, lower for shorter lists.
     function MIN_ATTESTORS_GAS_LIMIT() external view returns (uint32);
+    /// @notice Part of the `exportAttestors` floor that does not depend on the list's length.
+    function ATTESTORS_BASE_GAS_LIMIT() external view returns (uint32);
+    /// @notice Part of the `exportAttestors` floor added per attestor in the list.
+    function ATTESTOR_GAS_LIMIT() external view returns (uint32);
+    /// @notice Least `minGasLimit` that `exportAttestors(recordId, …)` accepts now:
+    ///         ATTESTORS_BASE_GAS_LIMIT + ATTESTOR_GAS_LIMIT × (attestors of the record on the
+    ///         gate). For an unknown record the list is empty and the result is the base.
+    function minAttestorsGasLimit(bytes32 recordId) external view returns (uint32);
     /// @notice Upper bound for `minGasLimit` of all three.
     function MAX_GAS_LIMIT() external view returns (uint32);
 }

@@ -7,7 +7,7 @@ const { id, u, e, GAS, EDM_SUPPLY, IFACE, deployBridgeFixture, deployWithReserve
 
 const BURN = "burn(uint256)";
 const BRIDGE_BURN = "burn(address,uint256)";
-const REPORT_GAS = 150_000;
+const REPORT_GAS = 400_000;
 
 describe("bridge / L2EDM (EDM on L2 with a holder burn) and L1EDMBurnLedger", function () {
   /// alice holds 10,000 EDM on L2 (deposited from Ethereum).
@@ -202,6 +202,28 @@ describe("bridge / L2EDM (EDM on L2 with a holder burn) and L1EDMBurnLedger", fu
       const used = await f.l1Messenger.lastRelayGasUsed();
       expect(used).to.be.lt(REPORT_GAS);
       console.log(`        receiveTotalBurned (first update): ${used} gas of ${REPORT_GAS}`);
+    });
+
+    it("gas: the floor is ≥ 1.5 × the Amsterdam cost of the first update, and the handler is not dearer than when that was measured", async function () {
+      // receiveTotalBurned's first update (two fresh slots) used 247,525 gas on a post-Amsterdam
+      // L1 (testnet/README.md 8.1; 70,285 there before the fork). Locally (pre-Amsterdam EVM, mock
+      // bridge) the same case uses 57,767; a dearer handler invalidates the Amsterdam figure.
+      const AMSTERDAM_FIRST_UPDATE = 247_525n;
+      const LOCAL_BASELINE = 57_767n;
+      const f = await loadFixture(burned);
+      const floor = await f.l2Edm.MIN_REPORT_GAS_LIMIT();
+      expect(floor * 10n).to.be.greaterThanOrEqual(AMSTERDAM_FIRST_UPDATE * 15n);
+      await f.l2Edm.reportBurned(floor);
+      await f.l1Messenger.relayWithExactGas(0, G);
+      const used = await f.l1Messenger.lastRelayGasUsed();
+      expect(used * 100n).to.be.lessThanOrEqual(LOCAL_BASELINE * 102n);
+      // A later update overwrites the same slots: cheaper than the first.
+      await f.l2Edm.connect(f.alice)[BURN](e(1));
+      await f.l2Edm.reportBurned(floor);
+      await f.l1Messenger.relayWithExactGas(1, G);
+      expect(await f.l1Messenger.lastRelayGasUsed()).to.be.lt(used);
+      // The ceiling still admits the floor, and a withdrawal at the ceiling fits one L1 transaction.
+      expect(await f.l2Edm.MAX_REPORT_GAS_LIMIT()).to.be.gt(floor);
     });
 
     it("the gas limit must be within MIN..MAX", async function () {

@@ -42,8 +42,8 @@ describe("keeper lib: configuration", function () {
     expect(c.safety).to.equal("safe");
     expect(c.safetyLevel).to.deep.equal({ tag: "safe", confirmations: 0 });
     expect(c.limits.l1.maxGasPriceWei).to.equal(100n * 10n ** 9n);
-    expect(c.limits.l1.maxSpendPerDayWei).to.equal(5n * 10n ** 17n);
-    expect(c.limits.l1.minBalanceWei).to.equal(2n * 10n ** 17n);
+    expect(c.limits.l1.maxSpendPerDayWei).to.equal(10n ** 18n); // 1.0 ETH since the Amsterdam re-sizing (was 0.5)
+    expect(c.limits.l1.minBalanceWei).to.equal(4n * 10n ** 17n); // 0.4 ETH (was 0.2)
     expect(c.limits.l2.maxSpendPerDayWei).to.equal(5n * 10n ** 16n);
     expect(c.httpHost).to.equal("127.0.0.1");
     expect(c.once).to.equal(false);
@@ -344,10 +344,10 @@ describe("keeper lib: health and metrics", function () {
     expect(over.problems.join(" | ")).to.match(/refusing to send on L1.*below the alarm level.*paused/);
 
     const s = state();
-    s.ledger.push({ t: now - 10, chain: "l1", action: "finalize", hash: ID(1), worstCaseWei: "1", feeWei: (5n * 10n ** 17n).toString() });
+    s.ledger.push({ t: now - 10, chain: "l1", action: "finalize", hash: ID(1), worstCaseWei: "1", feeWei: (10n ** 18n).toString() });
     const spent = K.buildHealth(s, live());
     expect(spent.budget.l1.refusing).to.equal(true);
-    expect(spent.budget.l1.reason).to.equal("L1 daily spend limit of 0.5 ETH is used up");
+    expect(spent.budget.l1.reason).to.equal("L1 daily spend limit of 1 ETH is used up");
 
     const refused = K.buildHealth(state(), live({ l1: { latest: 1, gasPriceWei: 1n, balanceWei: 10n ** 18n, lastRefusal: { at: now - 5, reason: "L1 spend … daily limit" } } }));
     expect(refused.budget.l1).to.include({ refusing: true, reason: "L1 spend … daily limit" });

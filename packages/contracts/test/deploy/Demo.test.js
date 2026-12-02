@@ -464,7 +464,7 @@ describeWithScripts("demo: script/lib/demo.js on a fresh deployment", function (
       expect([...signedBy]).to.deep.equal(m.attestors.map((a) => a.address));
       expect([...roles]).to.deep.equal(m.attestors.map((a) => a.roleId));
       expect(m.export.mirroredOnL1).to.equal(false);
-      expect(m.export.attestorsMinGasLimit).to.equal(1_200_000);
+      expect(m.export.attestorsMinGasLimit).to.equal(5_560_000); // the per-call floor of 16 attestors
 
       // two more messages; relayed with exactly the gas the exporter asked for, both succeed
       expect((await f.l2Messenger.sentCount()) - sentBefore).to.equal(2n);
@@ -473,7 +473,7 @@ describeWithScripts("demo: script/lib/demo.js on a fresh deployment", function (
       await f.l1Messenger.relayWithExactGas(first + 1);
       expect(await f.l1Messenger.successfulMessages(first)).to.equal(true);
       expect(await f.l1Messenger.successfulMessages(first + 1)).to.equal(true);
-      expect(await f.l1Messenger.lastRelayGasUsed()).to.be.lessThan(1_200_000n); // receiveAttestors with 16 entries fits the floor
+      expect(await f.l1Messenger.lastRelayGasUsed()).to.be.lessThan(5_560_000n); // receiveAttestors with 16 entries fits the floor
       expect(await f.mirror.isValid(m.recordId)).to.equal(true);
       expect([...(await f.mirror.getRecord(m.recordId))]).to.deep.equal([...record]);
       const [onL1, rolesOnL1] = await f.mirror.getRecordAttestors(m.recordId);

@@ -765,16 +765,16 @@ describe("revocation keeper (real contracts, mock messenger for the L1 leg)", fu
       const recordId = await exportedRecord(f, "replay");
       const index = await f.l2Messenger.sentCount();
       await revoke(f, recordId);
-      const keeper = await start(w, { transport: { replayGas: 150_000 } });
+      const keeper = await start(w, { transport: { replayGas: 250_000 } });
       await keeper.tick(); // export
       await markFailed(f, index);
 
       await w.sync();
-      await keeper.tick(); // replay with 150,000 gas: the messenger cannot give the mirror its minimum
+      await keeper.tick(); // replay with 250,000 gas: the messenger cannot give the mirror its minimum (the status floor, 250,000)
       let message = messagesOf(keeper, recordId).find((m) => m.kind === "status");
       expect(message.stage).to.equal("finalized_failed");
       expect(message.attempts).to.deep.equal({ replay: 1 });
-      expect(message.lastError).to.equal("replay did not succeed with a gas limit of 150000: the message failed again");
+      expect(message.lastError).to.equal("replay did not succeed with a gas limit of 250000: the message failed again");
       expect(message.nextAttemptAt - w.clock.t).to.equal(15);
       expect(await f.mirror.isValid(recordId)).to.equal(true);
       expect((await failedRelays(f)).filter((i) => i === index)).to.have.length(1);
@@ -788,12 +788,12 @@ describe("revocation keeper (real contracts, mock messenger for the L1 leg)", fu
       expect(await nonceOf(keeper.address)).to.equal(nonce);
 
       await w.advance(6);
-      await keeper.tick(); // second attempt: 300,000 gas
+      await keeper.tick(); // second attempt: 500,000 gas
       message = messagesOf(keeper, recordId).find((m) => m.kind === "status");
       expect(message.stage).to.equal("done");
       expect(await f.mirror.isValid(recordId)).to.equal(false);
       const replays = message.txs.filter((t) => t.action === "replay");
-      expect(replays.map((t) => [t.gasLimit, Boolean(t.failed)])).to.deep.equal([[150_000, true], [300_000, false]]);
+      expect(replays.map((t) => [t.gasLimit, Boolean(t.failed)])).to.deep.equal([[250_000, true], [500_000, false]]);
       expect(await nonceOf(keeper.address)).to.equal(nonce + 1);
       // The failed attempt cost gas too, and is in the ledger.
       expect(keeper.state.ledger.filter((e) => e.action === "replay")).to.have.length(2);

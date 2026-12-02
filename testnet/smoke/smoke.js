@@ -34,6 +34,7 @@ const EXPORTER = [
   "function exportAttestors(bytes32 recordId, uint32 minGasLimit)",
   "function MIN_RECORD_GAS_LIMIT() view returns (uint32)",
   "function MIN_ATTESTORS_GAS_LIMIT() view returns (uint32)",
+  "function minAttestorsGasLimit(bytes32 recordId) view returns (uint32)",
   "function mirror() view returns (address)",
 ];
 const FACTORY = [
@@ -165,7 +166,7 @@ async function main() {
   const exporter = new ethers.Contract(d.contracts.PoVExporter, EXPORTER, operator);
   if ((await exporter.mirror()).toLowerCase() !== String(d.export.mirror).toLowerCase()) throw new Error("the exporter's mirror is not the deployment's PoVMirror");
   const e1 = await send("exportRecord", exporter.exportRecord(recordId, await exporter.MIN_RECORD_GAS_LIMIT()));
-  const e2 = await send("exportAttestors", exporter.exportAttestors(recordId, await exporter.MIN_ATTESTORS_GAS_LIMIT()));
+  const e2 = await send("exportAttestors", exporter.exportAttestors(recordId, await exporter.minAttestorsGasLimit(recordId)));
   out.export = { recordId, exportRecordTx: e1.hash, exportAttestorsTx: e2.hash, l2Block: e2.blockNumber, mirror: d.export.mirror, gas: [e1.gasUsed, e2.gasUsed] };
   out.seconds = secs();
   writeJson("/run/smoke/smoke.json", out);

@@ -28,7 +28,9 @@ const B = require("./lib");
 const STEP = process.env.BRIDGE_PROOF_STEP;
 const OUT = process.env.EDMA_OUT_DIR;
 const STATE_FILE = OUT ? path.join(OUT, "bridge-proof.json") : null;
-const GAS = 200_000;
+// minGasLimit: to L2 (deposits) B.DEPOSIT_GAS_LIMIT, to Ethereum B.BRIDGE_GAS_LIMIT (sized for Amsterdam, D-27).
+const GAS = B.DEPOSIT_GAS_LIMIT;
+const GAS_TO_L1 = B.BRIDGE_GAS_LIMIT;
 const u = (n) => ethers.parseUnits(String(n), 6);
 const e = (n) => ethers.parseUnits(String(n), 18);
 const fmt6 = (x) => ethers.formatUnits(x, 6);
@@ -136,7 +138,7 @@ async function main() {
   } else if (STEP === "out") {
     const before = await snapshot();
     await record("approve the L2StandardBridge", "L2", edsd.approve(B.L2_STANDARD_BRIDGE, OUT_1));
-    const r = await record(`L2StandardBridge.bridgeERC20To(EDSD, L1EDSD, self, ${fmt6(OUT_1)})`, "L2", l2Bridge.bridgeERC20To(edsdAddr, state.l1Edsd.address, me, OUT_1, GAS, "0x"));
+    const r = await record(`L2StandardBridge.bridgeERC20To(EDSD, L1EDSD, self, ${fmt6(OUT_1)})`, "L2", l2Bridge.bridgeERC20To(edsdAddr, state.l1Edsd.address, me, OUT_1, GAS_TO_L1, "0x"));
     state.out1 = r.hash;
     const after = await snapshot();
     show(after);
@@ -174,7 +176,7 @@ async function main() {
     await (await edsd.approve(B.L2_STANDARD_BRIDGE, balance + 1n)).wait();
     let reason = null;
     try {
-      await l2Bridge.bridgeERC20To.staticCall(edsdAddr, state.l1Edsd.address, me, balance + 1n, GAS, "0x");
+      await l2Bridge.bridgeERC20To.staticCall(edsdAddr, state.l1Edsd.address, me, balance + 1n, GAS_TO_L1, "0x");
     } catch (err) {
       reason = revertName(err, edsd.interface);
     }
@@ -190,7 +192,7 @@ async function main() {
     } else {
       if (state.out2) line(`   the withdrawal ${state.out2} recorded earlier is no longer on the L2 chain: sending it again`);
       if ((await edsd.allowance(me, B.L2_STANDARD_BRIDGE)) < OUT_2) await record("approve the L2StandardBridge", "L2", edsd.approve(B.L2_STANDARD_BRIDGE, OUT_2));
-      const r = await record(`L2StandardBridge.bridgeERC20To(EDSD, L1EDSD, self, ${fmt6(OUT_2)})`, "L2", l2Bridge.bridgeERC20To(edsdAddr, state.l1Edsd.address, me, OUT_2, GAS, "0x"));
+      const r = await record(`L2StandardBridge.bridgeERC20To(EDSD, L1EDSD, self, ${fmt6(OUT_2)})`, "L2", l2Bridge.bridgeERC20To(edsdAddr, state.l1Edsd.address, me, OUT_2, GAS_TO_L1, "0x"));
       state.out2 = r.hash;
     }
     state.out2SupplyBefore = await l1Edsd.totalSupply();
@@ -227,9 +229,9 @@ async function main() {
     must((await l2Edm.totalSupply()) === e(1000) && (await l1Bridge.deposits(r.l1Edm.address, r.l2Edm.address)) === e(1000), "1,000 EDM minted on L2 by the real L2StandardBridge; 1,000 escrowed by the L1 bridge");
     await record("L2EDM.burn(400) by the holder", "L2", l2Edm["burn(uint256)"](e(400)));
     must((await l2Edm.totalSupply()) === e(600) && (await l2Edm.totalBurned()) === e(400), "L2 total supply fell to 600; totalBurned() == 400");
-    const w = await record("L2StandardBridge.withdraw(L2EDM, 100) — a normal withdrawal", "L2", new ethers.Contract(B.L2_STANDARD_BRIDGE, ["function withdraw(address,uint256,uint32,bytes) payable"], l2Signer).withdraw(r.l2Edm.address, e(100), GAS, "0x"));
+    const w = await record("L2StandardBridge.withdraw(L2EDM, 100) — a normal withdrawal", "L2", new ethers.Contract(B.L2_STANDARD_BRIDGE, ["function withdraw(address,uint256,uint32,bytes) payable"], l2Signer).withdraw(r.l2Edm.address, e(100), GAS_TO_L1, "0x"));
     must((await l2Edm.totalSupply()) === e(500) && (await l2Edm.totalBridgedOut()) === e(100), "the bridge burned 100 for the withdrawal: L2 total supply 500");
-    const rep = await record("L2EDM.reportBurned(150000)", "L2", l2Edm.reportBurned(150_000));
+    const rep = await record(`L2EDM.reportBurned(${B.BURN_REPORT_GAS_LIMIT})`, "L2", l2Edm.reportBurned(B.BURN_REPORT_GAS_LIMIT));
     state.edmWithdraw = w.hash;
     state.edmReport = rep.hash;
     line(`RELAY ${w.hash} ${rep.hash}`);

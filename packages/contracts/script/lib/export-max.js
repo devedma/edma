@@ -156,7 +156,7 @@ async function runExportMax(hre, deployment, options = {}) {
   const viaMessenger = (r) => r.logs.some((log) => same(log.address, l2Messenger));
   const recordHash = await gate.recordHash(recordId);
   const r1 = await send(`exportRecord ${short(recordId)} → mirror ${mirrorAddr}`, exporter.exportRecord(recordId, await exporter.MIN_RECORD_GAS_LIMIT()));
-  const attestorsGasLimit = await exporter.MIN_ATTESTORS_GAS_LIMIT();
+  const attestorsGasLimit = await exporter.minAttestorsGasLimit(recordId); // 16 attestors: = MIN_ATTESTORS_GAS_LIMIT
   const r2 = await send(`exportAttestors (${signedBy.length} attestors, minGasLimit ${attestorsGasLimit})`, exporter.exportAttestors(recordId, attestorsGasLimit));
 
   let mirroredOnL1 = null;

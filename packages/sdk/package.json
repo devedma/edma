@@ -1,6 +1,6 @@
 {
   "name": "@edma/sdk",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "private": true,
   "description": "TypeScript SDK for the EDMA L2 contracts: evidence and record hashing, EIP-712 attestations, one-transaction settlement, registry, burn reserve, energy, L1 export and bridge-token clients, role administration, simulations with reasons, error and event decoding",
   "main": "dist/index.js",

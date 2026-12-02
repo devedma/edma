@@ -861,6 +861,8 @@ exports.POV_EXPORTER_ABI = [
     "event MirrorSet(address indexed mirror)",
     "event RecordExported(bytes32 indexed recordId, bytes32 indexed recordHash, uint8 status, uint64 nonce, address indexed sender)",
     "event StatusExported(bytes32 indexed recordId, uint8 status, uint64 nonce, address indexed sender)",
+    "function ATTESTORS_BASE_GAS_LIMIT() view returns (uint32)",
+    "function ATTESTOR_GAS_LIMIT() view returns (uint32)",
     "function GATE() view returns (address)",
     "function MAX_GAS_LIMIT() view returns (uint32)",
     "function MESSENGER() view returns (address)",
@@ -873,6 +875,7 @@ exports.POV_EXPORTER_ABI = [
     "function exportStatus(bytes32 recordId, uint32 minGasLimit) returns (uint64 nonce)",
     "function isStatusStale(bytes32 recordId) view returns (bool)",
     "function lastExportedStatus(bytes32 recordId) view returns (uint8)",
+    "function minAttestorsGasLimit(bytes32 recordId) view returns (uint32)",
     "function mirror() view returns (address)",
     "function setMirror(address mirror_)",
 ];

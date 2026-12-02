@@ -27,7 +27,7 @@ path. `EdmaExportedStatusStale` (from the chain exporter's independent view) usu
 - L2 balance or L2 rail: fund the keeper key on L2 / raise the L2 rail (`KeeperBalanceLow.md`,
   `KeeperBudgetRefusing.md`).
 - RPC: `L2RpcDown.md`.
-- To not wait: send it by hand — anyone may — `PoVExporter.exportStatus(<recordId>, 100000)`
+- To not wait: send it by hand — anyone may — `PoVExporter.exportStatus(<recordId>, 250000)`
   (`PoVExporter.MIN_STATUS_GAS_LIMIT()` is the floor); the keeper sees `isStatusStale` false and
   carries the message.
 

@@ -162,6 +162,29 @@ estimate of 926,149–926,194); status 186,879 (limit 737,906, estimate 550,325)
 243,234 / 289,716 / 940,682 for 1 / 2 / 16 attestors (limits about 2.2 M, estimates
 1,706,115 / 1,719,558 / 1,746,593). Prove: 211,048–241,103. Resolving the game: 123,645 + 90,018.
 
+These are pre-Amsterdam figures with the floors of that time. **On Ethereum after the Amsterdam
+fork** (EIP-8037; Sepolia since 6 Oct 2026) the same targets cost 3–5 × more (`receiveRecord`
+1,443,929, `receiveAttestors` 342,348 / 3,659,803 for 1 / 16, `receiveStatus` 38,396; prove ≈
+0.54 M, finalize 0.44–4.1 M; `testnet/README.md` §8.0–8.1), and the floors were raised to match
+(spec D-27): record 2,200,000, status 250,000, attestors 200,000 + 335,000 per attestor (5,560,000
+for 16), ceiling 10,000,000; `L2EDM` report 400,000; USDvf to Ethereum 450,000. Budget for a
+finalize **gas limit** of up to ≈ 6 M (16 attestors: the portal must be able to forward the
+withdrawal's baseGas ≈ floor × 64/63 + 0.3 M) and keep the relayer's balance above
+gas limit × fee cap of the largest one.
+
+### `--finalize-gas floor`: finalizing with the least gas
+
+By default a finalize transaction carries the gas of a successful relay, estimated from the
+portal's estimation address, plus `--gas-buffer`. `--finalize-gas floor` instead looks for the
+least gas limit with which the transaction does not revert (bisection with `eth_call`, exact to
+the unit; the portal reverts below it because it cannot forward the withdrawal's gas limit). The
+messenger then gets the withdrawal's baseGas (plus ≈ 40,000) and the target about the message's
+`minGasLimit`: what ANY finalizer can do, so it tests the sender's floor. The run reports, per
+message, the messenger's and the target's gas against baseGas and `minGasLimit`, and ends with
+exit code 4 if a message failed at the floor (it is then replayed as usual). The rehearsal uses it
+(`EDMA_FINALIZE_AT_FLOOR=1`, `testnet/README.md`); the keeper has the same switch
+(`EDMA_KEEPER_FINALIZE_GAS=floor`). Not for production: a message that fails costs a replay.
+
 ## What differs on Sepolia
 
 The relayer reads every parameter from the contracts and prints them in its third line; trust

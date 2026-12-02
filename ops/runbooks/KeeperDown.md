@@ -37,7 +37,7 @@ hand.
 | only Prometheus cannot reach it | the keeper is fine (check `/healthz` locally); fix the network wiring |
 
 While it is down, export statuses by hand: for each record with
-`PoVExporter.isStatusStale(<recordId>)` true, `PoVExporter.exportStatus(<recordId>, 100000)`, then
+`PoVExporter.isStatusStale(<recordId>)` true, `PoVExporter.exportStatus(<recordId>, 250000)`, then
 `script/relay/run.sh -- --all-pending --no-wait` (`routine-export-and-mirror.md`).
 
 ## Verify

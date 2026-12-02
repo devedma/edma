@@ -10,22 +10,50 @@ const {
 
 const ZERO32 = ethers.ZeroHash;
 
-/// Upper bounds on the measured worst cases, as documented next to the floors in PoVExporter.
-const RECORD_GAS_BOUND = 330_000n;
-const STATUS_GAS_BOUND = 50_000n;
-const ATTESTORS_GAS_BOUND = 900_000n;
-/// The mock messenger answers the mirror's `xDomainMessageSender()` call directly; the real L1
-/// messenger is behind a proxy (ResolvedDelegateProxy → AddressManager → implementation). In a
-/// relay all of those are already warm, so the difference is a few hundred gas of warm reads and
-/// call overhead; this allowance is added to every measurement before the headroom is checked.
-const PROXY_ALLOWANCE = 5_000n;
+/// How the floors are sized since Ethereum's Amsterdam fork (PoVExporter, decision D-27).
+///
+/// Hardhat's EVM is pre-Amsterdam: it cannot price EIP-8037's state gas, so the Amsterdam cost
+/// of each handler comes from a measurement on a post-Amsterdam L1 (testnet/README.md 8.1, real
+/// L1CrossDomainMessenger, 2 Dec 2026). That figure describes the handler as it was when it was
+/// taken; the local measurement of the same case is kept here as its baseline. Two rules:
+///   1. the local measurement may not exceed its baseline by more than 2 % (a dearer handler
+///      invalidates the Amsterdam figure: re-measure with testnet/smoke/message-gas.js);
+///   2. floor ≥ 1.5 × the Amsterdam worst case.
+const LOCAL_BASELINE = {
+  record: 300_725n, // receiveRecord, first record of a subject
+  status: 29_304n, // receiveStatus before the record (the dearest status case)
+  attestorsBase: 33_364n, // receiveAttestors ≈ base + perAttestor × n (2 → 123,811; 16 → 756,943)
+  perAttestor: 45_224n,
+};
+const LOCAL_TOLERANCE_PERCENT = 2n;
+const AMSTERDAM = {
+  record: 1_443_929n, // first record of a subject, 13 fresh slots
+  attestors1: 342_348n, // 3 fresh slots
+  attestors16: 3_659_803n, // 33 fresh slots
+  statusRevocation: 38_396n, // a revocation of a mirrored record, no fresh slot
+  statusFirst: 117_146n, // a status before its record, 1 fresh slot (rehearsal of 2 Dec 2026, relayed at the floor)
+};
+/// receiveAttestors on Amsterdam for n attestors: the line through the two measurements.
+const amsterdamAttestors = (n) =>
+  AMSTERDAM.attestors1 + ((AMSTERDAM.attestors16 - AMSTERDAM.attestors1) * (BigInt(n) - 1n)) / 15n;
+/// The bound the status floor was first set on, before the status-first case was measured on
+/// Amsterdam: local figure + one fresh slot (the dearest per-slot surcharge measured: 88,670) + an
+/// allowance for Amsterdam's dearer cold accesses (the revocation, no fresh slot, rose by 14,400).
+/// The measurement (117,146) came in below it.
+const FRESH_SLOT_SURCHARGE = 88_700n;
+const COLD_ACCESS_ALLOWANCE = 15_000n;
+const amsterdamStatusFirst = LOCAL_BASELINE.status + FRESH_SLOT_SURCHARGE + COLD_ACCESS_ALLOWANCE;
 
-/// The floor must keep at least 30% headroom over the measured worst case (plus the allowance).
-function expectHeadroom(used, floor) {
-  expect(((used + PROXY_ALLOWANCE) * 13n) / 10n, `headroom of floor ${floor} over ${used}`).to.be.lessThanOrEqual(floor);
+function expectAmsterdamMargin(worst, floor, what) {
+  expect(floor * 10n, `${what}: floor ${floor} must be at least 1.5 × ${worst}`).to.be.greaterThanOrEqual(worst * 15n);
 }
-function headroomPercent(used, floor) {
-  return Number(((floor - used - PROXY_ALLOWANCE) * 1000n) / (used + PROXY_ALLOWANCE)) / 10;
+function expectNotDearer(used, baseline, what) {
+  expect(used * 100n, `${what}: ${used} gas locally, baseline ${baseline}: re-measure on Amsterdam`).to.be.lessThanOrEqual(
+    baseline * (100n + LOCAL_TOLERANCE_PERCENT)
+  );
+}
+function marginOf(worst, floor) {
+  return Number((floor * 100n) / worst) / 100;
 }
 
 /// Assert that the mirror holds exactly the gate's record (all eleven fields).
@@ -808,19 +836,20 @@ describe("PoV export: PoVExporter (L2) → PoVMirror (L1)", function () {
       return f.l1Messenger.lastRelayGasUsed();
     }
 
-    it("receiveRecord (worst case: first record of a subject) keeps 30% headroom below the exporter's floor", async function () {
+    it("receiveRecord (worst case: first record of a subject): not dearer than measured; floor ≥ 1.5 × its Amsterdam cost", async function () {
       const f = await loadFixture(deployExport);
       const recordId = await passClaim(f);
       await f.exporter.exportRecord(recordId, f.MIN_RECORD_GAS);
       const used = await measure(f, 0);
       console.log(
-        `        receiveRecord, first receipt: ${used} gas (floor ${f.MIN_RECORD_GAS}, headroom ${headroomPercent(used, f.MIN_RECORD_GAS)}%)`
+        `        receiveRecord, first receipt: ${used} gas locally (baseline ${LOCAL_BASELINE.record}); Amsterdam ${AMSTERDAM.record}, floor ${f.MIN_RECORD_GAS} = ${marginOf(AMSTERDAM.record, f.MIN_RECORD_GAS)} ×`
       );
       await expectMirrorEqualsGate(f, recordId);
 
       expect(used).to.be.greaterThan(200_000n); // sanity: the measurement saw the storage writes
-      expect(used).to.be.lessThan(RECORD_GAS_BOUND); // the bound documented in PoVExporter
-      expectHeadroom(used, f.MIN_RECORD_GAS);
+      expectNotDearer(used, LOCAL_BASELINE.record, "receiveRecord");
+      expectAmsterdamMargin(AMSTERDAM.record, f.MIN_RECORD_GAS, "record");
+      expect(f.MIN_RECORD_GAS).to.equal(2_200_000n);
     });
 
     it("receiveRecord for a subject that already has a mirrored record is not more expensive", async function () {
@@ -846,7 +875,7 @@ describe("PoV export: PoVExporter (L2) → PoVMirror (L1)", function () {
       expect(joining).to.be.lessThanOrEqual(fresh);
     });
 
-    it("receiveStatus (worst cases: before the record; revocation inside a same-block group) keeps 30% headroom below the status floor", async function () {
+    it("receiveStatus (worst case: before the record): not dearer than measured; floor ≥ 1.5 × its Amsterdam bound", async function () {
       const f = await loadFixture(deployExport);
       const recordId = await passClaim(f);
       await f.exporter.exportRecord(recordId, f.MIN_RECORD_GAS);
@@ -883,52 +912,77 @@ describe("PoV export: PoVExporter (L2) → PoVMirror (L1)", function () {
       const worst = [first, grouped, single].reduce((x, y) => (x > y ? x : y));
       console.log(
         `        receiveStatus: before the record ${first}, revocation in a same-block group ${grouped}, ` +
-          `revocation of a single record ${single} gas (floor ${f.MIN_STATUS_GAS}, headroom ${headroomPercent(worst, f.MIN_STATUS_GAS)}%)`
+          `revocation of a single record ${single} gas locally; Amsterdam bound ${amsterdamStatusFirst}, ` +
+          `floor ${f.MIN_STATUS_GAS} = ${marginOf(amsterdamStatusFirst, f.MIN_STATUS_GAS)} ×`
       );
-      expect(worst).to.be.lessThan(STATUS_GAS_BOUND);
-      expectHeadroom(worst, f.MIN_STATUS_GAS);
+      // The status-first case is the dearest; the others write no fresh slot.
+      expect(first).to.equal(worst);
+      expectNotDearer(worst, LOCAL_BASELINE.status, "receiveStatus");
+      expectAmsterdamMargin(AMSTERDAM.statusFirst, f.MIN_STATUS_GAS, "status (before its record, measured)");
+      expect(AMSTERDAM.statusFirst).to.be.lessThanOrEqual(amsterdamStatusFirst); // the bound held
+      expectAmsterdamMargin(amsterdamStatusFirst, f.MIN_STATUS_GAS, "status (bound)");
+      expectAmsterdamMargin(AMSTERDAM.statusRevocation, f.MIN_STATUS_GAS, "status (revocation, measured)");
+      expect(f.MIN_STATUS_GAS).to.equal(250_000n);
     });
 
-    it("receiveAttestors (worst case: 16 attestors, all slots fresh) keeps 30% headroom below the exporter's attestors floor", async function () {
-      const f = await loadFixture(deployExport);
-      const { recordId, attestors, roles } = await passClaimWithAttestors(f, 16);
-      await f.exporter.exportRecord(recordId, f.MIN_RECORD_GAS);
-      await f.exporter.exportAttestors(recordId, f.MIN_ATTESTORS_GAS);
-      await f.relay(0);
-      const used = await measure(f, 1);
-      console.log(
-        `        receiveAttestors, 16 attestors: ${used} gas (floor ${f.MIN_ATTESTORS_GAS}, headroom ${headroomPercent(used, f.MIN_ATTESTORS_GAS)}%)`
-      );
-      expect((await f.mirror.getRecordAttestors(recordId))[0].length).to.equal(16);
-      expect([...(await f.mirror.getRecordAttestors(recordId))[0]]).to.deep.equal(attestors);
-      expect([...(await f.mirror.getRecordAttestors(recordId))[1]]).to.deep.equal(roles);
-
-      expect(used).to.be.greaterThan(700_000n); // sanity: 33 fresh storage slots were written
-      expect(used).to.be.lessThan(ATTESTORS_GAS_BOUND); // the bound documented in PoVExporter
-      expectHeadroom(used, f.MIN_ATTESTORS_GAS);
-      // … and the floor is itself within what the exporter accepts.
-      expect(f.MIN_ATTESTORS_GAS).to.be.lessThan(f.MAX_GAS);
-    });
-
-    it("receiveAttestors costs less for fewer attestors (16 is the worst case)", async function () {
+    it("receiveAttestors grows linearly with the list; the per-call floor is ≥ 1.5 × its Amsterdam cost for 1 to 16 attestors", async function () {
       const f = await loadFixture(deployExport);
       const two = await passClaim(f);
       const eight = (await passClaimWithAttestors(f, 8, { subject: id("subject.8"), factHash: id("fact.8") })).recordId;
-      const sixteen = (await passClaimWithAttestors(f, 16, { subject: id("subject.16"), factHash: id("fact.16") })).recordId;
+      const sixteen = await passClaimWithAttestors(f, 16, { subject: id("subject.16"), factHash: id("fact.16") });
       const used = [];
       let index = 0;
-      for (const recordId of [two, eight, sixteen]) {
+      for (const [n, recordId] of [[2, two], [8, eight], [16, sixteen.recordId]]) {
+        const floor = await f.exporter.minAttestorsGasLimit(recordId);
+        expect(floor).to.equal(f.ATTESTORS_BASE_GAS + BigInt(n) * f.ATTESTOR_GAS);
         await f.exporter.exportRecord(recordId, f.MIN_RECORD_GAS);
-        await f.exporter.exportAttestors(recordId, f.MIN_ATTESTORS_GAS);
+        await f.exporter.exportAttestors(recordId, floor); // exactly the floor of the record
         await f.relay(index++);
-        used.push(await measure(f, index++));
+        const u = await measure(f, index++);
+        used.push(u);
+        expectNotDearer(u, LOCAL_BASELINE.attestorsBase + BigInt(n) * LOCAL_BASELINE.perAttestor, `receiveAttestors × ${n}`);
       }
-      console.log(`        receiveAttestors, 2 / 8 / 16 attestors: ${used.join(" / ")} gas`);
+      console.log(`        receiveAttestors, 2 / 8 / 16 attestors: ${used.join(" / ")} gas locally`);
       expect(used[0]).to.be.lessThan(used[1]);
       expect(used[1]).to.be.lessThan(used[2]);
+      expect(used[2]).to.be.greaterThan(700_000n); // sanity: 33 fresh storage slots were written
+      expect([...(await f.mirror.getRecordAttestors(sixteen.recordId))[0]]).to.deep.equal(sixteen.attestors);
+
+      // The formula against the Amsterdam line, for every length the gate allows.
+      const rows = [];
+      for (let n = 1; n <= 16; n++) {
+        const floor = f.ATTESTORS_BASE_GAS + BigInt(n) * f.ATTESTOR_GAS;
+        expectAmsterdamMargin(amsterdamAttestors(n), floor, `attestors × ${n}`);
+        if ([1, 2, 8, 16].includes(n)) rows.push(`${n}: ${floor} = ${marginOf(amsterdamAttestors(n), floor)} ×`);
+      }
+      console.log(`        attestor floors against Amsterdam — ${rows.join("; ")}`);
+      expect(amsterdamAttestors(16)).to.equal(AMSTERDAM.attestors16);
+      // The flat constant is the floor of the longest list, and within the ceiling.
+      expect(f.MIN_ATTESTORS_GAS).to.equal(f.ATTESTORS_BASE_GAS + 16n * f.ATTESTOR_GAS);
+      expect(f.MIN_ATTESTORS_GAS).to.equal(5_560_000n);
+      expect(await f.exporter.minAttestorsGasLimit(sixteen.recordId)).to.equal(f.MIN_ATTESTORS_GAS);
+      expect(f.MIN_ATTESTORS_GAS).to.be.lessThan(f.MAX_GAS);
     });
 
-    it("the gas the portal must supply for each kind of message (baseGas at the floor) fits one L1 transaction", async function () {
+    it("the attestor floor of a call: below it reverts, at it passes (1 below / at, for 2 and 16 attestors; unknown record = base)", async function () {
+      const f = await loadFixture(deployExport);
+      expect(await f.exporter.minAttestorsGasLimit(id("record.unknown"))).to.equal(f.ATTESTORS_BASE_GAS);
+      const two = await passClaim(f);
+      const { recordId: sixteen } = await passClaimWithAttestors(f, 16, { subject: id("subject.16e"), factHash: id("fact.16e") });
+      for (const recordId of [two, sixteen]) {
+        await f.exporter.exportRecord(recordId, f.MIN_RECORD_GAS);
+        const floor = await f.exporter.minAttestorsGasLimit(recordId);
+        await expect(f.exporter.exportAttestors(recordId, floor - 1n))
+          .to.be.revertedWithCustomError(f.exporter, "GasLimitTooLow").withArgs(floor - 1n, floor);
+        await expect(f.exporter.exportAttestors(recordId, floor)).to.emit(f.exporter, "AttestorsExported");
+      }
+      // The two-attestor record's floor does not open the sixteen-attestor record's path.
+      const floor2 = await f.exporter.minAttestorsGasLimit(two);
+      await expect(f.exporter.exportAttestors(sixteen, floor2))
+        .to.be.revertedWithCustomError(f.exporter, "GasLimitTooLow").withArgs(floor2, f.MIN_ATTESTORS_GAS);
+    });
+
+    it("the gas the portal must supply for each kind of message (baseGas at the floor, and at the ceiling) fits one L1 transaction", async function () {
       const f = await loadFixture(deployExport);
       const { recordId } = await passClaimWithAttestors(f, 16);
       await f.exporter.exportRecord(recordId, f.MIN_RECORD_GAS);
@@ -942,10 +996,13 @@ describe("PoV export: PoVExporter (L2) → PoVMirror (L1)", function () {
         expect(await f.l1Messenger.baseGas(m.message, m.minGasLimit)).to.equal(expected);
         base.push(expected);
       }
-      console.log(`        baseGas at the floors — record / status / attestors: ${base.join(" / ")}`);
-      // And at the exporter's ceiling: far below a 30M L1 block, so the withdrawal can be finalized.
+      console.log(`        baseGas at the floors — record / status / attestors ×16: ${base.join(" / ")}`);
+      // At the exporter's ceiling: the portal forwards baseGas with SafeCall.callWithMinGas (×64/63
+      // plus its own overhead, well under 300,000): below EIP-7825's per-transaction cap of 2^24.
       const mAtt = await f.l2Messenger.sentMessage(2);
-      expect(await f.l1Messenger.baseGas(mAtt.message, f.MAX_GAS)).to.be.lessThan(3_000_000n);
+      const atCeiling = await f.l1Messenger.baseGas(mAtt.message, f.MAX_GAS);
+      expect((atCeiling * 64n) / 63n + 300_000n).to.be.lessThan(16_777_216n);
+      expect(f.MAX_GAS).to.equal(10_000_000n);
     });
 
     it("a relay that gives the mirror exactly the floor succeeds", async function () {
@@ -1014,12 +1071,15 @@ describe("PoV export: PoVExporter (L2) → PoVMirror (L1)", function () {
         .to.be.revertedWithCustomError(f.exporter, "RecordNotExported").withArgs(recordId);
       await f.exporter.exportRecord(recordId, f.MIN_RECORD_GAS);
 
-      await expect(f.exporter.exportAttestors(recordId, f.MIN_ATTESTORS_GAS - 1n))
+      // The floor of this record (two attestors): base + 2 × per attestor.
+      const floor = await f.exporter.minAttestorsGasLimit(recordId);
+      expect(floor).to.equal(f.ATTESTORS_BASE_GAS + 2n * f.ATTESTOR_GAS);
+      await expect(f.exporter.exportAttestors(recordId, floor - 1n))
         .to.be.revertedWithCustomError(f.exporter, "GasLimitTooLow")
-        .withArgs(f.MIN_ATTESTORS_GAS - 1n, f.MIN_ATTESTORS_GAS);
-      // the record floor is not enough for an attestor list
-      await expect(f.exporter.exportAttestors(recordId, f.MIN_RECORD_GAS))
-        .to.be.revertedWithCustomError(f.exporter, "GasLimitTooLow");
+        .withArgs(floor - 1n, floor);
+      // the status floor is not enough for an attestor list
+      await expect(f.exporter.exportAttestors(recordId, f.MIN_STATUS_GAS))
+        .to.be.revertedWithCustomError(f.exporter, "GasLimitTooLow").withArgs(f.MIN_STATUS_GAS, floor);
       await expect(f.exporter.exportAttestors(recordId, f.MAX_GAS + 1n))
         .to.be.revertedWithCustomError(f.exporter, "GasLimitTooHigh").withArgs(f.MAX_GAS + 1n, f.MAX_GAS);
       expect(await f.l2Messenger.sentCount()).to.equal(1);

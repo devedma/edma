@@ -152,7 +152,8 @@ describe("SDK bridge tokens: EdsdBridgeClient, EdmClient, withdrawalStatus", fun
       // bridgeERC20 (no recipient given), with the default gas limit of the README
       const sent = await f.l2Messenger.sentMessage(await f.lastSent(f.l2Messenger));
       expect(sent.minGasLimit).to.equal(BigInt(sdk.DEFAULT_BRIDGE_GAS_LIMIT));
-      expect(sdk.DEFAULT_BRIDGE_GAS_LIMIT).to.equal(200_000);
+      expect(sdk.DEFAULT_BRIDGE_GAS_LIMIT).to.equal(450_000); // L2 → L1, sized for Amsterdam (D-27)
+      expect(sdk.DEFAULT_DEPOSIT_GAS_LIMIT).to.equal(200_000); // L1 → L2
 
       expect(await reader.escrow()).to.equal(await f.l2Bridge.deposits(f.addr.edsd, f.addr.l1Edsd));
       const transit = await reader.supplyCheck();
@@ -389,23 +390,23 @@ describe("SDK bridge tokens: EdsdBridgeClient, EdmClient, withdrawalStatus", fun
       expect(await alice.reportGasLimits()).to.deep.equal({
         min: Number(await f.l2Edm.MIN_REPORT_GAS_LIMIT()), max: Number(await f.l2Edm.MAX_REPORT_GAS_LIMIT()),
       });
-      expect((await alice.reportGasLimits()).min).to.equal(150_000);
+      expect((await alice.reportGasLimits()).min).to.equal(400_000);
       const built = fs.readFileSync(path.join(sdk.__origin.dist, "bridge.js"), "utf8");
-      for (const literal of ["150000", "150_000", "1000000", "1_000_000"]) expect(built.includes(literal), literal).to.equal(false);
+      for (const literal of ["400000", "400_000", "150000", "1000000", "1_000_000"]) expect(built.includes(literal), literal).to.equal(false);
 
       await alice.burn(e18(300));
       const report = await alice.reportBurned();
-      expect(report).to.include({ reported: e18(300), ledger: f.addr.ledger, minGasLimit: 150_000 });
+      expect(report).to.include({ reported: e18(300), ledger: f.addr.ledger, minGasLimit: 400_000 });
       expect(report.events.map((e) => `${e.contract}.${e.name}`)).to.deep.equal(["L2EDM.BurnReported", "CrossDomainMessenger.SentMessage"]);
-      expect((await f.l2Messenger.sentMessage(await f.lastSent(f.l2Messenger))).minGasLimit).to.equal(150_000n);
+      expect((await f.l2Messenger.sentMessage(await f.lastSent(f.l2Messenger))).minGasLimit).to.equal(400_000n);
 
-      for (const gas of [149_999, 1_000_001]) {
+      for (const gas of [399_999, 1_000_001]) {
         const check = await alice.checkReportBurned(gas);
         expect(check.errorName).to.equal("GasLimitOutOfRange");
         expect((await refusalOf(() => alice.reportBurned(gas))).errorName).to.equal("GasLimitOutOfRange");
         const real = await revertOf(() => alice.reportBurned(gas, { skipChecks: true }));
         expect(real.errorName).to.equal("GasLimitOutOfRange");
-        expect(real.errorArgs).to.deep.equal({ given: BigInt(gas), min: 150_000n, max: 1_000_000n });
+        expect(real.errorArgs).to.deep.equal({ given: BigInt(gas), min: 400_000n, max: 1_000_000n });
       }
       // An L2EDM without a ledger.
       const bare = await (await ethers.getContractFactory("L2EDM")).deploy(
@@ -692,7 +693,7 @@ describe("SDK bridge tokens: EdsdBridgeClient, EdmClient, withdrawalStatus", fun
           L1EDSD: f.addr.l1Edsd, L1EDM: f.addr.l1Edm, L2EDM: f.addr.l2Edm, L1EDMBurnLedger: f.addr.ledger,
           edsd: { l2Token: f.addr.edsd, l1Token: f.addr.l1Edsd, decimals: 6 },
           edm: { l1Token: f.addr.l1Edm, l2Token: f.addr.l2Edm, ledger: f.addr.ledger, decimals: 18 },
-          gasLimits: { bridgeMessage: 200000, burnReport: 150000 },
+          gasLimits: { bridgeMessage: 450000, depositMessage: 200000, burnReport: 400000 },
         },
       };
     }

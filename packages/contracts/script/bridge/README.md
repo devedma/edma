@@ -89,8 +89,14 @@ custom token has to be listed (token list entry naming both addresses).
 - `bridgeERC20` is refused when called by a contract; contracts and Safes use `bridgeERC20To`.
 - Anyone can create another L1 token whose remote is `EDSD`. It has its own escrow account in the
   bridge and cannot touch L1EDSD's; it is simply not USDvf. Publish the one address.
-- Use a `minGasLimit` of 200,000 for both directions (on the devnet the L1 bridge's finalize
-  call, including the first mint to an address, used 93,999 gas).
+- Use a `minGasLimit` of **450,000 to Ethereum** and 200,000 to EDMA L2 (`BRIDGE_GAS_LIMIT` /
+  `DEPOSIT_GAS_LIMIT` in `lib.js`, the SDK's `DEFAULT_BRIDGE_GAS_LIMIT` /
+  `DEFAULT_DEPOSIT_GAS_LIMIT`). On Ethereum after the Amsterdam fork (EIP-8037, live on Sepolia
+  since 6 Oct 2026) the L1 bridge's finalize call, including the first mint of `L1EDSD` to a new
+  holder, used 275,802 gas (93,999 on the pre-Amsterdam devnet); 450,000 = 1.63 × that (spec
+  D-27). A message to Ethereum below what its target needs fails on L1 and must be replayed. The
+  L2 does not reprice state, and every unit of a deposit's gas limit is paid on L1 (the portal's
+  resource metering), so deposits keep 200,000.
 
 ## 2. How EDM crosses, and what a burn on L2 means (Part B)
 
@@ -209,7 +215,7 @@ admin until it accepts.
 **Order on a new network.** (1) the rollup and its bridge exist; (2) `deploy-edm.js` (needs L1
 EDM); (3) the main deployment with `EDM_ADDRESS=<L2EDM>` (BurnReserve's EDM is immutable);
 (4) `deploy-l1-edsd.js` (needs USDvf); (5) publish both L1 addresses; (6) after each buyback
-close, anyone calls `L2EDM.reportBurned(150000)` and relays it.
+close, anyone calls `L2EDM.reportBurned(400000)` and relays it.
 
 ## 4. Devnet proof
 
@@ -246,8 +252,10 @@ The relayer (`script/relay`) handles bridge withdrawals: give it the L2 transact
 | Clean-up | everything bridged back, loan returned; treasury, bridge balance, USDvf supply as before |
 
 Gas on the real L1 contracts: prove 240,839; finalize 258,627 (the bridge's mint call 93,999);
-replay 146,780; ledger update 70,241 (the reason `MIN_REPORT_GAS_LIMIT` is 150,000; the L2EDM
-of this run was built with 100,000). L1 deposit 617,564–657,419.
+replay 146,780; ledger update 70,241 (pre-Amsterdam; the L2EDM of this run was built with a
+floor of 100,000). On Amsterdam the ledger's first update used 247,525 (two fresh slots,
+EIP-8037), which is why `MIN_REPORT_GAS_LIMIT` is now 400,000 (1.62 ×; it was 150,000; spec
+D-27). L1 deposit 617,564–657,419.
 
 Not shown on the devnet: a LOCKED balance offered to the bridge (no locked USDvf existed and
 none can be made without a new funded order; covered by `test/bridge/L1EDSD.test.js`), and a
@@ -283,7 +291,8 @@ port of the ERC-20 paths of `StandardBridge` / `L1StandardBridge` / `L2StandardB
   permit, pausable. It is redeemable only by bridging back to EDMA L2.
 - Deposit to L2: `L1StandardBridge.bridgeERC20To(L1EDSD, EDSD, to, amount, 200000, "")`; no
   approval. Withdraw from L2: `approve` + `L2StandardBridge.bridgeERC20To(EDSD, L1EDSD, to,
-  amount, 200000, "")`, then prove and finalize (the rollup's withdrawal delay applies).
+  amount, 450000, "")`, then prove and finalize (the rollup's withdrawal delay applies). Below
+  450,000 the mint on Ethereum may run out of gas (Amsterdam pricing) and need a replay.
 - Never pass any other remote-token address; never send to the token contracts themselves.
 - Supply: USDvf's supply is `EDSD.totalSupply()` on EDMA L2. `L1EDSD.totalSupply()` is the part
   of it that is on Ethereum, not an addition.

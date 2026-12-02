@@ -7,7 +7,7 @@ const { expect } = require("chai");
 const { ethers } = require("ethers");
 
 const L = require("../../script/relay/lib");
-const { parseArgs, revertReason } = require("../../script/relay/relay");
+const { parseArgs, revertReason, leastFinalizeGas } = require("../../script/relay/relay");
 const fixture = require("./fixtures/devnet-export.json");
 
 const coder = ethers.AbiCoder.defaultAbiCoder();
@@ -376,6 +376,42 @@ describe("relay: command line and error decoding", function () {
     expect(() => parseArgs(["--dump"])).to.throw(/needs a value/);
     expect(() => parseArgs(["--poll", "0"])).to.throw(/positive/);
     expect(() => parseArgs(["--gas-buffer", "x"])).to.throw(/≥ 0/);
+    expect(() => parseArgs(["--finalize-gas", "cheap"])).to.throw(/estimate" or "floor/);
+  });
+
+  it("--finalize-gas: estimate by default, floor on request", function () {
+    expect(parseArgs(["--all-pending"]).finalizeGas).to.equal("estimate");
+    expect(parseArgs(["--all-pending", "--finalize-gas", "floor"]).finalizeGas).to.equal("floor");
+  });
+
+  it("floor mode: the least gas limit with which the finalize call does not revert, to the gas unit", async function () {
+    // A stand-in L1 whose eth_call succeeds from a threshold on (the portal's callWithMinGas).
+    const fakeCtx = (threshold, blockGasLimit = 60_000_000n) => {
+      const calls = [];
+      return {
+        calls,
+        signer: { address: "0x" + "11".repeat(20) },
+        l1: {
+          getBlock: async () => ({ gasLimit: blockGasLimit }),
+          call: async ({ gasLimit }) => {
+            calls.push(BigInt(gasLimit));
+            if (BigInt(gasLimit) < threshold) throw new Error("SafeCall: Not enough gas");
+            return "0x";
+          },
+        },
+      };
+    };
+    const item = { label: "record of 0x…", withdrawal: { gasLimit: 2_520_000n } };
+    for (const threshold of [2_520_001n, 2_871_234n, 5_999_999n]) {
+      const ctx = fakeCtx(threshold);
+      expect(await leastFinalizeGas(ctx, item, "0x" + "22".repeat(20), "0x")).to.equal(threshold);
+      expect(ctx.calls.length).to.be.lessThan(40);
+    }
+    // Exactly the withdrawal's gas limit when that already passes.
+    expect(await leastFinalizeGas(fakeCtx(1n), item, "0x", "0x")).to.equal(2_520_000n);
+    // Never above 90 % of the block gas limit (nor 30 M); a call that cannot pass is an error.
+    const error = await leastFinalizeGas(fakeCtx(50_000_000n, 40_000_000n), item, "0x", "0x").then(() => null, (e) => e);
+    expect(String(error && error.message)).to.match(/reverts even with 30,000,000 gas/);
   });
 
   it("names custom errors of the portal, the game and the mirror, and require strings", function () {

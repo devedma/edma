@@ -23,7 +23,7 @@ sent **and** relayed (≈ 7 more days on Sepolia). No funds at risk.
 ## Act
 
 - Keeper duty off by configuration: decide who reports (open question O-20) — until then send it
-  by hand: anyone may call `L2EDM.reportBurned(150000)` (gas limit ≥ `L2EDM.MIN_REPORT_GAS_LIMIT()`),
+  by hand: anyone may call `L2EDM.reportBurned(400000)` (gas limit ≥ `L2EDM.MIN_REPORT_GAS_LIMIT()`),
   from the operator's key or any funded key (`routine-buyback.md`, step 4, "Report the burn").
 - Keeper down or blocked: its page (`KeeperDown.md`, `KeeperBudgetRefusing.md`,
   `KeeperBalanceLow.md`).

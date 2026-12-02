@@ -245,7 +245,7 @@ describe("bridge / deployment scripts (script/bridge/lib.js)", function () {
       await f.l1Bridge.connect(f.admin).bridgeERC20To(f.addr.l1Edm, r.l2Edm.address, f.alice.address, e(1000), GAS, "0x");
       await f.relayToL2(0);
       await token.connect(f.alice)["burn(uint256)"](e(400));
-      await token.reportBurned(150_000);
+      await token.reportBurned(400_000);
       await f.relayToL1(0);
       expect(await ledger.burnedOnL2()).to.equal(e(400));
       expect(await token.totalSupply()).to.equal(e(600));

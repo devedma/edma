@@ -1,6 +1,6 @@
 // Step 7 H — the largest export: one record attested by 16 attestors of 16 organisations, exported
 // with its attestor list (the biggest message PoVExporter sends; PoVMirror.receiveAttestors at its
-// worst case against the 1,200,000-gas floor).
+// worst case against its per-call floor, 5,560,000 gas for 16 attestors since the Amsterdam re-sizing).
 //   1. the Safe (network admin) registers an application "rehearsal: sixteen signers" owned by
 //      TEST_USER (an EOA, so that the smoke test can also revoke its record without the Safe);
 //   2. TEST_USER, as application owner: consumer = itself, one schema with 16 required roles on a
@@ -43,6 +43,7 @@ const EXPORTER = [
   "function exportAttestors(bytes32 recordId, uint32 minGasLimit)",
   "function MIN_RECORD_GAS_LIMIT() view returns (uint32)",
   "function MIN_ATTESTORS_GAS_LIMIT() view returns (uint32)",
+  "function minAttestorsGasLimit(bytes32 recordId) view returns (uint32)",
 ];
 
 async function main() {
@@ -103,7 +104,7 @@ async function main() {
   if (list.length !== COUNT) throw new Error(`the record has ${list.length} attestors`);
   const exporter = new ethers.Contract(d.contracts.PoVExporter, EXPORTER, owner);
   const e1 = await send("exportRecord", exporter.exportRecord(recordId, await exporter.MIN_RECORD_GAS_LIMIT()));
-  const e2 = await send("exportAttestors (16)", exporter.exportAttestors(recordId, await exporter.MIN_ATTESTORS_GAS_LIMIT()));
+  const e2 = await send("exportAttestors (16)", exporter.exportAttestors(recordId, await exporter.minAttestorsGasLimit(recordId)));
   Object.assign(out, { recordId, verifyTx: v.hash, verifyGas: v.gasUsed, exportRecordTx: e1.hash, exportAttestorsTx: e2.hash, exportGas: [e1.gasUsed, e2.gasUsed] });
   writeJson("/run/smoke/max.json", out);
   console.log(`\n✓ 16-attestor record ${recordId} verified and exported (verify gas ${v.gasUsed})`);
