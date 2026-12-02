@@ -5,6 +5,8 @@
 #                              (.secrets/ is kept; delete it by hand to get new throwaway keys)
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 : "${L1_EXTRA_ARGS:=}"; export L1_EXTRA_ARGS
+# Mode "beacon": compose() adds compose.beacon.yaml; the replica pair (profile "replica") goes too.
+export COMPOSE_PROFILES="replica"
 if [ "${1:-}" = "--wipe" ]; then
   compose down --volumes --remove-orphans
   docker volume rm "${PROJECT}_deployer_cache" >/dev/null 2>&1 || true

@@ -1,0 +1,177 @@
+# Override for EDMA_L1_MODE=beacon: a REAL L1 instead of anvil, so that the batcher can post blobs
+# (EIP-4844, with EIP-7594 cell proofs) and op-node can read them back through the beacon API.
+#   l1      geth (execution), genesis from .run/l1/metadata/genesis.json (scripts/01-l1-up.sh)
+#   l1-bn   Lighthouse beacon node, --supernode: custodies every data column, so it can serve whole
+#           blobs on /eth/v1/beacon/blob_sidecars and /eth/v1/beacon/blobs after Fulu (PeerDAS)
+#   l1-vc   Lighthouse validator client with all 64 genesis validators (throw-away keys in .run/l1)
+# Forks at genesis: Cancun/Deneb, Prague/Electra, Osaka/Fulu, BPO1 + BPO2 (target 14, max 21 blobs,
+# Sepolia's values). Gloas/Amsterdam is NOT scheduled (see README, "Beacon mode").
+# Always used together with compose.yaml (scripts/lib.sh adds this file when .run/l1.env says
+# L1_MODE=beacon). Same project, own container names, ports on 127.0.0.1 only.
+services:
+  # --rpc.txfeecap 0: anvil has no fee cap either; on an L1 with Gloas/Amsterdam op-deployer's
+  # largest transaction (38.5 M gas x its 25-30 gwei bid) exceeded geth's default cap of 1 ETH.
+  l1:
+    image: ${GETH_IMAGE}
+    entrypoint: ["sh", "-c"]
+    command:
+      - >-
+        [ -d /db/geth/chaindata ] || geth init --datadir /db /l1/metadata/genesis.json;
+        exec geth --datadir /db --networkid ${L1_CHAIN_ID} --syncmode full
+        --http --http.addr 0.0.0.0 --http.port 8545 --http.vhosts '*' --http.api eth,net,web3,debug,txpool
+        --ws --ws.addr 0.0.0.0 --ws.port 8546 --ws.origins '*' --ws.api eth,net,web3
+        --authrpc.addr 0.0.0.0 --authrpc.port 8551 --authrpc.vhosts '*' --authrpc.jwtsecret /l1/jwt/jwtsecret
+        --rpc.txfeecap 0 --nodiscover --maxpeers 0 --metrics --metrics.addr 0.0.0.0 --metrics.port 6060 --verbosity 2
+    volumes:
+      - ./.run/l1:/l1:ro
+      - l1_el_data:/db
+
+  l1-bn:
+    image: ${LIGHTHOUSE_IMAGE}
+    container_name: edma-rehearsal-l1-bn
+    restart: "no"
+    depends_on: [l1]
+    entrypoint: ["lighthouse"]
+    command:
+      - bn
+      - --testnet-dir=/l1/metadata
+      - --datadir=/db
+      - --execution-endpoint=http://l1:8551
+      - --execution-jwt=/l1/jwt/jwtsecret
+      - --http
+      - --http-address=0.0.0.0
+      - --http-port=5052
+      - --listen-address=0.0.0.0
+      - --port=9000
+      - --target-peers=0
+      - --enable-private-discovery
+      - --disable-enr-auto-update
+      - --disable-peer-scoring
+      - --disable-packet-filter
+      - --allow-insecure-genesis-sync
+      - --supernode
+      - --metrics
+      - --metrics-address=0.0.0.0
+      - --metrics-port=5054
+      - --debug-level=info
+    volumes:
+      - ./.run/l1:/l1:ro
+      - l1_bn_data:/db
+    ports:
+      - "127.0.0.1:${L1_BEACON_HOST_PORT}:5052"
+
+  l1-vc:
+    image: ${LIGHTHOUSE_IMAGE}
+    container_name: edma-rehearsal-l1-vc
+    restart: "no"
+    depends_on: [l1-bn]
+    entrypoint: ["sh", "-c"]
+    # Keys are copied into the volume, so the client never writes into .run/l1 on the host.
+    command:
+      - >-
+        [ -d /db/validators ] || { mkdir -p /db && cp -r /l1/validator_keys/keys /db/validators && cp -r /l1/validator_keys/secrets /db/secrets; };
+        exec lighthouse vc --testnet-dir=/l1/metadata --datadir=/db
+        --beacon-nodes=http://l1-bn:5052 --init-slashing-protection
+        --suggested-fee-recipient=0x00000000000000000000000000000000000fee01 --debug-level=info
+    volumes:
+      - ./.run/l1:/l1:ro
+      - l1_vc_data:/db
+
+  # op-node reads blobs from the beacon node (no --l1.beacon.ignore) and needs the L1 chain config
+  # of this custom L1 (written by 01-l1-up.sh from the generated genesis).
+  # OP_NODE_L1_BEACON_URL exists only for scripts/beacon-failure.sh (a proxy it can cut).
+  op-node:
+    command:
+      - --l1=http://l1:8545
+      - --l1.rpckind=standard
+      - --l1.trustrpc
+      - --l1.beacon=${OP_NODE_L1_BEACON_URL:-http://l1-bn:5052}
+      - --l1.http-poll-interval=1s
+      - --l1.epoch-poll-interval=6s
+      - --l2=http://op-reth:8551
+      - --l2.jwt-secret=/secrets/jwt.hex
+      - --l2.enginekind=reth
+      - --rollup.config=/config/rollup.json
+      - --rollup.l1-chain-config=/config/l1-chain-config.json
+      - --sequencer.enabled
+      - --sequencer.l1-confs=2
+      - --verifier.l1-confs=0
+      - --safedb.path=/safedb
+      - --p2p.no-discovery
+      - --p2p.listen.tcp=9222
+      - --p2p.priv.path=/safedb/p2p_priv.txt
+      - --rpc.addr=0.0.0.0
+      - --rpc.port=9545
+      - --rpc.enable-admin
+      - --log.format=terminal
+
+  # Blobs. The three cost settings are variables so that scripts/blob-measure.sh can restart the
+  # batcher with other values; defaults are the rehearsal's (short channel, fast safe head).
+  op-batcher:
+    environment:
+      OP_BATCHER_DATA_AVAILABILITY_TYPE: ${BATCHER_DA_TYPE:-blobs}
+      OP_BATCHER_MAX_CHANNEL_DURATION: ${BATCHER_MAX_CHANNEL_DURATION:-5}
+      OP_BATCHER_TARGET_NUM_FRAMES: ${BATCHER_TARGET_NUM_FRAMES:-1}
+
+  # Replica: a fresh op-reth + op-node that know nothing but the genesis and L1. No p2p, no
+  # sequencer: everything they have comes from blobs on L1 read through the beacon API. Started by
+  # scripts/replica-check.sh (profile "replica"), never by run-all.
+  replica-reth:
+    image: ${OP_RETH_IMAGE}
+    container_name: edma-rehearsal-replica-reth
+    restart: "no"
+    profiles: [replica]
+    entrypoint: ["op-reth"]
+    command:
+      - node
+      - --chain=/config/genesis.json
+      - --datadir=/data
+      - --http
+      - --http.addr=0.0.0.0
+      - --http.port=8545
+      - --http.api=eth,net,web3
+      - --authrpc.addr=0.0.0.0
+      - --authrpc.port=8551
+      - --authrpc.jwtsecret=/secrets/jwt.hex
+      - --disable-discovery
+      - --max-outbound-peers=0
+      - --max-inbound-peers=0
+      - --log.stdout.format=terminal
+      - --color=never
+    volumes:
+      - ./.run/config:/config:ro
+      - ./.secrets/jwt.hex:/secrets/jwt.hex:ro
+      - replica_reth_data:/data
+
+  replica-node:
+    image: ${OP_NODE_IMAGE}
+    container_name: edma-rehearsal-replica-node
+    restart: "no"
+    profiles: [replica]
+    depends_on: [replica-reth]
+    entrypoint: ["op-node"]
+    command:
+      - --l1=http://l1:8545
+      - --l1.rpckind=standard
+      - --l1.trustrpc
+      - --l1.beacon=http://l1-bn:5052
+      - --l1.http-poll-interval=1s
+      - --l2=http://replica-reth:8551
+      - --l2.jwt-secret=/secrets/jwt.hex
+      - --l2.enginekind=reth
+      - --rollup.config=/config/rollup.json
+      - --rollup.l1-chain-config=/config/l1-chain-config.json
+      - --verifier.l1-confs=0
+      - --p2p.disable
+      - --rpc.addr=0.0.0.0
+      - --rpc.port=9545
+      - --log.format=terminal
+    volumes:
+      - ./.run/config:/config:ro
+      - ./.secrets/jwt.hex:/secrets/jwt.hex:ro
+
+volumes:
+  l1_el_data:
+  l1_bn_data:
+  l1_vc_data:
+  replica_reth_data:

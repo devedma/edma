@@ -23,13 +23,26 @@ final (20:03–20:28 local time; records `.run.final-wave8/`). All three passed 
 test; the per-message gas inside the L1 targets was identical in all three. Earlier figures (wave
 7, before the round-2 fixes) are kept only where marked.
 
+**2 Dec 2026 (wave 9): re-run after the token rename, and blobs.** `bash testnet/scripts/run-all.sh`
+from nothing in local mode on commit c6aafea (clean tree, token renamed to USD Verified / USDvf)
+passed every step in 21 minutes (11:37–11:58 local; records `.run.final-wave9-local/`): read back
+on the rehearsal chain, the L2 token answers `name()` "USD Verified", `symbol()` "USDvf", 6
+decimals; L1EDSD "USD Verified (bridged)", "USDvf", 6 decimals; the EDMA guardian holds
+`PAUSER_ROLE` on L1EDSD (`hasRole` true, not paused, admin hand-over pending to the L1 owner). The
+stack started with the metrics settings of `compose.yaml`, and from a one-shot container on the
+Compose network `http://op-node:7300/metrics`, `http://op-reth:9001/metrics`,
+`http://op-batcher:7300/metrics` and `http://op-proposer:7300/metrics` each answered HTTP 200
+(1,158 / 10,341 / 391 / 235 lines; no host port). Then the whole run again in the new mode
+`beacon` (section 6.9): passed, with blobs.
+
 ## 1. Prerequisites
 
 - Docker with the compose plugin, `bash`, `jq`, `curl`. **Nothing else runs on the host** (no Go,
   Foundry or Node: see `devnet/README.md`, "Docker only"). Never remove the quarantine attribute.
 - The Docker volume `edma-contracts-work` (the repository's `node_modules`; created by
   `devnet/devnet-reset.sh`, also used by `scripts/docker-hardhat.sh`).
-- Free host ports on 127.0.0.1: 18545 (L1), 19545 / 19546 (L2 HTTP / WS), 17545 (op-node).
+- Free host ports on 127.0.0.1: 18545 (L1), 19545 / 19546 (L2 HTTP / WS), 17545 (op-node); mode
+  `beacon` also 18552 (the L1 beacon API).
   They do not collide with the `ops-bedrock` devnet or Blockscout, which keep running untouched.
 - About 3 GB of images, 1–2 GB of RAM while it runs.
 
@@ -46,6 +59,10 @@ volumes `edma-testnet-rehearsal_*`, its own network. Stop it with `scripts/down.
 | `config/l1-chain-config.local.json` | L1 chain config op-node needs for an L1 it does not know (local mode) |
 | `.env.example` | the role addresses a launch needs (addresses only); becomes `.secrets/roles.env` |
 | `compose.yaml`, `compose.fork.yaml` | L1 stand-in, op-reth, op-node, op-batcher, op-proposer |
+| `compose.beacon.yaml` | mode `beacon` (section 6.9): geth + Lighthouse beacon node + validator client as L1, op-node on the beacon API, batcher on blobs, a replica pair (profile `replica`) |
+| `compose.metrics-net.yaml` | opt-in: joins the four OP services to the `edma-ops` network for Prometheus |
+| `scripts/replica-check.sh`, `blob-measure.sh`, `beacon-failure.sh`, `sepolia-fees.sh` | mode `beacon`: fresh node syncs from L1 blobs alone; cost measurement under a batcher setting and a load; beacon outage / batcher out of funds; today's Sepolia fees (read-only public RPC) |
+| `smoke/blob-check.js`, `load.js`, `blob-cost.js`, `tcp-proxy.js`, `batcher-funds.js` | the Node side of those scripts |
 | `scripts/00-keys.sh` … `07-smoke.sh` | the steps, in order; `run-all.sh` chains them |
 | `scripts/gas-report.sh`, `scripts/down.sh` | L1 gas per step, read from the chain; stop / wipe |
 | `smoke/*.js` | Node scripts the steps run in a container: `prepare-l2.js`, `l1-edm.js` (stand-in L1 EDM, fork mode only), `handover.js`, `smoke.js` (trade), `smoke-energy.js`, `smoke-max.js` (16 attestors), `smoke-bridge.js` (USDvf both ways, EDM buyback), `smoke-keeper.js`, `gas-report.js`, `message-gas.js` |
@@ -70,6 +87,9 @@ its own key.
 | op-challenger | v1.12.0 (pinned, **not run**: see 6.4) | `sha256:86030267…558344` |
 | Foundry (anvil = L1 stand-in, cast) | v1.8.3 | `sha256:2e428727…6ce9e7` |
 | Node (scripts) | 22 | `sha256:7c400d78…de988e` |
+| *mode `beacon` only:* geth (L1 execution) | v1.17.10 | `sha256:5015dcab…10918c` |
+| Lighthouse (L1 beacon node + validator client) | v8.3.3 | `sha256:53f9063d…ab856d1` |
+| ethereum-genesis-generator (L1 genesis, EL + CL, and validator keystores) | 6.2.9 | `sha256:90c046fb…d7f6fd` |
 
 Full digests are in `versions.env`; Compose takes images only from there.
 
@@ -101,7 +121,7 @@ report; the steps one by one:
 | 2 | `bash testnet/scripts/02-bootstrap.sh` | `op-deployer bootstrap superchain` (5 tx) and `bootstrap implementations` (29 tx): EDMA's own SuperchainConfig, ProxyAdmin, implementations, OPCM | `superchain.json`, then `OPCM (opcmV2Address): 0x…` | 16 s + 89 s |
 | 3 | `bash testnet/scripts/03-apply.sh` | renders the intent, `op-deployer apply` (1 L1 tx through the OPCM + L2 genesis), `inspect genesis / rollup / l1` | `respected game type: 5`, rollup summary with `l2_chain_id 7410`, `karst_time 0`, `lagoon_time null`, the L1 addresses | 18 s |
 | 4 | `bash testnet/scripts/04-up.sh` | starts op-reth, op-node (sequencer), op-batcher, op-proposer; waits for unsafe, safe and finalized heads and the first dispute game | four `✓` lines, `L2 chain id: 7410` | first block 7 s, safe 18 s, finalized 45 s, first game 47 s |
-| 5 | `bash testnet/scripts/05-edma-deploy.sh` | (a) L1→L2 deposit for the deployer, the admin Safe (2-of-3) on L2, L2 gas for the roles; (b) `script/bridge/deploy-edm.js`: stand-in EDM on L1 (local L1: by the script itself with `ALLOW_STANDIN_L1_EDM=1`; fork mode, chain id 11155111: the script refuses it, so `smoke/l1-edm.js` deploys it first), `L1EDMBurnLedger` on L1, `L2EDM` on L2; (c) `script/Deploy.s.js --network edma_testnet` with the rails on: admin = the Safe, `OPERATOR_ADDRESS` / `REDEEMER_ADDRESS` = two role accounts that are not the deployer, `EDM_ADDRESS` = L2EDM, PoVMirror on L1; the deployer renounces everything; (d) `script/bridge/deploy-l1-edsd.js`: `L1EDSD` on L1 (deployer first admin, `PAUSER_ROLE` to the EDMA guardian, hand-over to the L1 admin started) | `Deployment complete: 12 contracts …; PoVMirror 0x… on L1 chain 7409, wired; … wiring verified (210 checks)`; `deployerRetires: true`, `edm` = L2EDM; `L1EDSD 0x… : 9 checks passed` with `STILL TO DO: the admin … must call L1EDSD.grantRole(PAUSER_ROLE, guardian)` (that run; since then the guardian is granted in the run and the to-do is the admin's `acceptDefaultAdminTransfer()` — not re-run yet) | 25 s + 257 s + 448 s + 226 s (each hardhat run compiles first: 3–4 min of each on the loaded machine) |
+| 5 | `bash testnet/scripts/05-edma-deploy.sh` | (a) L1→L2 deposit for the deployer, the admin Safe (2-of-3) on L2, L2 gas for the roles; (b) `script/bridge/deploy-edm.js`: stand-in EDM on L1 (local L1: by the script itself with `ALLOW_STANDIN_L1_EDM=1`; fork mode, chain id 11155111: the script refuses it, so `smoke/l1-edm.js` deploys it first), `L1EDMBurnLedger` on L1, `L2EDM` on L2; (c) `script/Deploy.s.js --network edma_testnet` with the rails on: admin = the Safe, `OPERATOR_ADDRESS` / `REDEEMER_ADDRESS` = two role accounts that are not the deployer, `EDM_ADDRESS` = L2EDM, PoVMirror on L1; the deployer renounces everything; (d) `script/bridge/deploy-l1-edsd.js`: `L1EDSD` on L1 (deployer first admin, `PAUSER_ROLE` to the EDMA guardian, hand-over to the L1 admin started) | `Deployment complete: 12 contracts …; PoVMirror 0x… on L1 chain 7409, wired; … wiring verified (211 checks)`; `deployerRetires: true`, `edm` = L2EDM; `L1EDSD 0x… : 15 checks passed`, `pauser: <EDMA guardian> holds PAUSER_ROLE`, `STILL TO DO (by the admin): … acceptDefaultAdminTransfer()` (run of 2 Dec 2026) | 25 s + 257 s + 448 s + 226 s (each hardhat run compiles first: 3–4 min of each on the loaded machine) |
 | 6 | `bash testnet/scripts/06-handover.sh` | shows that accepting before `ADMIN_DELAY` is refused, waits, then one Safe transaction with the eight accept calls; reads everything back | `✓ refused`, 13 read-back `✓`, `handover complete` | 18–63 s (the 60 s delay may already have passed) |
 | 7 | `bash testnet/scripts/07-smoke.sh` | the smoke test (section 5): trade, energy, 16-attestor export, bridge out, keeper started, relay, bridge back, revocation and burn report through the keeper, gas per message type | `SMOKE TEST PASSED: …` and the table of section 8.1 | about 7 min (trade 86 s, energy, max, bridge-out about 2 min, relay 114 s, back 16 s, keeper 120 s) |
 | — | `bash testnet/scripts/gas-report.sh` | L1 gas per step and role, from the chain | the table of section 8 | seconds |
@@ -123,7 +143,9 @@ relayer reads the chain first and does only what is missing. `05c` is skipped wh
 `bridge-addresses.json` already holds L2EDM / L1EDSD.
 
 `EDMA_L1_MODE=fork bash testnet/scripts/01-l1-up.sh` starts the L1 as an anvil **fork of Sepolia**
-through a public endpoint instead (section 6.8).
+through a public endpoint instead (section 6.8). `EDMA_L1_MODE=beacon bash testnet/scripts/run-all.sh`
+runs everything against a **real L1 with a beacon node**, with the batcher posting **blobs**
+(section 6.9).
 
 ## 5. What the smoke test proves (measured)
 
@@ -270,7 +292,8 @@ A plain ETH transfer to the `L1StandardBridge` proxy used **636,426 gas** (first
 - op-node needs `--rollup.l1-chain-config` for an L1 it does not know, as a **bare chain config**
   (not wrapped in `{"config": …}`), and its `blobSchedule` accepts `cancun` and `prague` but
   rejects the key `osaka` (`json: unknown field "osaka"`). Not needed on Sepolia.
-- anvil has no beacon API: op-node runs with `--l1.beacon.ignore` and the batcher with calldata.
+- anvil has no beacon API: in modes `local` and `fork` op-node runs with `--l1.beacon.ignore` and the
+  batcher with calldata. Mode `beacon` (6.9) has a real beacon node and blobs.
 - The first batch reached L1 and was derived 18 s after start; the first game 47 s after start.
 
 ### 6.8 Fork mode (anvil fork of Sepolia through a public endpoint)
@@ -298,9 +321,162 @@ addresses and are reused, so the bootstrap is much smaller there (section 8). St
 
 Limits: the fork depends on a free public endpoint (of three tried, `sepolia.drpc.org` refused
 the free plan and `rpc.sepolia.org` no longer exists); it has no beacon API, so blobs are still
-not covered; anvil mines its own blocks after the fork point, so nothing of Sepolia's live
+not covered in this mode (mode `beacon`, 6.9, covers them); anvil mines its own blocks after the fork point, so nothing of Sepolia's live
 behaviour is exercised. `--fork-chain-id` cannot be used (anvil then demands
 `--fork-block-number`); the chain id comes from `--chain-id`.
+
+### 6.9 Beacon mode: a real L1, blobs (measured 2 Dec 2026)
+
+`EDMA_L1_MODE=beacon` replaces anvil by a real L1 — **geth** (execution), a **Lighthouse beacon
+node** and a **Lighthouse validator client** with all 64 genesis validators — so that the batcher
+posts **blobs** and op-node reads them back through the **beacon API**, as on Sepolia.
+
+**Why this setup.** Options tried cheapest first:
+
+1. *The ops-bedrock devnet's L1* (`optimism/ops-bedrock`: geth v1.14.11, Lighthouse v5.2.1, genesis
+   by `eth2-testnet-genesis deneb`, minimal preset). Rejected: it can only reach **Deneb**, and the
+   pinned **op-batcher v1.19.0 posts blobs only with EIP-7594 cell proofs, which need Osaka on L1**
+   (its release notes: "Blob transactions always carry EIP-7594 cell proofs, which require Osaka on
+   the L1 chain"; without Osaka the only option is calldata).
+2. **`ethpandaops/ethereum-genesis-generator` + current geth + Lighthouse in plain Compose: chosen.**
+   One `docker run` writes the EL genesis, the CL genesis state and config, and `eth2-val-tools`
+   (in the same image) writes the validator keystores; no host binary, no Kurtosis.
+
+**Forks.** Sepolia, read on 2 Dec 2026 09:39 UTC from publicnode (`eth_config`,
+`/eth/v1/config/spec`): Deneb (epoch 132,608), Electra (222,464), **Fulu** (272,640), BPO1 (274,176,
+max 15 blobs), **BPO2** (275,712: target 14, max 21, update fraction 11,684,671), and **Gloas /
+Amsterdam since epoch 353,024 (6 Oct 2026 13:53 UTC)**; 12 s slots, gas limit 200 M, blob
+retention 4,096 epochs (≈ 18.2 days). The local L1 has **Cancun/Deneb, Prague/Electra,
+Osaka/Fulu, BPO1 and BPO2 at genesis** (BPO2's parameters are Sepolia's), gas limit 200 M, chain id
+7409, the **minimal preset** (8 slots of **6 s** per epoch, so finality comes in about 2.5 min
+instead of 13), and **no Gloas** — see "Not matched" below.
+
+| piece | image (tag @ digest in `versions.env`) | role |
+| --- | --- | --- |
+| genesis | `ethpandaops/ethereum-genesis-generator:6.2.9` | EL `genesis.json`, CL `config.yaml` + `genesis.ssz`, keystores (`.run/l1/`) |
+| `l1` | `ethereum/client-go:v1.17.10` | execution, `--nodiscover --maxpeers 0`, engine API to the beacon node |
+| `l1-bn` | `sigp/lighthouse:v8.3.3` | beacon node, **`--supernode`** (custodies every data column, so it can serve whole blobs after PeerDAS), API on `127.0.0.1:18552` |
+| `l1-vc` | `sigp/lighthouse:v8.3.3` | validator client, 64 throw-away validators |
+
+op-node takes this L1's chain config through `--rollup.l1-chain-config`, written by `01-l1-up.sh`
+from the generated genesis. Found by starting op-node v1.21.0 on test files: it **accepts
+`bpo1`/`bpo2` in `blobSchedule`** but rejects `osaka` (its release notes: "Osaka uses the
+`blobSchedule.prague` entry") and the generator's `terminalTotalDifficultyPassed`, which the
+script removes. op-deployer was unchanged: as in local mode the L1 id 7409 goes through `init
+--intent-type custom` and our template (6.1). Funding is the genesis allocation (geth has no
+`anvil_setBalance`), same amounts as local mode.
+
+**Commands** (from `edma-contracts/`; all in Docker):
+
+```bash
+EDMA_L1_MODE=beacon bash testnet/scripts/run-all.sh   # steps 0-7 + gas report on the beacon L1
+bash testnet/scripts/replica-check.sh                 # fresh op-reth + op-node from L1 blobs alone
+bash testnet/scripts/blob-measure.sh <label> <s> <tx/s> <payload B> [blobs|calldata|auto] [max channel duration] [target frames]
+bash testnet/scripts/beacon-failure.sh beacon|funds   # beacon API outage / batcher without funds
+bash testnet/scripts/sepolia-fees.sh                  # today's Sepolia fees (read-only, public RPC)
+bash testnet/scripts/down.sh --wipe                   # removes the L1 volumes too
+```
+
+**Run of 2 Dec 2026 (12:04–12:36 local, 32 minutes, records `.run.final-wave9-beacon/`)**: every step passed,
+including the full smoke test with relayer and keeper. Timings: L1 genesis + first blocks 32 s
+(genesis delay 20 s), bootstrap 30 + 175 s, apply 11 s, first L2 block 3 s, **first safe head
+32 s** (first blob batch), **first finalized 157 s** (real Casper finality on 48 s epochs), first
+game 158 s, step 5 37 + 165 + 294 + 180 s, step 7 trade 226 s, energy 10 s, 16 attestors 44 s,
+bridge out 40 s, relay 259 s (first attempt), bridge back 27 s, keeper 211 s (revocation
+REVOKED on L1 199 s after the L2 revocation; it waits for the safe head, which here follows real
+L1 blocks). Token names read back as in local mode. Gas report: op-deployer 90,529,678 (identical
+to local), relayer 4,157,492 for 10 transactions, keeper 1,108,581 for 4, batcher **133
+transactions of exactly 21,000 execution gas** each plus one blob.
+
+**Proof that blobs carry the chain.**
+
+- `smoke/blob-check.js --quick` (run by `04-up.sh`): all 11 batcher transactions to the inbox in
+  L1 blocks 38..64 were **type 3**, each with one blob versioned hash and **0 bytes of calldata**;
+  the beacon node served each blob, `sha256(kzg_commitment)` with version byte 0x01 equals the
+  versioned hash; the OP blob header gives 82 bytes of channel data (0.06 % of the blob); op-node's
+  safe head was past them (safe L2 75, L1 origin 59, current L1 64). With empty calldata, the safe
+  head can only come from the blobs.
+- op-node fetched them itself: Lighthouse's own metrics count **`/eth/v1/beacon/blobs`** requests
+  (the Fulu endpoint: 271 after the replica check = the sequencer's and the replica's fetches)
+  and 11 `/eth/v1/beacon/blob_sidecars` (those are `blob-check.js`). op-node v1.21.0 logs
+  `Connected to L1 Beacon API, ready for EIP-4844 blobs retrieval.`
+- **Data availability, `scripts/replica-check.sh`:** a fresh op-reth + op-node (`--p2p.disable`,
+  no sequencer, only genesis, rollup config, L1 RPC and beacon API) derived the chain to the
+  sequencer's safe head **828 in 12 s**, with the **same block hash and state root**
+  (`0x5a452a0b…ff6181`, `0x9c1a73e1…790bd`).
+- **Retention.** Lighthouse keeps blobs/columns for `MIN_EPOCHS_FOR_DATA_COLUMN_SIDECARS_REQUESTS`
+  = 4,096 epochs (the generator's default, as on Sepolia): 4,096 × 48 s ≈ 2.3 days here, ≈ 18.2 days
+  on Sepolia. Nothing expired in these runs, so the archiver path was **not** exercised. What a
+  real deployment needs (checked against `--help` of op-node v1.21.0): `--l1.beacon-fallbacks`
+  (alias `--l1.beacon-archiver`, "used to fetch blob sidecars not available at the l1.beacon (e.g.
+  expired blobs)") pointing at a blob archiver or a beacon node that does not prune; the plan's
+  claim (2.4/5.2: retention ≈ 18 days, archiver as fallback) holds. **New:** this op-node fetches
+  `/eth/v1/beacon/blobs` (post-Fulu endpoint), so an archiver must serve that endpoint or op-node
+  must fall back to `blob_sidecars` — whether `base-org/blob-archiver` does either after Fulu was
+  not checked (plan 12.12 already lists it as open). A post-Fulu beacon node serves whole blobs
+  only as a supernode (or semi-supernode, which reconstructs); the provider's beacon API must
+  therefore be one that answers `/eth/v1/beacon/blobs` for recent blocks.
+
+**Fees the clients bid here** (they matter for the cost section). op-batcher and op-proposer
+v1.19 / v1.17 have `--txmgr.min-tip-cap` **1 gwei** and `--txmgr.min-basefee` 1 gwei by default.
+On this L1 they bid a **50 gwei** tip (`Estimated gas fees & tip caps … gasTipCap=50,000,000,000`):
+geth's fee oracle had learnt it from op-deployer's own bids (6.1). That drained the proposer's 0.5
+ETH after about 40 games at the rehearsal's 30 s cadence (`failed to estimate gas: execution
+reverted` again, as in 6.1); it was refilled for the measurements. Gas *units* are unaffected.
+
+**Channel cadence.** With `max-channel-duration` 5 the batcher sent a transaction every **2** L1
+blocks, not 5: the duration counts from the channel's oldest L1 origin, which already lags the L1
+head by the sequencer's `l1-confs` (2 here) and more. On Sepolia with 150 blocks and confs 4 the
+difference is small (≈ 146), but short durations post more often than their value suggests.
+
+**Failure behaviour (`scripts/beacon-failure.sh`, records `.run.final-wave9-beacon/failure/`).**
+
+- *Beacon API down while op-node runs* (op-node pointed at a TCP proxy to the beacon node, proxy
+  stopped for 244 s; the L1 itself kept producing blocks). op-node logged `Engine temporary error
+  … failed to fetch blobs: get blobs from beacon client: http Get failed …/eth/v1/beacon/blobs/1298`
+  and `backing off sequencer`; **derivation stopped at the first L1 block with a blob** (current L1
+  1286 while the head went to 1321), the **safe head froze** (3,771) and the finalized head stopped
+  at the same block once it caught up; the **unsafe head kept growing** at the normal 2 s rate
+  (3,781 → 3,903), so users of the sequencer RPC see nothing. When the proxy came back,
+  op-node **recovered by itself** without a restart: within 15 s the safe head jumped to 3,903 and
+  derivation was back at the L1 head. Conclusion for launch: a beacon outage of minutes costs only
+  safe-head lag; but it must not last beyond the sequencing window (3,600 L1 blocks = 12 h) and it
+  stalls withdrawals and the keeper (they follow the safe head) — hence the plan's
+  `--l1.beacon-fallbacks` and an alert on safe-head lag.
+- *Batcher without funds for blob fees* (balance drained to 0.000001 ETH for 186 s). op-batcher:
+  `Failed to create a transaction, will retry … insufficient funds for gas * price + value: … have
+  1000000147000 want 1092000000131072` (= 21,000 × fee cap 52 gwei + 131,072 blob gas × blob fee cap
+  1 gwei: the balance must cover the **caps**, not the price paid), then `operation failed
+  permanently after 30 attempts`. The safe head froze (3,975), unsafe blocks continued. After the
+  refill the batcher **resumed by itself** with the same channel (same `tx_id`), the safe head
+  caught up within 30 s, no restart, no reorg. The batcher's balance alert must fire well before
+  the caps of one transaction exceed it.
+
+**Not matched with Sepolia: Gloas/Amsterdam — and what a trial with it showed.** Sepolia runs
+Gloas/Amsterdam (ePBS, block access lists, `slotNumber` in the header) since 6 Oct 2026; the
+measured run above did not schedule it. A trial with it (`EDMA_L1_MODE=beacon
+EDMA_L1_GLOAS_EPOCH=1`, records `.run.final-wave9-gloas-trial/`): the L1 crossed the fork at slot 8
+(blocks carry `slotNumber` and `blockAccessListHash`), then:
+
+- **Contract creation costs about 7.7 times more gas on Amsterdam, and real Sepolia charges
+  exactly the same:** `eth_estimateGas` of a creation that deploys 24,576 bytes of code returned
+  **38,118,326** gas both from publicnode's Sepolia and from this local L1 (about 4.97 M before
+  Amsterdam). op-deployer's first 30 transactions (bootstrap superchain + 25 of the 29
+  implementation transactions) used **447,710,610 gas, largest 37,766,397** — against 81.6 M for the
+  same 34 transactions before Amsterdam (section 8). geth's default `--rpc.txfeecap` (1 ETH) refused
+  the 38.5 M-gas transaction at op-deployer's 27 gwei bid; `compose.beacon.yaml` now passes
+  `--rpc.txfeecap 0` (anvil has no cap); the resumed bootstrap finished (OPCM deployed).
+- **`op-deployer apply` (v0.9.0) then FAILED** on this Amsterdam L1: `failed to estimate gas:
+  execution reverted: Proxy: delegatecall to new implementation contract failed`, 30 attempts,
+  `Application failed: failed to broadcast stage deploy-opchain-…1cf2`. The cause was not traced
+  (nested calls under the new gas schedule are the obvious suspect). Because of it, op-node and the
+  batcher were **not** run against a post-Gloas L1.
+- Consequence for the launch: the fork-mode result (6.8: 53.3 M gas, everything works) was obtained
+  on anvil, which does not apply Amsterdam's rules, and **does not hold for Sepolia as it is
+  today**. Before launch day: run `bootstrap` + `apply` against an Amsterdam L1 (this mode with
+  `EDMA_L1_GLOAS_EPOCH`, or a fork with an Amsterdam-capable anvil) with the release that will be
+  used, find the cause of the `apply` revert or a release that fixes it, re-measure the deployer's
+  gas (H9: likely 5–6 times section 8's figures), and run op-node + batcher on that L1.
 
 ## 7. What changes for the real Sepolia launch
 
@@ -312,7 +488,7 @@ behaviour is exercised. `--fork-chain-id` cannot be used (anvil then demands
 | deployer key | from `.secrets/keys.env` | typed at a silent prompt by a human (`load_deployer_key` in `scripts/lib.sh` prompts when no key file exists); funded with Sepolia ETH (H7, H9) |
 | operational keys | one env file per service in `.secrets/` | KMS + op-signer (`OP_*_SIGNER_ENDPOINT`, `…_SIGNER_ADDRESS`) or root-owned env files (D8) |
 | withdrawal clocks | 12 s / 6 s (`REHEARSAL_*`) | `EDMA_STANDARD_CLOCKS=1 bash testnet/scripts/02-bootstrap.sh`: no clock flag, standard values (7 d proof maturity, 3.5 d finality delay) — or a deliberate D5 choice passed through the same five flags |
-| batcher | calldata, channel 5 L1 blocks | `OP_BATCHER_DATA_AVAILABILITY_TYPE=auto`, `OP_BATCHER_MAX_CHANNEL_DURATION=150`, confirmations 4, safety margin 300 (plan 5.2) |
+| batcher | calldata, channel 5 L1 blocks (mode `beacon`: blobs) | `OP_BATCHER_DATA_AVAILABILITY_TYPE=calldata` at launch (8.2: the plan's `auto` was not observed at real fees; a quiet chain is ≈ 20 × cheaper on calldata today), `OP_BATCHER_MAX_CHANNEL_DURATION=150`, `TARGET_NUM_FRAMES=1`, confirmations 4, safety margin 300 (plan 5.2); blobs with 6 frames once traffic fills them |
 | proposer | every 30 s | `PROPOSAL_INTERVAL=3600s` |
 | op-node | `--sequencer.l1-confs=2`, poll 1 s | defaults (`--sequencer.l1-confs=4`), `--l1.rpckind` of the provider |
 | funding | `anvil_setBalance` | a human sends Sepolia ETH (H9); `01-l1-up.sh` is not run |
@@ -359,8 +535,9 @@ two test wallets 0.25 each, Safes 0.1 each; about 5.5 ETH):
   0.09 ETH. The 2.0 ETH are ample unless Sepolia fees rise by four orders of magnitude; they were
   **not** enough on anvil, for the reason in 6.1.
 - **Batcher** at the plan's cadence (one transaction per 150 L1 blocks = 48 a day): 48 × ~61,000 =
-  2.9 M gas a day on calldata for a near-empty chain, 0.0029 ETH a day at 1 gwei. Blob pricing was
-  not rehearsed.
+  2.9 M gas a day on calldata for a near-empty chain, 0.0029 ETH a day at 1 gwei. Blobs: measured
+  in mode `beacon`, section 8.2 (a quiet chain's batch is 24,000 gas on calldata or 21,000 gas + one
+  whole blob).
 - **Proposer** at one game an hour: 24 × 235,564 = 5.7 M gas a day, 0.0057 ETH a day at 1 gwei
   (bond 0).
 - **Challenger**: sent nothing (6.4).
@@ -371,8 +548,10 @@ two test wallets 0.25 each, Safes 0.1 each; about 5.5 ETH):
   deployer needs that on L2 through a deposit first.
 
 On these numbers 5.5 Sepolia ETH is more than the launch needs at any fee level Sepolia has shown
-this year; the budget is driven by the weeks of operation and by blob prices, which this
-rehearsal did not measure.
+this year; the budget is driven by the weeks of operation and by the batcher's data-availability
+mode, now measured (8.2): a quiet chain on calldata spends ≈ 0.007 ETH a day with the proposer
+(5.5 ETH ≈ 800 days), on blobs ≈ 0.03 (≈ 190 days at today's median blob fee, 59 at its maximum);
+a heavily used chain ≈ 0.4–2.2 ETH a day on blobs and ≈ 4.7 on calldata.
 
 ### 8.1 L1 gas of every relayed message type on op-contracts v9 (measured, wave 8)
 
@@ -397,6 +576,110 @@ devnet). The finalize transactions need gas **limits** of 1.0–2.5 M (estimates
 address plus 25 %), far above what they use. The keeper's L1 spend for one revocation and one burn
 report together: 1,109,113 gas by the table above (prove + finalize of both; no resolve needed on
 type 5); the final run's own total for the keeper's four transactions was 1,110,206.
+
+### 8.2 Blob vs calldata: what the batcher costs (measured in mode `beacon`, 2 Dec 2026)
+
+`scripts/blob-measure.sh` restarted op-batcher with one setting, ran `smoke/load.js` (or nothing),
+let the queue drain, and `smoke/blob-check.js --measure` read every batcher and proposer
+transaction of the window from L1 and every blob from the beacon node. L1 slots are 6 s here
+(Sepolia 12 s), so cadences are given in L1 **blocks**. "Loaded" = 5 L2 transactions a second
+(16,900 an hour) of 200 bytes of random calldata each to fresh addresses, for 600 s: the random
+bytes do not compress, which makes it a heavy, worst-case-per-transaction load (4.82 MB of
+compressed channel data per hour, 115.8 MB a day). Records: `.run.final-wave9-beacon/blob/`.
+
+| window | DA | max channel duration (L1 blocks) | target frames | batcher tx | blobs / tx | blob fill | exec gas / tx | blob gas / tx | calldata / tx | channel data / h | proposer gas / game |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| quiet, 690 s | blobs | 5 | 1 | 57 (297/h) | 1.00 | **0.06 %** (83 B) | **21,000** | 131,072 | 0 | 24.7 kB | 234,931 |
+| quiet, 690 s | calldata | 5 | 1 | 57 (297/h) | – | – | **23,955** | – | 83 B | – | 234,928 |
+| loaded, 642 s | blobs | 10 | 1 | 19 (106/h) | 1.00 | 34.8 % | 21,000 | 131,072 | 0 | 4.82 MB | 234,930 |
+| loaded, 642 s | blobs | 30 | 6 | 6 (34/h) | **1.50** | **73.4 %** | 21,000 | 196,608 | 0 | 4.82 MB | 234,928 |
+| loaded, 641 s | calldata | 10 | 1 | 19 (107/h) | – | – | 1,826,597 | – | 45,285 B | 4.82 MB | 234,934 |
+
+What the table settles:
+
+- **A blob transaction costs 21,000 execution gas and one full blob of blob gas (131,072) whatever
+  it carries.** A quiet chain fills 0.06 % of the blob it pays for; calldata for the same 83 bytes
+  costs 23,955 gas. Calldata costs **40.3 gas per byte** of channel data (EIP-7623 floor:
+  compressed data is all non-zero bytes); a blob holds 130,044 bytes.
+- With 1 frame per channel the batcher sends one blob per transaction; with 6 frames and a
+  longer channel it packed 1.5 blobs per transaction at 73 % fill. At this load a 30-block (3 min
+  here) channel did not reach 6 frames; on Sepolia with 150 blocks it would close full at 6 blobs.
+- A batcher whose balance cannot cover one transaction stops posting (seen by accident under the
+  calldata load: 2.4 M gas × 50 gwei = 0.12 ETH per transaction drained the 1 ETH, the batcher
+  stopped after six transactions, the safe head fell behind; window `load-calldata-10-unfunded`,
+  repeated funded).
+
+**Projection to Sepolia** (`smoke/blob-cost.js`, 7,200 blocks a day). Quiet: one transaction per
+channel duration, with the measured gas per transaction. Loaded: the measured 115.8 MB/day, either
+in full blobs (6 per transaction, the expected case at 150 blocks) or at the measured 73 % fill and
+1.5 blobs per transaction, or as calldata at 40.3 gas/byte. Proposer: one game an hour, 234,931 gas
+= 5.64 M gas/day. Batcher ETH per day, execution price (base fee + tip) in rows, blob base fee in
+columns, both in gwei:
+
+| scenario | exec \ blob | 0.001 | 1 | 3.54 | 13.7 | 100 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| quiet, **blobs**, 150 blocks (48 tx/day) | 0.01 | 0.000016 | 0.0063 | 0.022 | 0.086 | 0.63 |
+| | 1 | 0.0010 | 0.0073 | 0.023 | 0.087 | 0.63 |
+| | 10 | 0.010 | 0.016 | 0.032 | 0.096 | 0.64 |
+| quiet, **calldata**, 150 blocks (48 tx/day) | 0.01 / 1 / 10 | 0.000011 / 0.0011 / 0.011 (no blob term) | | | | |
+| quiet, blobs, 300 blocks (24 tx/day) | 1 | 0.00051 | 0.0036 | 0.012 | 0.044 | 0.32 |
+| quiet, blobs, 600 blocks (12 tx/day) | 1 | 0.00025 | 0.0018 | 0.0058 | 0.022 | 0.16 |
+| quiet, calldata, 300 / 600 blocks | 1 | 0.00057 / 0.00029 | | | | |
+| loaded, blobs, full, 6 per tx (890 blobs/day) | 0.01 | 0.00015 | 0.12 | 0.41 | 1.6 | 12 |
+| | 1 | 0.0032 | 0.12 | 0.42 | 1.6 | 12 |
+| | 10 | 0.031 | 0.15 | 0.44 | 1.6 | 12 |
+| loaded, blobs, 73 % fill (1,214 blobs/day) | 1 | 0.017 | 0.18 | 0.58 | 2.2 | 16 |
+| loaded, **calldata** (4.67 G gas/day) | 0.01 / 0.1 / 1 / 10 | 0.047 / 0.47 / 4.7 / 47 (no blob term) | | | | |
+
+**At today's Sepolia prices** (`scripts/sepolia-fees.sh`, publicnode, read 2 Dec 2026 12:12 UTC
+over blocks 12,255,610–12,256,633: execution base fee 8 wei (median; max 12), suggested tip 2 wei,
+blob base fee median **3.54 gwei**, max 13.74, min 1.22; an earlier read at 09:47 UTC gave median
+5.92, max 21.5). The execution price the batcher and proposer actually pay is the base fee plus
+their **minimum tip of 1 gwei** (`--txmgr.min-tip-cap`, default 1), since Sepolia's suggested tip is
+below it. Days = how long the plan's 5.5 ETH (H9) lasts for batcher + proposer alone, and how long
+the batcher's own 1.0 ETH lasts:
+
+| scenario | batcher ETH/day (median blob fee) | (max blob fee) | proposer ETH/day | 5.5 ETH lasts (median / max) | batcher's 1.0 ETH lasts (median) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| quiet, calldata, 150 blocks | 0.0012 | 0.0012 | 0.0056 | 810 days | 870 days |
+| quiet, blobs, 150 blocks | 0.023 | 0.087 | 0.0056 | 190 / 59 days | 43 days |
+| quiet, blobs, 300 blocks | 0.012 | 0.044 | 0.0056 | 319 / 111 days | 86 days |
+| quiet, blobs, 600 blocks | 0.0058 | 0.022 | 0.0056 | 480 / 200 days | 172 days |
+| loaded, blobs, full blobs | 0.42 | 1.61 | 0.0056 | 13 / 3 days | 2 days |
+| loaded, blobs, 73 % fill | 0.58 | 2.20 | 0.0056 | 9 / 2 days | 2 days |
+| loaded, calldata | 4.67 | 4.67 | 0.0056 | 1 day | 0.2 days |
+
+Compared with the calldata figures of section 8 (local mode, 60,820 gas per batcher transaction on
+average during the smoke test; 58,202 in the 2 Dec run): a quiet chain's calldata batch is
+24,000 gas, which at 1 gwei is 20 times cheaper per day than one blob a transaction at today's
+median blob fee. The break-even at an execution price of 1 gwei: calldata costs 40.3 gwei per
+byte, a full blob about 3.6 gwei per byte at 3.54 gwei blob base fee — so blobs win only when
+they are reasonably full. With 48 transactions a day the blob floor is 48 × 131,072 × 3.54 gwei =
+0.022 ETH; calldata reaches that at about 0.55 MB of compressed channel data a day (≈ 1,900 of
+the load's 286-byte transactions a day). Below that, calldata is cheaper; far above it (the
+loaded case) blobs are ten times cheaper.
+
+**Recommended batcher settings for the low-traffic testnet** (op-batcher v1.19.0, flag names from
+`--help`):
+
+- `OP_BATCHER_DATA_AVAILABILITY_TYPE=calldata` at launch, not `auto`: at Sepolia's fees a
+  near-empty chain costs about 0.001 ETH a day on calldata against 0.02–0.09 on blobs. `auto`
+  exists in this version, but its choice at real Sepolia fees was **not** observed (on the local L1
+  the blob base fee is 1 wei, so it can only pick blobs). Switch to `blobs` (or `auto`, after
+  watching its choice) if sustained traffic passes ≈ 1–2 thousand transactions a day or the
+  batcher's daily spend on calldata passes ≈ 0.02 ETH.
+- `OP_BATCHER_MAX_CHANNEL_DURATION=150` (30 min on Sepolia; plan 5.2) — on calldata a longer
+  duration saves almost nothing (0.0012 → 0.0006 ETH/day at 300) and lengthens the safe-head lag
+  and the reorg exposure (plan 6). On blobs, 300 halves the quiet cost (0.023 → 0.012 ETH/day).
+- `OP_BATCHER_TARGET_NUM_FRAMES=1` on calldata (each frame ≤ 120,000 bytes = one transaction).
+  On blobs: 1 while quiet; **6** once the chain is busy enough to fill blobs (fewer transactions,
+  fuller blobs; 6 is also Osaka's per-transaction blob limit, and within Sepolia's per-block
+  maximum of 21).
+- Keep the plan's `NUM_CONFIRMATIONS=4`, `SUB_SAFETY_MARGIN=300`, `RESUBMISSION_TIMEOUT=180s`; the
+  default minimum tip of 1 gwei is what the batcher pays per gas on Sepolia (base fee ≈ 8 wei).
+- Budget alerts: a batcher on calldata under a burst like the loaded run spends ≈ 4.7 ETH a day at
+  1 gwei — the 1.0 ETH would last 5 hours. The low-balance alert (plan T12) is what protects the
+  safe head; see the out-of-funds test below.
 
 ## 9. Stopping and cleaning up
 
@@ -427,7 +710,15 @@ rehearsal's hardhat runs use `--network edma-testnet-rehearsal_default` and the 
    on an L1 that is not a public Ethereum network, so step 5b uses `deploy-edm.js` alone in local
    mode; `smoke/l1-edm.js` stays for fork mode only (chain id 11155111, where the stand-in is refused).
    `scripts/docker-hardhat.sh` does not pass `ALLOW_STANDIN_L1_EDM` through yet: step 5b gives it with `--env`.
-3. **BurnReserve sizing**: with the default limits (10,000 USDvf period cap) the minimum buyback is
+3. **`docs/EDMA_L2_Testnet_Migration_Plan.md` after wave 9 (blobs, 2 Dec 2026)**: 2.4 / 5.2 and the
+   summary item 7 recommend `auto`; section 8.2 here recommends `calldata` at launch with the
+   measured switch-over (≈ 0.55 MB/day); 2.4's estimate "≈ 0.2 ETH a week if forced onto blobs at
+   the median" is now measured (0.16 ETH a week at a 3.54 gwei median, quiet, 150 blocks); 2.4 and
+   H9 "neither was measured" / "blobs, which were not measured" are superseded by 8.2; 5.2's
+   archiver note should add that op-node v1.21.0 fetches `/eth/v1/beacon/blobs`; and the plan does
+   not mention that Sepolia runs Gloas/Amsterdam since 6 Oct 2026, with the consequences in 6.9
+   (deployer gas ≈ 5–6 ×, `apply` failing locally).
+4. **BurnReserve sizing**: with the default limits (10,000 USDvf period cap) the minimum buyback is
    156.25 USDvf; one trade order's fees (2.5 USDvf to the reserve) are far below it, so the smoke test
    tops the reserve up from the supplier's USDvf. Launch: choose limits that fit the expected fees.
 
@@ -435,7 +726,16 @@ rehearsal's hardhat runs use `--network edma-testnet-rehearsal_default` and the 
 
 - [ ] Sepolia itself: the provider's rate limits and `eth_maxPriorityFeePerGas`, 12 s blocks, real
       finality (the safe/finalized timings above are anvil's), reorgs.
-- [ ] **Blobs**: `auto` data availability, the beacon API, a blob archiver, blob cost. Calldata only here.
+- [x] **Blobs** on a real L1 with a beacon node (mode `beacon`, 6.9 / 8.2): type-3 batches, derivation
+      through the beacon API, a replica syncing from L1 alone, cost measured, beacon outage and an
+      unfunded batcher.
+- [ ] **op-deployer v0.9.0 on Sepolia as it is since 6 Oct 2026 (Gloas/Amsterdam)**: `apply` failed
+      on a local Amsterdam L1 and the bootstrap used ≈ 5.5 × the gas (6.9); op-node and op-batcher
+      not run against a post-Gloas L1.
+- [ ] Still open on blobs: the `auto` switch at real Sepolia prices (locally blobs always cost 1 wei),
+      expired blobs and a blob archiver (retention was 4,096 epochs, nothing expired), the
+      provider's beacon API (rate limits, `/eth/v1/beacon/blobs` support), Sepolia's Gloas/Amsterdam
+      fork on the L1 (not scheduled locally, 6.9).
 - [ ] The standard withdrawal clocks (7 d / 3.5 d). The export path was finalized with 12 s / 6 s.
 - [ ] Safes as L1 owners (EOAs here), the aliased L2 ProxyAdmin owner acting through a deposit,
       any transaction signed by owners in a Safe interface, hardware wallets.
@@ -477,4 +777,4 @@ on 127.0.0.1, own names, no devnet port), chain id 7410, a non-zero admin delay,
 intent, that the role addresses are set and distinct, that no committed file holds key material,
 and the registry entries; when a run exists it also checks the generated `roles.env`,
 `intent.toml`, `rollup.json` and `genesis.json`. Its self-test breaks a copy of this directory in
-14 ways and requires each to be detected.
+21 ways and requires each to be detected (seven of them on `compose.beacon.yaml` and its pins).

@@ -19,6 +19,7 @@ export L1_HOST_PORT="${L1_HOST_PORT:-18545}"
 export L2_HOST_PORT="${L2_HOST_PORT:-19545}"
 export L2_WS_HOST_PORT="${L2_WS_HOST_PORT:-19546}"
 export OP_NODE_HOST_PORT="${OP_NODE_HOST_PORT:-17545}"
+export L1_BEACON_HOST_PORT="${L1_BEACON_HOST_PORT:-18552}"   # mode "beacon" only: Lighthouse HTTP API
 # In-network URLs (containers of the Compose project)
 L1_RPC_IN="http://l1:8545"
 L2_RPC_IN="http://op-reth:8545"
@@ -32,9 +33,13 @@ need() { command -v "$1" >/dev/null 2>&1 || die "'$1' is required on the host"; 
 need docker; need jq; need curl
 
 compose() {
+  # Mode "beacon": every Compose call must carry the override, or Compose would replace the real
+  # L1 (geth + Lighthouse) by the anvil of compose.yaml and lose the chain.
+  local extra=()
+  if [ "${L1_MODE:-local}" = "beacon" ]; then extra=(-f "$TESTNET_DIR/compose.beacon.yaml"); fi
   docker compose -p "$PROJECT" --project-directory "$TESTNET_DIR" \
     --env-file "$TESTNET_DIR/versions.env" --env-file "$TESTNET_DIR/config/chain.env" \
-    -f "$TESTNET_DIR/compose.yaml" "$@"
+    -f "$TESTNET_DIR/compose.yaml" ${extra[@]+"${extra[@]}"} "$@"
 }
 
 # The key of a role, by name, from the git-ignored key file. Never echoed by the scripts.

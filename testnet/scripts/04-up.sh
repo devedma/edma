@@ -23,7 +23,9 @@ wait_for "L2 produces blocks (unsafe head > 0)" '.unsafe > 0' 120
 took "$T" "04a-first-l2-block"
 wait_for "a batch landed on L1 and was derived (safe head > 0)" '.safe > 0' 240
 took "$T" "04b-first-safe-block"
-wait_for "L2 finalized head > 0" '.finalized > 0' 240
+# A real beacon chain (mode "beacon") finalizes after 2-3 epochs of 48 s, anvil after 2 x 4 blocks.
+FIN_TIMEOUT=240; [ "${L1_MODE:-local}" = "beacon" ] && FIN_TIMEOUT=600
+wait_for "L2 finalized head > 0" '.finalized > 0' "$FIN_TIMEOUT"
 took "$T" "04c-first-finalized-block"
 
 DGF="$(jq -r .DisputeGameFactoryProxy "$RUN_DIR/config/l1.json")"
@@ -34,4 +36,8 @@ done
 [ "${n:-0}" -gt 0 ] || { docker logs --tail 20 edma-rehearsal-op-proposer 2>&1 | cut -c1-300 >&2; die "the proposer created no game"; }
 echo "   ✓ the proposer created a dispute game (gameCount = $n)"
 took "$T" "04d-first-game"
+if [ "${L1_MODE:-local}" = "beacon" ]; then
+  # Proof that the batch was a blob transaction (type 3) and was read back through the beacon API.
+  node_net -- smoke/blob-check.js --quick || die "blob check failed"
+fi
 echo "   L2 chain id: $(( $(rpc "$L2_HOST_PORT" eth_chainId | jq -r .result) ))   RPC http://127.0.0.1:$L2_HOST_PORT  (WS $L2_WS_HOST_PORT)"

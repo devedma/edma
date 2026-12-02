@@ -15,6 +15,9 @@
 #      .secrets/ and .run/ are git-ignored; .env.example holds only zero addresses
 #   6. chain-registration entries (chain-registration/check.sh)
 #   7. every shell script parses (bash -n)
+#   8. compose.beacon.yaml (mode "beacon"): the L1, beacon node and validator images are pinned; op-node
+#      reads the beacon API (no --l1.beacon.ignore) and gets the L1 chain config; the batcher posts
+#      blobs by default; the replica has p2p disabled; container names edma-rehearsal-*
 # And, when a run exists (.secrets/roles.env, .run/config/*.json): the generated role file,
 # rollup.json and genesis.json against the same rules.
 set -uo pipefail
@@ -40,27 +43,46 @@ validate() {
       no "versions.env: $name is not pinned as <image>:<version>@sha256:<digest>: $value"
     fi
   done < "$root/versions.env"
-  [ "$n" -ge 7 ] && ok "versions.env: $n images, each with a version tag and a sha256 digest" || no "versions.env: expected at least 7 images, found $n"
+  [ "$n" -ge 11 ] && ok "versions.env: $n images, each with a version tag and a sha256 digest" || no "versions.env: expected at least 11 images, found $n"
 
   # 2. compose
   local f
-  for f in "$root/compose.yaml" "$root/compose.fork.yaml"; do
+  for f in "$root/compose.yaml" "$root/compose.fork.yaml" "$root/compose.beacon.yaml"; do
     [ -f "$f" ] || { no "$(basename "$f") is missing"; continue; }
     if grep -E '^\s*image:' "$f" | grep -vEq 'image: \$\{[A-Z_]+_IMAGE\}$'; then no "$(basename "$f"): an image is not taken from versions.env"; fi
     while IFS= read -r line; do
       case "$line" in *'"127.0.0.1:'*) ;; *) no "$(basename "$f"): a port is not bound to 127.0.0.1: $line" ;; esac
     done < <(awk '/^    ports:/{p=1;next} p&&/^      - /{print;next} {p=0}' "$f")
   done
-  for name in $(grep -E '^\s*image: ' "$root/compose.yaml" | sed -E 's/.*\$\{([A-Z_]+)\}.*/\1/'); do
-    grep -q "^$name=" "$root/versions.env" || no "compose.yaml uses $name, which versions.env does not define"
+  for f in compose.yaml compose.beacon.yaml; do
+    [ -f "$root/$f" ] || continue
+    for name in $(grep -E '^\s*image: ' "$root/$f" | sed -E 's/.*\$\{([A-Z_]+)\}.*/\1/'); do
+      grep -q "^$name=" "$root/versions.env" || no "$f uses $name, which versions.env does not define"
+    done
   done
   grep -q '^name: edma-testnet-rehearsal$' "$root/compose.yaml" || no "compose.yaml: project name must be edma-testnet-rehearsal"
-  if grep -E 'container_name:' "$root/compose.yaml" | grep -vq 'container_name: edma-rehearsal-'; then no "compose.yaml: a container name does not start with edma-rehearsal-"; fi
+  if cat "$root/compose.yaml" "$root/compose.beacon.yaml" 2>/dev/null | grep -E 'container_name:' | grep -vq 'container_name: edma-rehearsal-'; then no "compose: a container name does not start with edma-rehearsal-"; fi
   local port
   for port in $(grep -E '^export [A-Z0-9_]+_HOST_PORT=' "$root/scripts/lib.sh" | sed -E 's/.*:-([0-9]+)\}.*/\1/'); do
     for name in $TAKEN_PORTS; do [ "$port" = "$name" ] && no "scripts/lib.sh: host port $port collides with the devnet"; done
   done
   [ "$fails" -eq 0 ] && ok "compose: pinned images only, ports on 127.0.0.1, own names, no devnet port"
+
+  # 8. beacon mode
+  local b="$root/compose.beacon.yaml"
+  if [ ! -f "$b" ]; then no "compose.beacon.yaml is missing"
+  else
+    local bad8=0 opn
+    opn="$(awk '/^  op-node:/{p=1;next} /^  [a-z0-9-]+:/{p=0} p' "$b")"
+    grep -q -- '--l1.beacon=${OP_NODE_L1_BEACON_URL:-http://l1-bn:5052}' <<<"$opn" || { no "compose.beacon.yaml: op-node does not read the beacon node"; bad8=1; }
+    grep -q -- '--l1.beacon.ignore' <<<"$opn" && { no "compose.beacon.yaml: op-node ignores the beacon API"; bad8=1; }
+    grep -q -- '--rollup.l1-chain-config=' <<<"$opn" || { no "compose.beacon.yaml: op-node lacks --rollup.l1-chain-config (custom L1)"; bad8=1; }
+    grep -q 'OP_BATCHER_DATA_AVAILABILITY_TYPE: ${BATCHER_DA_TYPE:-blobs}' "$b" || { no "compose.beacon.yaml: the batcher does not post blobs by default"; bad8=1; }
+    awk '/^  replica-node:/{p=1;next} /^  [a-z0-9-]+:/{p=0} p' "$b" | grep -q -- '--p2p.disable' || { no "compose.beacon.yaml: the replica op-node has p2p enabled"; bad8=1; }
+    for name in GETH_IMAGE LIGHTHOUSE_IMAGE GENESIS_GENERATOR_IMAGE; do grep -q "^$name=" "$root/versions.env" || { no "versions.env: $name (mode beacon) is missing"; bad8=1; }; done
+    grep -Eq -- '^ +- --supernode$' "$b" || { no "compose.beacon.yaml: the beacon node is not a supernode (cannot serve whole blobs after Fulu)"; bad8=1; }
+    [ "$bad8" -eq 0 ] && ok "compose.beacon.yaml: pinned L1 images, op-node on the beacon API, blobs by default, replica without p2p"
+  fi
 
   # 3. chain parameters
   ( set -a; . "$root/config/chain.env"; set +a
@@ -188,7 +210,14 @@ if [ "${1:-}" != "--no-selftest" ]; then
   mutate ".secrets not git-ignored"         "grep -v '^.secrets/' .gitignore > g && mv g .gitignore"
   mutate "a host port of the devnet"        "sed -i.bak -E 's/L2_HOST_PORT:-19545/L2_HOST_PORT:-9545/' scripts/lib.sh && rm scripts/lib.sh.bak"
   mutate "wrong chain id in the registry entry" "sed -i.bak -E 's/\"chainId\": 7410/\"chainId\": 741/' chain-registration/eip155-7410.json && rm chain-registration/eip155-7410.json.bak"
-  [ "$st" -eq 0 ] && echo "SELF-TEST: OK (14 mutations detected)" || echo "SELF-TEST: $st mutation(s) NOT detected"
+  mutate "beacon mode: op-node ignores the beacon" "sed -i.bak -E 's#- --l1.beacon=.*l1-bn:5052.*#- --l1.beacon.ignore#' compose.beacon.yaml && rm compose.beacon.yaml.bak"
+  mutate "beacon mode: batcher back on calldata" "sed -i.bak -E 's/BATCHER_DA_TYPE:-blobs/BATCHER_DA_TYPE:-calldata/' compose.beacon.yaml && rm compose.beacon.yaml.bak"
+  mutate "beacon mode: unpinned geth"       "sed -i.bak -E 's/^(GETH_IMAGE=[^@]+)@sha256:.*/\1/' versions.env && rm versions.env.bak"
+  mutate "beacon mode: literal image"       "sed -i.bak -E 's/image: \\\$\{LIGHTHOUSE_IMAGE\}/image: sigp\/lighthouse:latest/' compose.beacon.yaml && rm compose.beacon.yaml.bak"
+  mutate "beacon mode: beacon API on all interfaces" "sed -i.bak -E 's/\"127\.0\.0\.1:\\\$\{L1_BEACON_HOST_PORT\}:5052\"/\"\\\$\{L1_BEACON_HOST_PORT\}:5052\"/' compose.beacon.yaml && rm compose.beacon.yaml.bak"
+  mutate "beacon mode: replica with p2p"    "sed -i.bak -E 's/- --p2p.disable/- --p2p.no-discovery/' compose.beacon.yaml && rm compose.beacon.yaml.bak"
+  mutate "beacon mode: no supernode"        "sed -i.bak -E '/- --supernode/d' compose.beacon.yaml && rm compose.beacon.yaml.bak"
+  [ "$st" -eq 0 ] && echo "SELF-TEST: OK (21 mutations detected)" || echo "SELF-TEST: $st mutation(s) NOT detected"
   rc=$((rc + st))
 fi
 exit $(( rc > 0 ? 1 : 0 ))
