@@ -76,30 +76,44 @@ class GuardedSigner extends ethers.AbstractSigner {
   }
   async sendTransaction(tx) {
     const pop = await this.inner.populateTransaction(tx);
-    const worstCaseWei = await this.guard.before(pop);
+    const ticket = await this.guard.before(pop);
     const response = await this.inner.sendTransaction(pop);
-    this.guard.after(response, pop, worstCaseWei);
+    this.guard.after(response, pop, ticket);
     return response;
   }
 }
 
 class Guard {
   /// @param p { chain, provider, address, limits, keeper }
+  /// Before each transaction the keeper sets `label` (the action), `ref` (the message) and `cls`
+  /// (K.URGENT or K.DEFERRABLE: which rails apply; README "Work classes").
   constructor(p) {
     Object.assign(this, p);
     this.label = "tx";
     this.ref = null;
+    this.cls = K.DEFERRABLE;
     this.lastRefusal = null;
+    this.lastUrgentRefusal = null;
+  }
+
+  /// Set what the next transaction is for.
+  use(label, ref, cls) {
+    this.label = label;
+    this.ref = ref;
+    this.cls = cls === K.URGENT ? K.URGENT : K.DEFERRABLE;
   }
 
   async before(pop) {
     const { keeper, limits, chain } = this;
+    const cls = this.cls === K.URGENT ? K.URGENT : K.DEFERRABLE;
+    const urgent = cls === K.URGENT;
+    const priceCap = urgent ? limits.urgentMaxGasPriceWei : limits.maxGasPriceWei;
     const fee = await this.provider.getFeeData();
     const price = fee.gasPrice ?? pop.gasPrice ?? pop.maxFeePerGas;
     let cap = BigInt(pop.maxFeePerGas ?? pop.gasPrice ?? price);
-    // Never offer more than the cap, even when the network's price is below it right now.
-    if (limits.maxGasPriceWei > 0n && cap > limits.maxGasPriceWei && BigInt(price) <= limits.maxGasPriceWei) {
-      cap = limits.maxGasPriceWei;
+    // Never offer more than the class's cap, even when the network's price is below it right now.
+    if (priceCap > 0n && cap > priceCap && BigInt(price) <= priceCap) {
+      cap = priceCap;
       if (pop.maxFeePerGas !== null && pop.maxFeePerGas !== undefined) {
         pop.maxFeePerGas = cap;
         if (BigInt(pop.maxPriorityFeePerGas ?? 0n) > cap) pop.maxPriorityFeePerGas = cap;
@@ -107,28 +121,44 @@ class Guard {
     }
     const worstCaseWei = BigInt(pop.gasLimit) * cap;
     const balanceWei = await this.provider.getBalance(this.address);
+    const now = keeper.now();
+    const backlog = K.urgentBacklog(keeper.state.records, now);
+    const pendingUrgent = chain === "l1" ? backlog.l1 : backlog.l2;
+    // Deferrable work leaves alone what the pending urgent work needs.
+    const reserve = urgent ? 0n : K.reserveWei(pendingUrgent, limits.urgentReserveGas, price);
     const verdict = K.checkBudget({
-      limits, ledger: keeper.state.ledger, chain, now: keeper.now(), gasPriceWei: price, worstCaseWei, balanceWei,
+      limits, ledger: keeper.state.ledger, chain, now, gasPriceWei: price, worstCaseWei, balanceWei, cls,
+      reserveWei: reserve, reserveCount: pendingUrgent,
     });
     if (!verdict.ok) {
-      this.lastRefusal = { at: keeper.now(), reason: verdict.reason, action: this.label };
+      const refusal = { at: now, reason: verdict.reason, kind: verdict.kind, action: this.label, cls };
+      this.lastRefusal = refusal;
       keeper.state.counters.budgetRefusals += 1;
-      keeper.log(`REFUSED ${this.label}: ${verdict.reason}`);
+      if (urgent) {
+        this.lastUrgentRefusal = refusal;
+        keeper.state.counters.urgentRefusals += 1;
+        const oldest = backlog.oldest ? `, the oldest revoked ${backlog.oldest.ageSeconds} s ago (${backlog.oldest.recordId})` : "";
+        keeper.log(`URGENT HELD ${this.label} on ${chain.toUpperCase()}: ${verdict.reason}; ${pendingUrgent} revocation(s) waiting${oldest}`);
+      } else keeper.log(`REFUSED ${this.label}: ${verdict.reason}`);
       throw new K.BudgetError(verdict.reason);
     }
-    return worstCaseWei;
+    return { worstCaseWei, cls, overOrdinary: Boolean(verdict.overOrdinary), spentBefore: K.spentInWindow(keeper.state.ledger, chain, now) };
   }
 
-  after(response, pop, worstCaseWei) {
+  after(response, pop, ticket) {
     const { keeper } = this;
     // Test hook: a crash right after the broadcast, before anything about it is persisted.
     keeper.faultSync(`${this.chain}:${this.label}:broadcast`);
     keeper.state.ledger.push({
-      t: keeper.now(), chain: this.chain, action: this.label, ref: this.ref, hash: response.hash, nonce: Number(pop.nonce),
-      worstCaseWei: worstCaseWei.toString(), feeWei: null, gasUsed: null,
+      t: keeper.now(), chain: this.chain, action: this.label, cls: ticket.cls, overOrdinary: ticket.overOrdinary, ref: this.ref,
+      hash: response.hash, nonce: Number(pop.nonce), worstCaseWei: ticket.worstCaseWei.toString(), feeWei: null, gasUsed: null,
     });
+    if (ticket.overOrdinary) keeper.state.counters.urgentOverBudgetSends += 1;
     keeper.save(); // before the transaction is awaited: a crash now still knows what was sent
-    keeper.log(`sent ${this.label} on ${this.chain.toUpperCase()}: ${response.hash}`);
+    keeper.log(`sent ${this.label} on ${this.chain.toUpperCase()}${ticket.cls === K.URGENT ? " (urgent)" : ""}: ${response.hash}`);
+    if (ticket.overOrdinary) {
+      keeper.log(`URGENT OVER BUDGET on ${this.chain.toUpperCase()}: ${this.label} sent although the last 24 h (${K.formatUnits(ticket.spentBefore, 18)} ETH) plus this transaction (up to ${K.formatUnits(ticket.worstCaseWei, 18)} ETH) pass the ordinary daily limit of ${K.formatUnits(this.limits.maxSpendPerDayWei, 18)} ETH; emergency ceiling ${K.formatUnits(this.limits.urgentMaxSpendPerDayWei, 18)} ETH`);
+    }
   }
 }
 
@@ -416,7 +446,7 @@ class Keeper {
 
   async exportStale(head) {
     let sent = 0;
-    for (const [recordId, rec] of Object.entries(this.state.records)) {
+    for (const [recordId, rec] of K.urgentFirst(Object.entries(this.state.records), this.state.records)) {
       if (!rec.pending) continue;
       // Decide on the state at the safety level …
       const staleAtHead = await this.exporter.isStatusStale(recordId, { blockTag: head.number });
@@ -440,8 +470,9 @@ class Keeper {
         continue;
       }
       try {
-        this.guards.l2.label = "exportStatus";
-        this.guards.l2.ref = recordId;
+        // Urgent when Ethereum knows the record (README "Work classes").
+        rec.l1Known = Boolean(await this.mirror.isKnown(recordId));
+        this.guards.l2.use("exportStatus", recordId, rec.l1Known ? K.URGENT : K.DEFERRABLE);
         const tx = await this.exporter.exportStatus(recordId, this.statusGasLimit);
         rec.exportTx = tx.hash;
         this.save();
@@ -555,7 +586,7 @@ class Keeper {
     }
     let paused = null;
     let actions = 0;
-    for (const [recordId, msgs] of byRecord) {
+    for (const [recordId, msgs] of K.urgentFirst([...byRecord], st.records)) {
       const rec = st.records[recordId];
       if (!rec) continue;
       const open = msgs.filter((m) => m.stage !== "done" && m.stage !== "lost");
@@ -602,16 +633,23 @@ class Keeper {
       this.save();
       return 0;
     }
+    // Urgent only while Ethereum knows the record (re-read every pass: a record relayed later
+    // makes its revocation urgent from the next pass on).
+    const rec = this.state.records[m.recordId];
+    const l1Known = Boolean(await this.mirror.isKnown(m.recordId));
+    if (rec) rec.l1Known = l1Known;
+    m.cls = K.workClass(m, { l1Known });
     if (paused) {
       m.blocker = "the L1 messenger is paused: nothing can be sent";
       return 0;
     }
-    return this.driveL1(m, key, () => this.markDone(m, "l1"));
+    return this.driveL1(m, key, () => this.markDone(m, "l1"), m.cls);
   }
 
   /// The L1 part of carrying one message (an export message or a burn report): plan with the
-  /// transport, act when allowed (grace periods, budget rails, one transaction in flight).
-  async driveL1(m, key, onDone) {
+  /// transport, act when allowed (grace periods, budget rails of the message's class `cls`, one
+  /// transaction in flight).
+  async driveL1(m, key, onDone, cls = K.DEFERRABLE) {
     const cfg = this.cfg;
     if (this.now() < m.nextAttemptAt) return 0;
     // The L2 transaction must still be where it was.
@@ -653,8 +691,7 @@ class Keeper {
         break;
       }
       const attempt = m.attempts[action] || 0;
-      this.guards.l1.label = action;
-      this.guards.l1.ref = key;
+      this.guards.l1.use(action, key, cls);
       try {
         const result = await this.transport.execute(m, action, { attempt });
         for (const t of result.txs) m.txs.push({ ...t, at: Math.floor(now) });
@@ -703,8 +740,7 @@ class Keeper {
     if ((await this.l2Edm.lastReportedBurned()) >= total) return 0;
     if (await this.inFlight("l2")) return 0;
     try {
-      this.guards.l2.label = "reportBurned";
-      this.guards.l2.ref = K.messageKey(BURN, total);
+      this.guards.l2.use("reportBurned", K.messageKey(BURN, total), K.DEFERRABLE);
       const tx = await this.l2Edm.reportBurned(this.cfg.burnReportGasLimit);
       const receipt = await this.waitFor(tx);
       if (receipt.status !== 1) throw new Error(`reportBurned ${tx.hash} reverted`);
@@ -766,7 +802,7 @@ class Keeper {
           }
         }
         this.log(`burn report of ${RL.formatUnits(m.nonce, 18)} EDM is on L1 (ledger ${await this.ledger.getAddress()}, L1 gas ${m.l1GasUsed || 0})`);
-      });
+      }, K.DEFERRABLE);
     } catch (e) {
       if (e && e.simulatedCrash) throw e;
       m.lastError = this.err(e);
@@ -835,6 +871,7 @@ class Keeper {
       const [mirrorStatus, mirrorKnown, mirrorNonce] = [
         Number(await this.mirror.storedStatusOf(recordId)), await this.mirror.isKnown(recordId), await this.mirror.lastNonce(recordId),
       ];
+      rec.l1Known = Boolean(mirrorKnown);
       const tracked = Object.values(st.messages).some(
         (m) => m.recordId === recordId && m.status === K.REVOKED && trackedBefore.has(K.messageKey(m.recordId, m.nonce)) &&
           [...K.ACTIVE_STAGES, "done"].includes(m.stage)
@@ -927,10 +964,12 @@ class Keeper {
     this.live.l1 = {
       ...this.live.l1, latest: await this.l1.getBlockNumber(), gasPriceWei: fee1.gasPrice,
       balanceWei: await this.l1.getBalance(this.signerL1.address), lastRefusal: this.guards.l1.lastRefusal,
+      lastUrgentRefusal: this.guards.l1.lastUrgentRefusal,
     };
     this.live.l2 = {
       latest: await this.l2.getBlockNumber(), head: head ? head.number : null, gasPriceWei: fee2.gasPrice,
       balanceWei: await this.l2.getBalance(this.signerL2.address), lastRefusal: this.guards.l2.lastRefusal,
+      lastUrgentRefusal: this.guards.l2.lastUrgentRefusal,
     };
   }
 
@@ -1117,6 +1156,7 @@ async function main() {
     log(`safety level ${cfg.safety}; L1 leg: ${JSON.stringify(keeper.transportInfo)}`);
     log(`state ${cfg.stateFile}${keeper.state.checkpoint ? ` (resuming after L2 block ${keeper.state.checkpoint.block})` : " (new)"}; status ${cfg.statusFile}`);
     log(`rails: L1 ≤ ${cfg.maxL1GasPriceGwei} gwei, ≤ ${cfg.maxL1SpendPerDayEth} ETH/24 h, alarm below ${cfg.minL1BalanceEth} ETH; L2 ≤ ${cfg.maxL2GasPriceGwei} gwei, ≤ ${cfg.maxL2SpendPerDayEth} ETH/24 h, alarm below ${cfg.minL2BalanceEth} ETH`);
+    log(`urgent rails (revocations): L1 ≤ ${cfg.maxL1UrgentGasPriceGwei} gwei, emergency ceiling ${cfg.maxL1UrgentSpendPerDayEth} ETH/24 h, reserve ${cfg.l1UrgentReserveGas} gas per pending revocation; L2 ≤ ${cfg.maxL2UrgentGasPriceGwei} gwei, ceiling ${cfg.maxL2UrgentSpendPerDayEth} ETH/24 h, reserve ${cfg.l2UrgentReserveGas} gas (0 = off)`);
     if (cfg.httpPort && !cfg.once) {
       server = await startHttp(keeper, { port: cfg.httpPort, host: cfg.httpHost });
       log(`health on http://${cfg.httpHost}:${cfg.httpPort}/healthz /status /metrics`);

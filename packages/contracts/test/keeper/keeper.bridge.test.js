@@ -214,6 +214,98 @@ describe("keeper: wave-8 duties (storedStatusOf, EDM burn reports, bridge alerts
     });
   });
 
+  describe("work classes: revocations before burn reports, and a reserve for them", function () {
+    async function buyback(b, n = 1, edsd = 1000, edm = 4000) {
+      await b.reserve.connect(b.operator).openBuyback(u(edsd), b.offRamp.address, id(`keeper.classes.buyback.${n}`));
+      await b.reserve.connect(b.operator).closeBuyback(n, e(edm), id(`keeper.classes.fills.${n}`));
+    }
+    /// A record VALID on both sides, revoked on L2, its status exported by somebody else (not relayed).
+    async function revokedAndExported(x, tag) {
+      const recordId = await passClaim(x, { subject: id(`keeper.classes.${tag}`), factHash: id(`keeper.classes.${tag}.fact`) });
+      const index = await x.l2Messenger.sentCount();
+      await x.exporter.exportRecord(recordId, x.MIN_RECORD_GAS);
+      await x.relay(index);
+      await revoke(x, recordId);
+      await x.exporter.exportStatus(recordId, 250000);
+      return recordId;
+    }
+    const later = async (w, seconds) => {
+      await network.provider.send("evm_increaseTime", [seconds]);
+      await mine(1);
+      await w.sync();
+    };
+
+    it("in one pass the revocation's L1 steps are sent before the burn report's", async function () {
+      const f = await loadFixture(deployAll);
+      const { x, b } = f;
+      const recordId = await revokedAndExported(x, "order");
+      await buyback(b, 1);
+      await b.l2Edm.connect(b.stranger).reportBurned(400000);
+      const { keeper, w } = await start(f, { env: { EDMA_KEEPER_FOREIGN_GRACE_SECONDS: "0" } });
+      await w.sync();
+      await keeper.tick();
+      expect(await x.mirror.storedStatusOf(recordId)).to.equal(RecordStatus.REVOKED);
+      expect(await b.ledger.burnedOnL2()).to.equal(e(4000));
+      // The ledger lists the transactions in the order they were sent.
+      expect(keeper.state.ledger.map((l) => `${l.chain}:${l.action}:${l.cls}`)).to.deep.equal([
+        "l1:prove:urgent", "l1:finalize:urgent", "l1:prove:deferrable", "l1:finalize:deferrable",
+      ]);
+      const status = Object.values(keeper.state.messages).find((m) => m.recordId === recordId.toLowerCase() && m.kind === "status");
+      expect(status.cls).to.equal("urgent");
+    });
+
+    it("a burn report does not use the daily budget a pending revocation needs; it goes once the revocation is delivered", async function () {
+      const f = await loadFixture(deployAll);
+      const { x, b } = f;
+      const recordId = await revokedAndExported(x, "reserve");
+      // The revocation's message is somebody else's: the keeper leaves it to its sender for an hour,
+      // and keeps a reserve for it meanwhile — here 10^12 gas a revocation, far above the 1 ETH day.
+      const { keeper, w } = await start(f, { env: { EDMA_KEEPER_REPORT_BURNS: "1", EDMA_KEEPER_FOREIGN_GRACE_SECONDS: "3600", EDMA_KEEPER_L1_URGENT_RESERVE_GAS: "1000000000000" } });
+      await buyback(b, 1);
+      await runToEnd(w, keeper, 3);
+      expect(await b.l2Edm.lastReportedBurned()).to.equal(e(4000)); // the L2 step went (nothing urgent pending on L2)
+      expect(await b.ledger.burnedOnL2()).to.equal(0n);
+      const [report] = Object.values(keeper.state.burns);
+      expect(report.blocker).to.match(/^budget: L1 spend in the last 24 h is 0 ETH; this deferrable transaction could add [\d.]+, and [\d.]+ ETH are reserved for 1 pending revocation\(s\): together they pass the daily limit of 1 ETH$/);
+      expect(keeper.state.ledger.filter((l) => l.chain === "l1")).to.deep.equal([]);
+      const h = keeper.health();
+      expect(h.budget.l1.urgent.pending).to.equal(1);
+      expect(Number(h.budget.l1.urgent.reserveEth)).to.be.greaterThan(1);
+      expect(K.renderMetrics(h)).to.match(/edma_keeper_urgent_reserve_ether\{chain="l1"\} [1-9]/);
+
+      // The grace period is over: the keeper delivers the revocation itself; the reserve is free; the report follows.
+      // (The grace is per step: an hour before the proof, another before the finalize.)
+      await later(w, 3601);
+      await runToEnd(w, keeper, 2);
+      expect(await b.ledger.burnedOnL2()).to.equal(0n); // proven, not yet delivered: still reserved
+      await later(w, 3601);
+      await runToEnd(w, keeper);
+      expect(await x.mirror.storedStatusOf(recordId)).to.equal(RecordStatus.REVOKED);
+      expect(await b.ledger.burnedOnL2()).to.equal(e(4000));
+      expect(keeper.state.ledger.filter((l) => l.chain === "l1").map((l) => `${l.action}:${l.cls}`)).to.deep.equal([
+        "prove:urgent", "finalize:urgent", "prove:deferrable", "finalize:deferrable",
+      ]);
+      expect(keeper.health().budget.l1.urgent).to.deep.include({ pending: 0, reserveWei: "0" });
+    });
+
+    it("a burn report does not use the balance a pending revocation needs", async function () {
+      const f = await loadFixture(deployAll);
+      const { x, b } = f;
+      await revokedAndExported(x, "balance");
+      // Daily rails off (and with them the emergency ceiling); a reserve far above any balance.
+      const { keeper, w } = await start(f, { env: {
+        EDMA_KEEPER_REPORT_BURNS: "1", EDMA_KEEPER_FOREIGN_GRACE_SECONDS: "3600", EDMA_KEEPER_MAX_L1_SPEND_PER_DAY_ETH: "0",
+        EDMA_KEEPER_L1_URGENT_RESERVE_GAS: "1000000000000000",
+      } });
+      await buyback(b, 1);
+      await runToEnd(w, keeper, 3);
+      const [report] = Object.values(keeper.state.burns);
+      expect(report.blocker).to.match(/^budget: L1 balance [\d.]+ ETH cannot cover this deferrable transaction of up to [\d.]+ ETH while [\d.]+ ETH are reserved for 1 pending revocation\(s\)$/);
+      expect(keeper.state.ledger.filter((l) => l.chain === "l1")).to.deep.equal([]);
+      expect(keeper.health().budget.l1.urgent.emergencyCeilingPerDayEth).to.equal("0");
+    });
+  });
+
   describe("bridge alerts", function () {
     it("an EDSD withdrawal that failed on L1 raises an alert until it is replayed", async function () {
       const f = await loadFixture(deployAll);

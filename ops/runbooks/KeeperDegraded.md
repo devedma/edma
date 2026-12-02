@@ -19,7 +19,9 @@ Then follow the reason:
 
 | `problems` says | alert that also fires | page |
 | --- | --- | --- |
-| refusing to send on L1 / L2 (gas price above the cap, daily limit used up) | `KeeperBudgetRefusing` (after 1 h) | `KeeperBudgetRefusing.md` |
+| URGENT: N revocation(s) waiting …; held on L1 / L2 (urgent gas price cap, emergency ceiling, balance) | `KeeperUrgentHeld` (after 10 min) | `KeeperUrgentHeld.md` |
+| URGENT spending … went beyond the ordinary daily limit | `KeeperUrgentOverBudget` | `KeeperUrgentOverBudget.md` |
+| refusing to send on L1 / L2 (gas price above the ordinary cap, daily limit used up: deferrable work) | `KeeperBudgetRefusing` (after 1 h) | `KeeperBudgetRefusing.md` |
 | balance below the alarm level | `KeeperBalanceLow` | `KeeperBalanceLow.md` |
 | the L1 messenger is paused | — | `emergency-l1-messenger-paused.md` |
 | a bridge withdrawal FAILED in the messenger (`bridge_message_failed`) | `KeeperBridgeAlert` | `KeeperBridgeAlert.md` |

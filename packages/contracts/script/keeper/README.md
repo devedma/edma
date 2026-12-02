@@ -136,9 +136,9 @@ keeper per state file; two keepers need two files). Contents, version 1:
 | --- | --- |
 | `identity` | chain ids, exporter, gate, mirror. A state file is refused for any other deployment |
 | `checkpoint` | `{ block, hash }` of the last L2 block processed |
-| `records` | per exported record: first export, whether L1 can have seen it VALID, revocation block and time, whether an export is awaited, when it became effective on L1 |
+| `records` | per exported record: first export, whether L1 can have seen it VALID, revocation block and time, whether an export is awaited, when it became effective on L1, whether the mirror knows it (`l1Known`, last read) |
 | `messages` | per `recordId:nonce`: kind, status carried, sender, L2 transaction and block hash, **stage**, what it waits for, attempts per action, next attempt time, the L1 transactions sent for it and their gas |
-| `ledger` | every transaction sent in the last 8 days: chain, action, hash, worst-case cost, fee paid |
+| `ledger` | every transaction sent in the last 8 days: chain, action, class (`urgent` / `deferrable`), whether it went beyond the ordinary daily limit (`overOrdinary`), hash, worst-case cost, fee paid |
 | `totals`, `counters` | cumulative gas, fees, transactions, exports, deliveries, errors, refusals, reorganisations, sweeps |
 | `sweep` | result of the last reconciliation |
 
@@ -156,25 +156,104 @@ gets a larger gas buffer on top of the estimate with every attempt: 25 %, 50 %, 
 
 ### Budget rails
 
+Ordinary rails. Since the work classes (next section) they hold **deferrable** work only; the
+daily limit counts everything the key spent, urgent work included.
+
 | rail | default | effect |
 | --- | --- | --- |
-| `maxL1GasPriceGwei` | 100 | above it nothing is sent on L1; below it the keeper still never offers more than the cap as `maxFeePerGas` |
-| `maxL1SpendPerDayEth` | 1.0 (0.5 before the Amsterdam re-sizing) | a transaction whose worst case (gas limit × fee cap) would take the last 24 hours over the limit is not sent |
+| `maxL1GasPriceGwei` | 100 | above it no deferrable transaction is sent on L1; below it the keeper still never offers more than the cap as `maxFeePerGas` |
+| `maxL1SpendPerDayEth` | 1.0 (0.5 before the Amsterdam re-sizing) | a deferrable transaction whose worst case (gas limit × fee cap), plus the reserve for pending revocations, would take the last 24 hours over the limit is not sent |
 | `minL1BalanceEth` | 0.4 (was 0.2) | alarm only (health `degraded`, `edma_keeper_balance_low`) |
-| `maxL2GasPriceGwei`, `maxL2SpendPerDayEth`, `minL2BalanceEth` | 10, 0.05, 0.01 | the same for the export on L2 |
+| `maxL2GasPriceGwei`, `maxL2SpendPerDayEth`, `minL2BalanceEth` | 10, 0.05, 0.01 | the same on L2 |
 
 The rails sit in the signer the keeper hands to the relayer's functions, so no transaction can
-bypass them. A refusal is logged (`REFUSED finalize: …`), counted, shown as the message's
-`blocker` and as `budget.l1.refusing` / `reason` in health; the revocation stays queued.
-A value of 0 switches a rail off. The daily limit is conservative: a finalize of a status
-message reserves its gas limit (≈ 738,000 on the devnet) and uses ≈ 187,000. **On Ethereum after
-the Amsterdam fork** (Sepolia since 6 Oct 2026) a revocation took prove 565,082 + finalize
-437,043 ≈ 1.0 M L1 gas and a burn report 535,794 + 645,214 ≈ 1.18 M (`testnet/README.md` §8.0),
-about twice the earlier figures, and the floors the keeper's messages carry were raised (status
-250,000, burn report 400,000; spec D-27), which raises the finalize gas limits it reserves. The
-defaults were doubled accordingly (1.0 ETH a day, alarm below 0.4 ETH): at the 100 gwei cap that
-still holds back revocations after about three to four a day while the reservations stand;
-size the rail for the expected volume at the expected price.
+bypass them. A refusal is logged (`REFUSED finalize: …`, `URGENT HELD prove on L1: …`), counted,
+shown as the message's `blocker` and as `budget.<chain>.refusing` / `reason` (ordinary rails) or
+`budget.<chain>.urgent.held` / `reason` (urgent rails) in health; the work stays queued. A value
+of 0 switches a rail off. The daily limit is conservative: a finalize reserves its gas limit
+until its receipt is read (≈ 738,000 on the devnet, ≈ 986,000 for a status message at the
+Amsterdam floors) and uses far less. **On Ethereum after the Amsterdam fork** (Sepolia since 6 Oct
+2026) a revocation took prove 565,082 + finalize 437,043 = 1,002,125 L1 gas and a burn report
+535,794 + 645,214 = 1,181,008 (`testnet/README.md` §8.0, §8.1), about twice the earlier figures;
+the defaults were doubled accordingly (1.0 ETH a day, alarm below 0.4 ETH). At the 100 gwei cap a
+revocation with its burn report (2.18 M gas, 0.22 ETH) fits the 1.0 ETH day about four times; under
+a single daily rail the fifth revocation of the day would have waited. That is why revocations
+now have rails of their own.
+
+### Work classes: urgent revocations, deferrable everything else
+
+| class | what | rails |
+| --- | --- | --- |
+| **urgent** | a revocation of a record that **Ethereum knows** (the mirror holds it: `PoVMirror.isKnown`): its `exportStatus` on L2 and the prove / resolve / finalize / replay of its REVOKED message on L1 | its own gas price cap (`maxL1UrgentGasPriceGwei`) and the **emergency ceiling** (`maxL1UrgentSpendPerDayEth`); the balance. **Never held by the ordinary daily limit** |
+| **deferrable** | burn reports (`reportBurned` on L2, its L1 steps), and a revocation of a record Ethereum never received | the ordinary rails above, and it must leave the **reserve** of the pending urgent work alone |
+
+- **Why "Ethereum knows" is part of it.** A record the mirror never received reads not-valid on L1,
+  so carrying its revocation protects nobody; and records can be made, exported and revoked with
+  L2 gas only, so without this condition anybody able to do that could make the keeper spend up to
+  the emergency ceiling instead of the ordinary limit. Such a revocation is still carried, as
+  deferrable work. The keeper reads `isKnown` before each export and at every pass for a tracked
+  message: when the record is relayed to L1 later, its revocation is urgent from the next pass on
+  (test "a revocation of a record Ethereum never received is deferrable …").
+- **Order.** Every pass handles urgent work first: the exports on L2 before `reportBurned`, the L1
+  steps of revocations before those of burn reports, records known on L1 first and the oldest
+  revocation first. With one transaction in flight per key, a burn report can delay a revocation
+  that becomes actionable while the report's transaction is pending by one transaction at most.
+- **Urgent beyond the ordinary budget: an alarm, not a stop.** An urgent transaction that takes the
+  last 24 hours past `maxL1SpendPerDayEth` is sent; its ledger entry is marked `overOrdinary`, the
+  log says `URGENT OVER BUDGET on L1: …`, health turns `degraded` with "URGENT spending on L1 went
+  beyond the ordinary daily limit …", and `edma_keeper_urgent_over_budget{chain}` is 1 for 24 hours
+  (alert `KeeperUrgentOverBudget`). Deferrable work waits until the day has room again.
+- **The emergency ceiling** is a hard stop for everything the key spends in 24 hours, against a
+  runaway loop (a message retried without end, a bug); it is not a budget. Reached, revocations wait:
+  `URGENT HELD …` in the log, "URGENT: N revocation(s) waiting, the oldest revoked S s ago; held on
+  L1: …" in health, `edma_keeper_urgent_held{chain,reason="ceiling"}` 1 (alert `KeeperUrgentHeld`,
+  critical). It does not protect against a stolen key: that is what keeping the key's balance
+  modest does.
+- **Gas price.** Urgent work may pay up to `maxL1UrgentGasPriceGwei` and never offers more as
+  `maxFeePerGas`. Above it, revocations wait and the keeper alarms as for the ceiling, with
+  `reason="gas_price"`, the number waiting and the age of the oldest
+  (`edma_keeper_urgent_pending`, `edma_keeper_urgent_oldest_age_seconds`).
+- **Reserve.** A deferrable transaction is sent only if the daily limit and the balance still hold
+  `reserve = (pending urgent items) × l1UrgentReserveGas × current gas price` after it. Pending
+  urgent items on L1 are the revocations not yet effective there (counted from the revocation on
+  L2, before the export, so a report cannot slip in between); on L2 the records awaiting their
+  `exportStatus` (`l2UrgentReserveGas`). The full amount is reserved per revocation whatever its
+  stage (a conservative choice). Shown as `budget.<chain>.urgent.reserveEth` and
+  `edma_keeper_urgent_reserve_ether`.
+- **Restart.** The class and the `overOrdinary` mark are in each ledger entry of the state file, so
+  the urgent spend, the over-budget flag and the ceiling count survive a restart (test "… the flag
+  survives a restart for 24 hours"). Ledger entries written before the classes count as deferrable.
+
+| option | default | derivation |
+| --- | --- | --- |
+| `maxL1UrgentGasPriceGwei` | 500 (never below `maxL1GasPriceGwei`) | 5 × the ordinary cap: a revocation then costs 1,002,125 gas × 500 gwei ≈ 0.50 ETH |
+| `maxL1UrgentSpendPerDayEth` | 5.0 (never below `maxL1SpendPerDayEth`) | 5 × the ordinary day: ≈ 49 revocations a day at 100 gwei, ≈ 9 at the 500 gwei urgent cap — a mass revocation in the hundreds at the low prices Sepolia shows, and a bounded loss if something loops |
+| `l1UrgentReserveGas` | 1,100,000 | one revocation on Amsterdam (1,002,125 gas) + 10 % |
+| `maxL2UrgentGasPriceGwei`, `maxL2UrgentSpendPerDayEth` | 100, 0.5 | 10 × the ordinary L2 rails (an `exportStatus` is ≈ 209,075 L2 gas + its L1 data fee) |
+| `l2UrgentReserveGas` | 250,000 | one `exportStatus` (209,075) + 20 % (the L1 data fee is not in it) |
+
+Left unset, an urgent value is the default above, raised to the ordinary value when that is higher,
+and off (0) when the ordinary rail is off; given explicitly it must be 0 (off) or at least the
+ordinary value (the keeper refuses to start otherwise): urgent work never meets a tighter rail than
+deferrable work.
+
+**What each setting sustains**, in revocations a day (1,002,125 L1 gas each; burn reports
+1,181,008): limit ÷ cost, rounded down; in practice up to one fewer, because the last transaction
+is checked at its gas limit × fee cap before its receipt shows what it used:
+
+| setting | at 1 gwei | at 10 gwei | at 100 gwei | at 500 gwei |
+| --- | ---: | ---: | ---: | ---: |
+| cost of one revocation | 0.0010 ETH | 0.010 ETH | 0.100 ETH | 0.501 ETH |
+| ordinary day `maxL1SpendPerDayEth` 1.0 — burn reports (deferrable) | 846 | 84 | 8 | (above the 100 gwei cap) |
+| ordinary day 1.0 — revocations, if they were held by it (before this change) | 997 | 99 | 9 (4 with a burn report each) | — |
+| emergency ceiling `maxL1UrgentSpendPerDayEth` 5.0 — revocations | 4,989 | 498 | 49 | 9 |
+| reserve: pending revocations that hold back all deferrable work of a fresh 1.0 ETH day (1,100,000 gas each) | 909 | 90 | 9 | — |
+| balance at the 0.4 ETH alarm level | 399 | 39 | 3 | 0 |
+
+On L2, the ordinary 0.05 ETH day carries ≈ 23 exports at the 10 gwei cap and the 0.5 ETH ceiling
+≈ 239 at 10 gwei, ≈ 23 at the 100 gwei urgent cap (EDMA L2's price is far below a gwei).
+The real limit in a mass revocation is usually the **key's balance**: fund it for the volume
+("Funding" below), and treat `KeeperUrgentOverBudget` as the prompt to check the balance.
 
 ### When a revocation counts as delivered
 
@@ -349,7 +428,10 @@ must not contain keys (it is refused if it does).
 | `EDMA_KEEPER_SWEEP_SECONDS` | `sweepIntervalSeconds` | 3600 | reconciliation interval; 0 = only with `--sweep` |
 | `EDMA_KEEPER_FOREIGN_GRACE_SECONDS` | `foreignGraceSeconds` | 600 | how long somebody else's message is left to its sender's keeper, per step |
 | `EDMA_KEEPER_RESOLVE_GAMES`, `EDMA_KEEPER_RESOLVE_GRACE_SECONDS` | `resolveGames`, `resolveGraceSeconds` | true, 120 | resolve a game whose clock has run out if nobody did within the grace period (0 on the devnet, where no challenger runs) |
-| `EDMA_KEEPER_MAX_L1_GAS_PRICE_GWEI`, `_MAX_L1_SPEND_PER_DAY_ETH`, `_MIN_L1_BALANCE_ETH` and the three `…L2…` | see "Budget rails" | | |
+| `EDMA_KEEPER_MAX_L1_GAS_PRICE_GWEI`, `_MAX_L1_SPEND_PER_DAY_ETH`, `_MIN_L1_BALANCE_ETH` and the three `…L2…` | `maxL1GasPriceGwei`, `maxL1SpendPerDayEth`, `minL1BalanceEth`, `maxL2…`, `minL2…` | 100, 1.0, 0.4; 10, 0.05, 0.01 | the ordinary rails: see "Budget rails" |
+| `EDMA_KEEPER_MAX_L1_URGENT_GAS_PRICE_GWEI`, `_MAX_L1_URGENT_SPEND_PER_DAY_ETH` | `maxL1UrgentGasPriceGwei`, `maxL1UrgentSpendPerDayEth` | 500, 5.0 (never below the ordinary value; 0 = off) | the gas price cap and the emergency ceiling of urgent work (revocations): see "Work classes" |
+| `EDMA_KEEPER_L1_URGENT_RESERVE_GAS` | `l1UrgentReserveGas` | 1100000 | L1 gas held back from deferrable work per revocation not yet on L1 (0 = no reserve) |
+| `EDMA_KEEPER_MAX_L2_URGENT_GAS_PRICE_GWEI`, `_MAX_L2_URGENT_SPEND_PER_DAY_ETH`, `_L2_URGENT_RESERVE_GAS` | `maxL2UrgentGasPriceGwei`, `maxL2UrgentSpendPerDayEth`, `l2UrgentReserveGas` | 100, 0.5, 250000 | the same for the `exportStatus` of a revocation on L2 |
 | `EDMA_KEEPER_GAS_BUFFER_PERCENT`, `_MAX_GAS_BUFFER_PERCENT` | `gasBufferPercent`, `maxGasBufferPercent` | 25, 400 | buffer on the gas estimate of finalize and replay; the cap for replays |
 | `EDMA_KEEPER_BACKOFF_BASE_SECONDS`, `_BACKOFF_MAX_SECONDS`, `_TX_TIMEOUT_SECONDS` | | 15, 3600, 300 | retries |
 | `EDMA_KEEPER_STATUS_GAS_LIMIT` | `statusGasLimit` | the exporter's `MIN_STATUS_GAS_LIMIT` (250,000 since the Amsterdam re-sizing) | `minGasLimit` of the status message |
@@ -374,8 +456,12 @@ sender of its key's transactions.
 
 **Funding.** Per revocation about 0.43 M L1 gas before Amsterdam, about 1.0 M on Ethereum after it (§ Budget rails), 0.62 M if the keeper resolves the game on the older contracts (table
 above), and one L2 transaction of about 0.21 M L2 gas. Keep `minL1BalanceEth` at a few days of the expected volume at
-the gas price cap, and `maxL1SpendPerDayEth` at what a bad day may cost: a mass revocation is
-then spread over days instead of emptying the key. On the devnet account 18 is pre-funded on
+the gas price cap, and `maxL1SpendPerDayEth` at what a normal day of burn reports and revocations
+may cost. A mass revocation is **not** spread over days by that limit any more: revocations go
+on up to the emergency ceiling (`maxL1UrgentSpendPerDayEth`, 5.0 ETH a day by default) or until
+the balance cannot pay the next transaction. Hold enough for the revocations you must be able to
+carry in a day at the urgent price cap (about 0.1 ETH each at 100 gwei), and keep the balance
+modest otherwise: it is all a stolen key can lose. On the devnet account 18 is pre-funded on
 both chains.
 
 **Monitoring.** `GET /healthz` → `{status, failing, problems}`: 200 for `ok` and `degraded`, 503
@@ -392,7 +478,9 @@ Alerts worth setting:
 | keeper down | `up == 0`, or `edma_keeper_status == 2`, or `time() - edma_keeper_last_tick_timestamp_seconds > 300` | no passes: revocations are not travelling |
 | revocation stuck | `edma_keeper_oldest_pending_revocation_age_seconds` above the network's withdrawal path plus a margin (devnet: 10 minutes; public network: the delays above + 6 hours) | proposer down, L1 paused, budget exhausted, or the keeper cannot send |
 | export stuck | `edma_keeper_records_awaiting_export > 0` for 15 minutes | the L2 leg fails: L2 balance, L2 rail, RPC |
-| refusing | `edma_keeper_budget_refusing == 1` for more than an hour | gas price above the cap, or the daily limit is used up while work is queued |
+| refusing | `edma_keeper_budget_refusing == 1` for more than an hour | gas price above the ordinary cap, or the daily limit is used up: deferrable work (burn reports) waits |
+| revocations held (`KeeperUrgentHeld`, critical) | `edma_keeper_urgent_held{chain,reason} == 1` for 10 minutes (`reason` `gas_price`, `ceiling`, `balance`; 1 only while urgent work is pending) | revocations wait: price above the urgent cap, emergency ceiling reached, or no balance; `edma_keeper_urgent_pending`, `edma_keeper_urgent_oldest_age_seconds` say how many and how old |
+| urgent over budget (`KeeperUrgentOverBudget`) | `edma_keeper_urgent_over_budget == 1` | revocations took the last 24 hours beyond the ordinary daily limit; the keeper keeps sending them; check they are real and the key is funded |
 | low balance | `edma_keeper_balance_low == 1` | fund the key |
 | L1 paused | `edma_keeper_l1_paused == 1` | the rollup is paused: no revocation can reach L1; consumers should be told |
 | drift | `edma_keeper_sweep_drift{kind="inconsistent"} > 0`; `{kind="stale_unsent"}` or `{kind="undelivered"}` > 0 in two consecutive sweeps | the mirror disagrees with the gate in a way the keeper did not repair |
@@ -438,8 +526,10 @@ The code makes the question answerable, it does not answer it. What the decision
 - **What is promised.** "A keeper for revocations is a condition for mainnet" (spec §15, O-20).
   A promise to L1 consumers needs a number: the withdrawal path of the deployed network plus
   the alert thresholds above, and a statement of what happens during a pause.
-- **Budget policy.** What the daily limit is, who is paged when it holds revocations back, and
-  whether a mass revocation may exceed it by hand.
+- **Budget policy.** Since the work classes a revocation is no longer held by the daily limit
+  (spec D-28): what is left to decide is the emergency ceiling and the urgent gas price cap (the
+  defaults are sized above), how much the key holds, and who is paged by `KeeperUrgentHeld` and
+  `KeeperUrgentOverBudget`.
 
 ## Tests
 
@@ -452,7 +542,9 @@ scripts/docker-hardhat.sh --only "src test script" -- test test/keeper/keeper.li
 BurnReserve and two pairs of mock messengers / StandardBridges): a superseded record whose
 `statusOf` already reads REVOKED still gets its revocation proven and finalized; the sweep reads
 `storedStatusOf`; a buyback → `reportBurned` → ledger on L1, a second buyback, reports sent by
-somebody else (only the highest is driven), the L2 spend rail stopping a report; a USDvf
+somebody else (only the highest is driven), the L2 spend rail stopping a report; work classes:
+in one pass a revocation's L1 steps go before a burn report's, and a burn report leaves the
+daily budget and the balance that a pending revocation needs (the reserve); a USDvf
 withdrawal that fails on L1 while L1EDSD is paused raises an alert that clears after the replay;
 L1EDSD supply above the escrow is a failing alert; the pure helpers.
 
@@ -466,7 +558,10 @@ survives a simulated crash). Covered there: one export and a REVOKED mirror; a r
 exported; a record first exported already revoked; a flood of exports; a kill at seven points
 (including right after a broadcast, before anything is saved); a lost state file; two keepers
 taking turns, truly concurrent, and one taking over after the grace period; somebody else's
-proof; three reorganisation cases; every budget rail; the L1 pause; replay with more gas after
+proof; three reorganisation cases; every budget rail, including the work classes (separate
+urgent and ordinary gas price caps, a revocation passing the ordinary daily limit with its alarm
+and the flag surviving a restart, the emergency ceiling stopping it, a revocation of a record not
+on L1 being deferrable until the record arrives, the same on L2); the L1 pause; replay with more gas after
 a failed replay; an RPC failure; game resolution; the sweep; the status file and the HTTP
 endpoint; secrets.
 

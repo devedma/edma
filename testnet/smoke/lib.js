@@ -143,13 +143,15 @@ async function safeExec(label, safeAddress, calls, signers, executor, chainId, l
   return receipt;
 }
 
-/// The same calls as a Safe Transaction Builder batch (what a human signs on the real launch).
+/// The same calls as a Safe Transaction Builder batch (what a human signs on the real launch):
+/// built, checksummed and validated by the operator tools' module (packages/contracts/script/ops/
+/// lib/txbuilder.js, the app's import rules and checksum, offline).
+function txbuilder() { return require("/contracts/script/ops/lib/txbuilder.js"); }
 function txBuilderJson(name, chainId, safeAddress, calls) {
-  return {
-    version: "1.0", chainId: String(chainId), createdAt: Date.now(),
-    meta: { name, description: "Prepared by edma-contracts/testnet (rehearsal). Review every call before signing.", createdFromSafeAddress: safeAddress },
-    transactions: calls.map((c) => ({ to: c.to, value: String(c.value || 0), data: c.data, contractMethod: null, contractInputsValues: null })),
-  };
+  return txbuilder().buildBatchFile({
+    name, description: "Prepared by edma-contracts/testnet (rehearsal). Review every call before signing.",
+    chainId, safe: safeAddress, calls,
+  });
 }
 
 /// Throw-away signers of the smoke test (the energy attestors, the sixteen signers of the max
@@ -175,6 +177,6 @@ function writeJson(path, data) {
 }
 
 module.exports = {
-  ethers, context, sleep, waitFor, send, opNode, PREDEPLOYS, SAFE, SAFE_ABI, safeExec, txBuilderJson,
+  ethers, context, sleep, waitFor, send, opNode, PREDEPLOYS, SAFE, SAFE_ABI, safeExec, txBuilderJson, txbuilder,
   readJson, writeJson, readEnvFile, extraWallet, eventsOf, L2_CHAIN_ID,
 };

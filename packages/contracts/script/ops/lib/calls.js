@@ -6,6 +6,7 @@ const fs = require("fs");
 const path = require("path");
 const { ethers } = require("ethers");
 const { same, short, msg, toJson, RefusedError } = require("./core");
+const txbuilder = require("./txbuilder");
 
 /// A planned call. `sender` is the address that must send it (the role holder) and `senderRole`
 /// what it is ("guardian", "admin", "application owner", "anyone").
@@ -88,26 +89,20 @@ function groupBySender(calls) {
   return groups;
 }
 
-/// One Safe Transaction Builder batch (the JSON its "Load" accepts): `data` carries the calldata;
-/// `contractMethod` is null so the builder takes the bytes as they are. The readable listing is in
-/// meta.description.
+/// One Safe Transaction Builder batch (the JSON its "Load" accepts, lib/txbuilder.js): `data`
+/// carries the calldata; `contractMethod` is null so the builder takes the bytes as they are. The
+/// readable listing is in meta.description; meta.checksum is the app's own checksum, so loading the
+/// file does not show "This batch contains some changed properties".
 function safeBatchJson({ name, chainId, safe, calls, createdAt = Date.now() }) {
-  return {
-    version: "1.0",
-    chainId: String(chainId),
-    createdAt,
-    meta: {
-      name,
-      description: [
-        "Prepared by edma-contracts/packages/contracts/script/ops. Review every call before signing.",
-        ...calls.map((c, i) => `${i + 1}. ${c.contract}.${c.fn}(${c.args.map((a) => (Array.isArray(a.value) ? `[${a.value.join(",")}]` : a.value)).join(", ")}) → ${c.to}`),
-      ].join("\n"),
-      txBuilderVersion: "1.16.5",
-      createdFromSafeAddress: safe || "",
-      createdFromOwnerAddress: "",
-    },
-    transactions: calls.map((c) => ({ to: c.to, value: "0", data: c.data, contractMethod: null, contractInputsValues: null })),
-  };
+  return txbuilder.buildBatchFile({
+    name,
+    description: [
+      "Prepared by edma-contracts/packages/contracts/script/ops. Review every call before signing.",
+      ...calls.map((c, i) => `${i + 1}. ${c.contract}.${c.fn}(${c.args.map((a) => (Array.isArray(a.value) ? `[${a.value.join(",")}]` : a.value)).join(", ")}) → ${c.to}`),
+    ].join("\n"),
+    chainId, safe, createdAt,
+    calls: calls.map((c) => ({ to: c.to, value: 0n, data: c.data })),
+  });
 }
 
 /// Write one Safe batch per (chain, sender) group. One group → `file`; several → `file` with

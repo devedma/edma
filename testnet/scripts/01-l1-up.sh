@@ -62,6 +62,14 @@ EOT
   echo "   CL: $(grep -E '^(PRESET_BASE|SLOT_DURATION_MS|FULU_FORK_EPOCH|GLOAS_FORK_EPOCH|MIN_EPOCHS_FOR_DATA_COLUMN_SIDECARS_REQUESTS):' "$L1D/metadata/config.yaml" | tr '\n' ' ')"
 fi
 { echo "L1_MODE=$MODE"; echo "L1_CHAIN_ID=$L1_CHAIN_ID"; echo "L1_EXTRA_ARGS=\"$L1_EXTRA_ARGS\""; } > "$RUN_DIR/l1.env"
+if [ "$MODE" = "beacon" ]; then
+  # The batcher's data availability for the whole run (compose.beacon.yaml, BATCHER_DA_TYPE):
+  # EDMA_BATCHER_DA=blobs (default) | calldata (the launch setting, README 8.2) | auto. Recorded
+  # here so every later Compose call starts the batcher the same way; 04-up.sh checks the batches
+  # accordingly (smoke/blob-check.js --quick). scripts/blob-measure.sh overrides it per window.
+  case "${EDMA_BATCHER_DA:-blobs}" in blobs|calldata|auto) ;; *) die "EDMA_BATCHER_DA must be blobs, calldata or auto" ;; esac
+  echo "BATCHER_DA_TYPE=${EDMA_BATCHER_DA:-blobs}" >> "$RUN_DIR/l1.env"
+fi
 
 say "Start the L1 (mode $MODE, chain $L1_CHAIN_ID) on 127.0.0.1:$L1_HOST_PORT"
 if [ "$MODE" = "beacon" ]; then compose up -d l1 l1-bn l1-vc; else compose up -d l1; fi

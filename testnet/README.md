@@ -41,6 +41,14 @@ rehearsal passed on a post-Gloas L1** with blobs and a replica (records `.run.fi
 All L1 gas figures measured before this (sections 5, 6.8, 8, 8.1) are **pre-Amsterdam**; the
 Amsterdam figures are in 8.0 and 8.1. Fork mode (anvil) does not apply Amsterdam's rules (6.8).
 
+**2 Dec 2026 (evening): the launch's batcher setting on Amsterdam, and the Safe batch files.**
+`EDMA_L1_MODE=beacon EDMA_L1_GLOAS_EPOCH=1 EDMA_BATCHER_DA=calldata bash testnet/scripts/run-all.sh`
+passed every step with the batcher on **calldata** on the post-Gloas L1 (17:18–17:59 local; records
+`.run.final-wave11-gloas-calldata/`): all 261 batcher transactions of the run type 2, no blob, a
+replica derived the chain from them alone, calldata cost measured on Amsterdam (8.2, "On
+Amsterdam"), `auto` observed. The Safe Transaction Builder files were checked against the app's
+source and executed through the Safe (6.3).
+
 ## 1. Prerequisites
 
 - Docker with the compose plugin, `bash`, `jq`, `curl`. **Nothing else runs on the host** (no Go,
@@ -67,8 +75,9 @@ volumes `edma-testnet-rehearsal_*`, its own network. Stop it with `scripts/down.
 | `compose.yaml`, `compose.fork.yaml` | L1 stand-in, op-reth, op-node, op-batcher, op-proposer |
 | `compose.beacon.yaml` | mode `beacon` (section 6.9): geth + Lighthouse beacon node + validator client as L1, op-node on the beacon API, batcher on blobs, a replica pair (profile `replica`) |
 | `compose.metrics-net.yaml` | opt-in: joins the four OP services to the `edma-ops` network for Prometheus |
-| `scripts/replica-check.sh`, `blob-measure.sh`, `beacon-failure.sh`, `sepolia-fees.sh` | mode `beacon`: fresh node syncs from L1 blobs alone; cost measurement under a batcher setting and a load; beacon outage / batcher out of funds; today's Sepolia fees (read-only public RPC) |
-| `smoke/blob-check.js`, `load.js`, `blob-cost.js`, `tcp-proxy.js`, `batcher-funds.js` | the Node side of those scripts |
+| `scripts/replica-check.sh`, `blob-measure.sh`, `beacon-failure.sh`, `sepolia-fees.sh` | mode `beacon`: fresh node syncs from L1 alone (blobs or calldata); cost measurement under a batcher setting and a load; beacon outage / batcher out of funds; today's Sepolia fees (read-only public RPC) |
+| `smoke/blob-check.js`, `load.js`, `blob-cost.js`, `tcp-proxy.js`, `batcher-funds.js` | the Node side of those scripts (`blob-check.js` checks blob **and** calldata batches) |
+| `scripts/safe-batch.sh`, `smoke/txbuilder-exec.js`, `smoke/l2-fund.js` | a Safe Transaction Builder file of the operator tools, checked offline and executed through the admin Safe (6.3) |
 | `scripts/00-keys.sh` … `07-smoke.sh` | the steps, in order; `run-all.sh` chains them |
 | `scripts/gas-report.sh`, `scripts/down.sh` | L1 gas per step, read from the chain; stop / wipe |
 | `smoke/*.js` | Node scripts the steps run in a container: `prepare-l2.js`, `l1-edm.js` (stand-in L1 EDM, fork mode only), `handover.js`, `smoke.js` (trade), `smoke-energy.js`, `smoke-max.js` (16 attestors), `smoke-bridge.js` (USDvf both ways, EDM buyback), `smoke-keeper.js`, `gas-report.js`, `message-gas.js` |
@@ -159,6 +168,8 @@ relayer reads the chain first and does only what is missing. `05c` is skipped wh
 
 `EDMA_L1_MODE=beacon EDMA_L1_GLOAS_EPOCH=1 bash testnet/scripts/run-all.sh` does the same on an L1
 with **Gloas/Amsterdam** from epoch 1, as Sepolia today (6.9); `01-l1-up.sh` waits for the fork.
+Add `EDMA_BATCHER_DA=calldata` (or `auto`; default `blobs`) for the launch's batcher setting: the
+choice is recorded in `.run/l1.env` and `04-up.sh` checks the batches accordingly (8.2).
 `EDMA_L1_MODE=fork bash testnet/scripts/01-l1-up.sh` starts the L1 as an anvil **fork of Sepolia**
 through a public endpoint instead (section 6.8). `EDMA_L1_MODE=beacon bash testnet/scripts/run-all.sh`
 runs everything against a **real L1 with a beacon node**, with the batcher posting **blobs**
@@ -259,6 +270,44 @@ Not done: the fallback handler (the rehearsal's Safe has none; needed for EIP-12
 and by the Safe web interface), and any Safe user interface. Whether Safe{Wallet} can be pointed
 at chain 7410 was not checked; the handover batch is also written as Safe Transaction Builder
 JSON (`.run/edma/safe-handover.txbuilder.json`) for whatever tool the owners use.
+
+**Transaction Builder files, checked against the app's source (2 Dec 2026).** The import code of
+the open-source Transaction Builder (`safe-global/safe-react-apps`, commit `118f25d`, app version
+1.19.0: `lib/checksum.ts`, `lib/storage.ts`, `store/transactionLibraryContext.tsx`,
+`pages/CreateTransactions.tsx`; read from GitHub, nothing uploaded) was re-implemented offline in
+`packages/contracts/script/ops/lib/txbuilder.js`; it reproduces the app's own checksum test vector
+byte for byte (`0x4ecbfd36…db64c`). What the importer requires: an object with `meta` and
+`transactions`; every `value` a **string** (else "Make sure all numbers are encoded as strings");
+`chainId` a string equal to the Safe's chain (string compare, else "This batch is from another
+Chain"); with `data` set the call is taken as is (`to` is **not** re-checksummed); and
+`meta.checksum` = keccak256 of the app's key-sorted serialization with `meta.name` null and the
+checksum removed — missing or different, the app shows **"This batch contains some changed
+properties since you saved or downloaded it"**. **Defect found and fixed:** neither generator
+(`script/ops` `--safe-batch`, `smoke/lib.js` for the hand-over) wrote `meta.checksum`, so every
+file so far (the ten hand-over files in `.run.final-*` / `.run.old.*`, all 8 transactions, all
+otherwise valid) would have loaded with that warning in front of the signing owners. Both now
+build through `txbuilder.js` (checksummed `to`, decimal `value`, `chainId` string,
+`txBuilderVersion` 1.19.0, `meta.checksum`). `node script/ops/txbuilder-check.js --chain-id 7410
+--safe <Safe> <file>` checks any file offline before signing.
+
+**Executed, not only well-formed.** `06-handover.sh` now writes the hand-over file, reads it back,
+validates it and executes **the file's** transactions (as the app hands them on:
+`{to, value, data}`) through the Safe as one `MultiSendCallOnly` DELEGATECALL signed by 2 of 3
+owners — what the Safe interface does with a loaded batch. `scripts/safe-batch.sh` does the same
+for an operator-tool file: the EDMA guardian pauses the five L2 contracts (`script/ops pause-all
+--send`), `script/ops unpause-all --safe-batch` writes the admin's batch, the file is checked
+offline and executed through the Safe, and `paused()` is read back on all five (results below,
+run of 2 Dec 2026 evening, `.run.final-wave11-gloas-calldata/`). **Results:** the hand-over file
+(8 transactions, checksum `0xf4236eee…5569`) validated and executed: 13 read-back checks ✓.
+`safe-batch.sh`: the guardian paused all five; `unpause-all` wrote a 5-call batch (checksum
+`0x4e339c40…326d`, `txbuilder-check.js`: OK); executed from the file as one Safe transaction
+(`DELEGATECALL` to MultiSendCallOnly `0xA1dabEF3…102B`, 516 bytes, 2-of-3 signatures, 118,556 L2
+gas, `ExecutionSuccess`, Safe nonce 4 → 5); `paused()` false on all five afterwards. Found on the
+way: `script/ops/run.sh --env EDMA_L2_RPC_URL=…` was silently overridden by the wrapper's default
+(`docker run` takes the last `-e`); fixed. **Still unproven:** loading a file in the Transaction Builder in a
+browser (a Safe interface would first have to support chain 7410: not checked, nothing was
+uploaded anywhere), the Safe interface's own transaction encoding (re-implemented here from the
+app's hand-over to `sdk.txs.send`), and signing with hardware wallets.
 
 ### 6.4 Dispute games: type 5 in op-contracts v9.0.0 is not what the plan describes
 
@@ -401,7 +450,10 @@ script removes. op-deployer was unchanged: as in local mode the L1 id 7409 goes 
 EDMA_L1_MODE=beacon bash testnet/scripts/run-all.sh   # steps 0-7 + gas report on the beacon L1
 EDMA_L1_MODE=beacon EDMA_L1_GLOAS_EPOCH=1 EDMA_FINALIZE_AT_FLOOR=1 bash testnet/scripts/run-all.sh
                                                       # on Amsterdam, every finalization at the floor (8.1)
-bash testnet/scripts/replica-check.sh                 # fresh op-reth + op-node from L1 blobs alone
+EDMA_L1_MODE=beacon EDMA_L1_GLOAS_EPOCH=1 EDMA_BATCHER_DA=calldata bash testnet/scripts/run-all.sh
+                                                      # the launch's batcher setting (calldata) on Amsterdam
+bash testnet/scripts/replica-check.sh                 # fresh op-reth + op-node from L1 alone (blobs or calldata)
+bash testnet/scripts/safe-batch.sh                    # an operator-tool Safe batch, checked and executed (6.3)
 bash testnet/scripts/blob-measure.sh <label> <s> <tx/s> <payload B> [blobs|calldata|auto] [max channel duration] [target frames]
 bash testnet/scripts/beacon-failure.sh beacon|funds   # beacon API outage / batcher without funds
 bash testnet/scripts/sepolia-fees.sh                  # today's Sepolia fees (read-only, public RPC)
@@ -544,6 +596,28 @@ repricing) since 6 Oct 2026; the run above did not schedule it. A first trial (r
   four of the seven relayed message types now use **more** gas than their L2 `minGasLimit` floor
   (section 8.1).
 
+**Calldata batches on Amsterdam (the launch setting; 2 Dec 2026 evening, records
+`.run.final-wave11-gloas-calldata/`).** `EDMA_BATCHER_DA=calldata` with the Gloas L1: the whole
+run passed (L1 + fork 76 s, bootstrap 35 + 181 s, apply 33 s, first safe head **25 s**, finalized
+131 s, first game 137 s, step 5 36 + 379 + 381 + 267 s, handover 4 s, trade 230 s, energy 14 s,
+16 attestors 46 s, bridge out 42 s, relay 394 s, bridge back 30 s, keeper 186 s — revocation
+REVOKED on L1 172 s after the L2 revocation; `SMOKE TEST PASSED`).
+
+- `smoke/blob-check.js --quick` (now per `BATCHER_DA_TYPE`): the 10 batcher transactions of L1
+  blocks 49..73 were **type 2, no blob**, their calldata a version-0 payload of well-formed frames
+  (586 bytes of channel data); op-node's safe head was past them (safe L2 72, current L1 73). The
+  same check over the whole run before the `auto` window (L1 1..864, `measure-whole-run-calldata.json`):
+  **261 batcher transactions, 0 of type 3, 0 blobs, 955,791 bytes of frames**.
+- **`replica-check.sh`:** a fresh op-reth + op-node derived to the sequencer's safe head **1,086 in
+  18 s** from L1 alone, same block hash `0x1571d1c2…4cc5` and state root `0xdc240728…47ed`. Every
+  batch it read was calldata, so derivation from calldata on Amsterdam blocks is proven.
+- Gas of every calldata batch on Amsterdam: **15,000 + 64 × calldata bytes, exactly** (least-squares
+  fit over every window, residual 0; zero bytes cost the same as others) = EIP-2780's 15,000 base
+  and EIP-7976's floor of 64 gas a byte — the constants op-batcher v1.19.0 itself uses
+  (`amsterdamTxBaseGas`, `amsterdamCalldataFloorGasPerByte` in `op-batcher/batcher/driver.go`).
+  Before Amsterdam: 21,000 + 40 a non-zero byte. Gas report of the run: batcher 172 transactions,
+  50,210 gas on average (largest 1,118,360); proposer 32 games, 1,068,839 on average.
+
 ## 7. What changes for the real Sepolia launch
 
 | input | rehearsal | launch |
@@ -555,7 +629,7 @@ repricing) since 6 Oct 2026; the run above did not schedule it. A first trial (r
 | deployer key | from `.secrets/keys.env` | typed at a silent prompt by a human (`load_deployer_key` in `scripts/lib.sh` prompts when no key file exists); funded with Sepolia ETH (H7, H9) |
 | operational keys | one env file per service in `.secrets/` | KMS + op-signer (`OP_*_SIGNER_ENDPOINT`, `…_SIGNER_ADDRESS`) or root-owned env files (D8) |
 | withdrawal clocks | 12 s / 6 s (`REHEARSAL_*`) | `EDMA_STANDARD_CLOCKS=1 bash testnet/scripts/02-bootstrap.sh`: no clock flag, standard values (7 d proof maturity, 3.5 d finality delay) — or a deliberate D5 choice passed through the same five flags |
-| batcher | calldata, channel 5 L1 blocks (mode `beacon`: blobs) | `OP_BATCHER_DATA_AVAILABILITY_TYPE=calldata` at launch (8.2: the plan's `auto` was not observed at real fees; a quiet chain is ≈ 20 × cheaper on calldata today), `OP_BATCHER_MAX_CHANNEL_DURATION=150`, `TARGET_NUM_FRAMES=1`, confirmations 4, safety margin 300 (plan 5.2); blobs with 6 frames once traffic fills them |
+| batcher | calldata, channel 5 L1 blocks (mode `beacon`: blobs, or calldata with `EDMA_BATCHER_DA=calldata`) | `OP_BATCHER_DATA_AVAILABILITY_TYPE=calldata` at launch (8.2 "On Amsterdam": a quiet chain is ≈ 40 × cheaper on calldata at today's Sepolia blob fees; `auto` would pick blobs below ≈ 128 gwei blob base fee whatever their fill), `OP_BATCHER_MAX_CHANNEL_DURATION=150`, `TARGET_NUM_FRAMES=1`, confirmations 4, safety margin 300 (plan 5.2); blobs with 6 frames once traffic passes ≈ 1.6 MB of channel data a day |
 | proposer | every 30 s | `PROPOSAL_INTERVAL=3600s` |
 | op-node | `--sequencer.l1-confs=2`, poll 1 s | defaults (`--sequencer.l1-confs=4`), `--l1.rpckind` of the provider |
 | funding | `anvil_setBalance` | a human sends Sepolia ETH (H9); `01-l1-up.sh` is not run |
@@ -680,7 +754,8 @@ scripts (EDMA deploy, relayer, keeper) bid the node's suggestion, ≈ 10 wei on 
   game an hour **25.7 M gas = 0.026 ETH a day** (was 0.0057) — H9's 0.5 ETH lasts ≈ 19 days at 1 gwei;
   batcher on blobs 15,000 gas a transaction (EIP-2780 lowered the base cost); relayer ≈ 2.4 M gas per
   message (prove + finalize) on average, 7.0 M for a record with its 16-attestor list; keeper ≈ 1.1 M per delivery.
-- Calldata batches on Amsterdam were not measured (the rehearsal's batcher posts blobs in this mode).
+- Calldata batches on Amsterdam: **measured** (8.2, "On Amsterdam"): 15,000 + 64 gas a byte; a
+  quiet batch 20,362 gas (was 23,955), a loaded one 2.9 M (was 1.8 M).
 
 ### 8.1 L1 gas of every relayed message type on op-contracts v9 (measured, wave 8)
 
@@ -840,26 +915,102 @@ they are reasonably full. With 48 transactions a day the blob floor is 48 × 131
 the load's 286-byte transactions a day). Below that, calldata is cheaper; far above it (the
 loaded case) blobs are ten times cheaper.
 
+**The tables above are pre-Amsterdam** (the L1 of these windows had no Gloas). Sepolia runs
+Amsterdam; the next subsection supersedes them for the launch.
+
+#### On Amsterdam (Sepolia since 6 Oct 2026): calldata measured, 2 Dec 2026 evening
+
+Same method on the post-Gloas L1 (`EDMA_L1_GLOAS_EPOCH=1`, batcher on calldata from genesis,
+records `.run.final-wave11-gloas-calldata/blob/`; `cost-amsterdam.txt` is the projection, made with
+`COST_*` labels: `smoke/blob-cost.js` header). Same load profile as above (5 tx/s, 200 random bytes).
+
+| window | DA | max channel duration | frames | batcher tx | exec gas / tx | calldata / tx | channel data | blob gas / tx | proposer gas / game |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| quiet, 684 s | calldata | 5 | 1 | 52 (274/h) | **20,362** (pre-Amsterdam 23,955) | 84 B | 60 B / tx | – | 1,065,779 |
+| quiet, 990 s | calldata | 30 | 1 | 6 (22/h) | 22,915 | 124 B | 100 B / tx | – | 1,065,784 |
+| loaded, 647 s | calldata | 10 | 1 | 19 (106/h) | **2,912,900** (pre-Amsterdam 1,826,597) | 45,280 B | 4.78 MB/h | – | 1,065,781 |
+| quiet, 390 s | blobs | 5 | 1 | 33 (305/h) | **15,000** (was 21,000) | 0 | 83 B (0.06 %) | 131,072 | 1,065,784 |
+| quiet, 390 s | **auto** | 5 | 1 | 32 (295/h): **all blobs** | 15,000 | 0 | 83 B (0.06 %) | 131,072 | 1,065,780 |
+
+- **Calldata gas on Amsterdam = 15,000 + 64 × bytes, exactly**, every batch (6.9). Per byte of
+  channel data **64.3 gas** (was 40.3): **× 1.6**; per quiet transaction 15 % *cheaper* (the base
+  fell from 21,000 to 15,000). A blob transaction: 15,000 + one blob.
+- A quiet channel grows by ≈ 0.53 bytes per L2 block (60 B over 6.6 L2 blocks, 100 B over 82.5):
+  at Sepolia's 150-block channel (900 L2 blocks) a quiet batch is ≈ **50,400 gas** (extrapolated
+  from the two windows, not measured at 150).
+- Load and blob packing do not depend on the L1's rules: the loaded blob figures (34.8 % fill at
+  10 blocks, 1.5 blobs at 73 % with 6 frames) are taken from the pre-Amsterdam windows with
+  Amsterdam's 15,000 execution gas.
+
+**At today's Sepolia prices** (`scripts/sepolia-fees.sh`, read 2 Dec 2026 16:03 UTC over blocks
+12,256,645–12,257,668: base fee 8 wei median; suggested tip 2 wei; **blob base fee median
+16.26 gwei, max 57.10, min 4.53** — 4.6 × the morning's median of 3.54). Execution price = base fee
++ the 1 gwei minimum tip. Proposer: one game an hour at 1,065,784 gas = **0.026 ETH a day**.
+
+| scenario (Amsterdam) | batcher ETH/day (median blob fee) | (max) | 5.5 ETH for batcher + proposer lasts (median / max) | batcher's 1.0 ETH lasts |
+| --- | ---: | ---: | ---: | ---: |
+| quiet, **calldata**, 150 blocks (≈ 50,400 gas × 48) | **0.0024** | 0.0024 | **196 days** | 413 days |
+| quiet, calldata, 300 / 600 blocks | 0.0019 / 0.0017 | | 200 / 202 days | |
+| quiet, **blobs**, 150 blocks | **0.103** | 0.360 | 43 / 14 days | 10 days |
+| quiet, blobs, 300 blocks | 0.052 | 0.180 | 71 / 27 days | 19 days |
+| quiet, blobs, 600 blocks | 0.026 | 0.090 | 107 / 48 days | 39 days |
+| loaded, blobs, full, 6 per tx | 1.90 | 6.67 | 3 / 1 days | 0.5 days |
+| loaded, blobs, 73 % fill | 2.60 | 9.09 | 2 / 1 days | 0.4 days |
+| loaded, **calldata** (7.45 G gas a day) | **7.45** | 7.45 | 1 day | 3 hours |
+
+**Break-even, Amsterdam.** At 150 blocks (48 transactions a day) blobs cost at least 48 blobs a
+day = 0.103 ETH at today's median; calldata costs 64.3 gwei a byte at 1 gwei, so it stays cheaper
+up to **≈ 1.6 MB of channel data a day** at today's median blob fee (5.6 MB/day at today's max;
+**≈ 0.35 MB/day** if the blob fee falls back to 3.54 gwei — before Amsterdam that point was
+0.55 MB). With the load's ≈ 286 bytes of channel data per transaction: ≈ 5,600 transactions a day
+at today's median, ≈ 1,200 at 3.5 gwei. Calldata's higher per-byte price moves the break-even
+down by 1.6 ×; today's higher blob fees move it up by 4.6 ×.
+
+**`auto`, observed.** op-batcher v1.19.0 (`op-batcher/batcher/channel_config_provider.go`, read
+on GitHub) decides per channel by cost **per byte assuming a FULL 120,000-byte calldata frame
+against `target-num-frames` FULL blobs**, Amsterdam-aware (15,000 base, 64 gas a byte). Locally it
+picked **blobs for all 32 transactions** of the window, posting 83 bytes per 130,044-byte blob;
+its log line (`Using blob channel config … amsterdam=true calldata_cost=46,170,384,000,000,000
+blob_cost=90,000,000,131,072 cost_ratio=0.0018`) matches the formula: (15,000 + 120,001 × 64) ×
+6 gwei against 15,000 × 6 gwei + 131,072 × 1 wei. Its execution price is its *own* view: base fee
+raised to `--txmgr.min-basefee` and tip to `--txmgr.min-tip-cap` (1 gwei each; the log shows
+`base_fee=1,000,000,000` on an L1 whose base fee was 7 wei). On Sepolia that is 2 gwei, so `auto`
+switches to calldata only when the blob base fee exceeds **≈ 128 gwei** (≈ 64 × its execution
+price) — never today (max 57.1). **On a quiet chain `auto` therefore posts blobs, ≈ 42 × the cost
+of calldata.** The switch itself was not observed: making it pick calldata locally needs a blob
+base fee ≥ ≈ 64 × the execution price, i.e. from 1 wei at least ≈ 2,200 blobs above target
+(BPO2's update fraction 11,684,671; at most 7 above target a block) — some 300 consecutive full
+blocks from a blob spammer with cell proofs, which this setup does not have. Not attempted.
+
+**Is calldata at launch still right after Amsterdam? Yes, more clearly than before:** quiet,
+0.0024 ETH a day on calldata against 0.10 on blobs at today's median (0.36 at the max) — 42 ×
+(it was 20 × before Amsterdam at the morning's fees). It stops being right above ≈ 1.6 MB of
+channel data a day at today's blob fees (≈ 0.35 MB at 3.5 gwei), or when the batcher's calldata
+spend passes ≈ 0.1 ETH a day; then `blobs` with 6 frames, not `auto`, unless the blob fee is
+watched (`auto` ignores fill). The proposer, not the batcher, now dominates the L1 budget
+(0.026 ETH a day; the 5.5 ETH of H9 last ≈ 196 days, not ≈ 800).
+
 **Recommended batcher settings for the low-traffic testnet** (op-batcher v1.19.0, flag names from
 `--help`):
 
-- `OP_BATCHER_DATA_AVAILABILITY_TYPE=calldata` at launch, not `auto`: at Sepolia's fees a
-  near-empty chain costs about 0.001 ETH a day on calldata against 0.02–0.09 on blobs. `auto`
-  exists in this version, but its choice at real Sepolia fees was **not** observed (on the local L1
-  the blob base fee is 1 wei, so it can only pick blobs). Switch to `blobs` (or `auto`, after
-  watching its choice) if sustained traffic passes ≈ 1–2 thousand transactions a day or the
-  batcher's daily spend on calldata passes ≈ 0.02 ETH.
+- `OP_BATCHER_DATA_AVAILABILITY_TYPE=calldata` at launch, not `auto` — **confirmed on Amsterdam**
+  (above): a near-empty chain costs ≈ 0.0024 ETH a day on calldata against ≈ 0.10 (0.36 at the
+  day's maximum) on blobs at Sepolia's fees of 2 Dec 2026; `auto` would choose blobs at any blob
+  base fee below ≈ 128 gwei because it assumes full blobs. Switch to `blobs` with 6 frames if
+  sustained channel data passes ≈ 1.6 MB a day (≈ 5,600 transactions of the load's size; ≈ 0.35 MB
+  if blob fees fall to 3.5 gwei), or the batcher's calldata spend passes ≈ 0.1 ETH a day.
 - `OP_BATCHER_MAX_CHANNEL_DURATION=150` (30 min on Sepolia; plan 5.2) — on calldata a longer
-  duration saves almost nothing (0.0012 → 0.0006 ETH/day at 300) and lengthens the safe-head lag
-  and the reorg exposure (plan 6). On blobs, 300 halves the quiet cost (0.023 → 0.012 ETH/day).
+  duration saves almost nothing (Amsterdam: 0.0024 → 0.0019 ETH/day at 300, since a quiet batch
+  grows with its channel) and lengthens the safe-head lag and the reorg exposure (plan 6). On
+  blobs, 300 halves the quiet cost (Amsterdam, today's median: 0.103 → 0.052 ETH/day).
 - `OP_BATCHER_TARGET_NUM_FRAMES=1` on calldata (each frame ≤ 120,000 bytes = one transaction).
   On blobs: 1 while quiet; **6** once the chain is busy enough to fill blobs (fewer transactions,
   fuller blobs; 6 is also Osaka's per-transaction blob limit, and within Sepolia's per-block
   maximum of 21).
 - Keep the plan's `NUM_CONFIRMATIONS=4`, `SUB_SAFETY_MARGIN=300`, `RESUBMISSION_TIMEOUT=180s`; the
   default minimum tip of 1 gwei is what the batcher pays per gas on Sepolia (base fee ≈ 8 wei).
-- Budget alerts: a batcher on calldata under a burst like the loaded run spends ≈ 4.7 ETH a day at
-  1 gwei — the 1.0 ETH would last 5 hours. The low-balance alert (plan T12) is what protects the
+- Budget alerts: a batcher on calldata under a burst like the loaded run spends ≈ 7.5 ETH a day at
+  1 gwei on Amsterdam (4.7 before) — the 1.0 ETH would last about 3 hours. The low-balance alert (plan T12) is what protects the
   safe head; see the out-of-funds test below.
 
 ## 9. Stopping and cleaning up
@@ -925,6 +1076,16 @@ rehearsal's hardhat runs use `--network edma-testnet-rehearsal_default` and the 
 8. **ops**: the L1 RPC provider must allow `eth_estimateGas` / `eth_call` above 60 M gas (7);
    alerts on the proposer's balance must assume ≈ 0.026 ETH a day at 1 gwei (8.0), 4.5 × the
    earlier figure.
+9. **`docs/EDMA_L2_Testnet_Migration_Plan.md` after the calldata-on-Amsterdam run (2 Dec 2026
+   evening)**: 2.4 / 5.2 / summary item 7 — replace `auto` by `calldata` at launch with the
+   Amsterdam figures of 8.2 (quiet 0.0024 vs 0.10 ETH/day at Sepolia's 16 gwei median blob fee;
+   break-even ≈ 1.6 MB of channel data a day, ≈ 0.35 MB at 3.5 gwei); state that op-batcher's `auto`
+   assumes full blobs and picks blobs below ≈ 128 gwei; calldata costs 15,000 + 64 gas a byte on
+   Amsterdam (EIP-2780/7976); H9 — the batcher's burst spend on calldata is ≈ 7.5 ETH a day at
+   1 gwei, and the proposer (0.026 ETH/day) now dominates the L1 budget (5.5 ETH ≈ 196 days); H15 /
+   H16 — the Transaction Builder files carry the app's checksum and are checked with
+   `script/ops/txbuilder-check.js` before signing; whether a Safe interface serves chain 7410 is
+   still open.
 4. **BurnReserve sizing**: with the default limits (10,000 USDvf period cap) the minimum buyback is
    156.25 USDvf; one trade order's fees (2.5 USDvf to the reserve) are far below it, so the smoke test
    tops the reserve up from the supplier's USDvf. Launch: choose limits that fit the expected fees.
@@ -942,16 +1103,24 @@ rehearsal's hardhat runs use `--network edma-testnet-rehearsal_default` and the 
 - [ ] Against **Sepolia's** Amsterdam: the provider's estimate cap (> 60 M needed; publicnode
       inconsistent), the inferred 367 M gas of op-deployer on Sepolia's state, anvil's Amsterdam
       (`--hardfork amsterdam`) differs from Sepolia by 301,302 gas on a 24 KB creation; the L1 gas
-      limit of the local L1 drifts (6.9); calldata batches on Amsterdam not measured; message
+      limit of the local L1 drifts (6.9); calldata batches on Amsterdam measured locally (8.2), not on
+      Sepolia; message
       floors below their Amsterdam targets (8.1): since raised (D-27) and a finalization at the floor
       proven for every message type on the local Amsterdam L1 (8.1), not on Sepolia.
-- [ ] Still open on blobs: the `auto` switch at real Sepolia prices (locally blobs always cost 1 wei),
+- [x] **Calldata batches (the launch setting) on a Gloas/Amsterdam L1** (6.9, 8.2): whole run on
+      calldata, type-2 batches only, replica from calldata alone, 15,000 + 64 gas a byte measured,
+      quiet and loaded; `auto` observed choosing blobs and its rule verified against its log.
+- [ ] Still open on blobs: the `auto` switch to calldata itself (needs a blob base fee ≳ 128 gwei
+      on Sepolia; locally blobs cost 1 wei; its rule is known and favours blobs, 8.2),
       expired blobs and a blob archiver (retention was 4,096 epochs, nothing expired), the
       provider's beacon API (rate limits, `/eth/v1/beacon/blobs` support; after Gloas `blob_sidecars`
       no longer serves blobs, 6.9).
 - [ ] The standard withdrawal clocks (7 d / 3.5 d). The export path was finalized with 12 s / 6 s.
 - [ ] Safes as L1 owners (EOAs here), the aliased L2 ProxyAdmin owner acting through a deposit,
-      any transaction signed by owners in a Safe interface, hardware wallets.
+      any transaction signed by owners in a Safe interface, hardware wallets. **Done offline and on
+      chain 7410 (6.3):** the Transaction Builder files pass the app's import rules and checksum
+      (re-implemented from its source) and execute through the Safe as the interface would; **not
+      done:** loading one in the Transaction Builder in a browser.
 - [ ] KMS and op-signer; key rotation.
 - [ ] op-challenger and op-dispute-mon (not run), blacklisting an invalid game, the guardian's pause.
 - [ ] Phase 2: kona prestate, permissionless game (type 9), switching the respected game type.
@@ -982,13 +1151,23 @@ scripts/docker-hardhat.sh --only "src test script" -- test test/relay/relay.test
     test/keeper/keeper.lib.test.js test/keeper/keeper.chain.test.js test/keeper/keeper.bridge.test.js
 ```
 
+Safe Transaction Builder files (6.3: the app's import rules and checksum, both generators, the
+checker CLI, and the hand-over file of `testnet/.run` when one exists):
+
+```bash
+scripts/docker-hardhat.sh --only "src test script" -- test test/ops-tools/txbuilder.test.js test/ops-tools/pause.test.js test/ops-tools/records-by-attestor.test.js
+```
+
 `test/relay/fixtures/rehearsal-v9-export.json` is the `--dump` of the relayer on this chain
 (section 5, row R): five withdrawals proven against a type-5 super-root game.
 
 `validate.sh` checks the image pins (tag and digest), the Compose file (pinned images only, ports
 on 127.0.0.1, own names, no devnet port), chain id 7410, a non-zero admin delay, the rendered
 intent, that the role addresses are set and distinct, that no committed file holds key material,
-and the registry entries; when a run exists it also checks the generated `roles.env`,
+the registry entries, calldata batches in mode `beacon` (`EDMA_BATCHER_DA` recorded and handed
+to the batch check, frames parsed) and that the rehearsal's Transaction Builder files come from
+the shared module and the hand-over executes the validated file; when a run exists it also checks the generated `roles.env`,
 `intent.toml`, `rollup.json` and `genesis.json`. Its self-test breaks a copy of this directory in
-25 ways and requires each to be detected (seven of them on `compose.beacon.yaml` and its pins,
-four on the Gloas/Amsterdam settings: geth's estimate cap, the fork wait, the Gloas blob reader).
+31 ways and requires each to be detected (seven of them on `compose.beacon.yaml` and its pins,
+four on the Gloas/Amsterdam settings: geth's estimate cap, the fork wait, the Gloas blob reader;
+four on calldata batches, two on the Transaction Builder files).

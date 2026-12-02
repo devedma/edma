@@ -90,7 +90,8 @@ node_net() {
 t0() { date +%s; }
 took() { echo "   (took $(( $(date +%s) - $1 )) s)"; echo "$2 $(( $(date +%s) - $1 ))" >> "$RUN_DIR/timings.txt"; }
 
-# The L1 chain id actually in use (01-l1-up.sh records it; mode "fork" reports 11155111).
+# The L1 chain id actually in use (01-l1-up.sh records it; mode "fork" reports 11155111), and in
+# mode "beacon" the batcher's data availability (BATCHER_DA_TYPE, from EDMA_BATCHER_DA).
 if [ -f "$RUN_DIR/l1.env" ]; then set -a; . "$RUN_DIR/l1.env"; set +a; fi
 
 # Export DEPLOYER_PRIVATE_KEY for op-deployer without ever putting it on a command line.

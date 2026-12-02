@@ -127,6 +127,10 @@ T.describeTools("OPS TOOL pause-all / unpause-all", function () {
     expect(batch.chainId).to.equal("741");
     expect(batch.meta.createdFromSafeAddress).to.equal(f.safe.address);
     expect(batch.transactions).to.have.length(5);
+    // loads in the Transaction Builder without error or warning (its import rules and checksum)
+    const check = require("../../script/ops/lib/txbuilder").validateBatchFile(fs.readFileSync(file, "utf8"), { chainId: "741", safe: f.safe.address });
+    expect(check.errors).to.deep.equal([]);
+    expect(batch.meta.checksum).to.equal(check.checksum);
     for (const t of batch.transactions) {
       expect(Object.keys(t).sort()).to.deep.equal(["contractInputsValues", "contractMethod", "data", "to", "value"]);
       expect(t.value).to.equal("0");

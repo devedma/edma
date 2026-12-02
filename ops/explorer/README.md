@@ -292,7 +292,7 @@ optimizer 200, cancun; constructor arguments autodetected and decoded):
 | PoVRegistry | `0x5FbDB2315678afecb367f032d93F642f64180aa3` | PoVRegistry | 3 | 1 |
 | OneClaimLedger | `0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512` | OneClaimLedger | 2 | 0 |
 | PoVGate | `0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0` | PoVGate | 85 (old full input, before the fix) | 2 |
-| EDSD | `0x0165878A594ca255338adfa4d48449f69242Eb8F` | EDSD | 19 | 2 |
+| `EDSD` (USDvf) | `0x0165878A594ca255338adfa4d48449f69242Eb8F` | `EDSD` | 19 | 2 |
 | FeeRouter | `0xa513E6E4b8f2a923D98304ec87F64353C4D5C853` | FeeRouter | 14 | 2 |
 | TradeSettlement | `0x68B1D87F95878fE05B998F19b66F4baba5De1aed` | TradeSettlement | 24 | 8 |
 | BurnReserve | `0x8A791620dd6260079BF849Dc5567aDC3F2FdC318` | BurnReserve | 23 | 8 |

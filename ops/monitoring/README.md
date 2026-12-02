@@ -14,7 +14,7 @@ values listed in [Launch checklist](#launch-checklist) and nothing else.
 | `compose.yaml` | the stack, Compose project `edma-ops-monitoring`; images pinned by tag and digest |
 | `prometheus/prometheus.yml` | scrape targets (service names on the `edma-ops` network) |
 | `prometheus/rules/thresholds.yml` | every alert threshold, as a recording rule `edma:threshold:*` |
-| `prometheus/rules/alerts.yml` | 38 alerts, each with `severity` and `runbook_url` |
+| `prometheus/rules/alerts.yml` | 40 alerts, each with `severity` and `runbook_url` |
 | `prometheus/tests/alerts.test.yml` | `promtool test rules` cases (firing and not firing) |
 | `alertmanager/alertmanager.yml`, `templates/edma.tmpl` | routing by severity, inhibitions, placeholder receivers |
 | `alertmanager/secrets/` | git-ignored webhook URL files (README inside) |
@@ -208,8 +208,10 @@ blocks = 12 h, one proposal per 3,600 s, 7-day proof maturity.
 | KeeperDegraded | warn | status degraded | 30m | budget rail, low balance or L1 paused; details in `/status` |
 | KeeperRevocationStuck | warn | oldest pending revocation older than **630,000 s** | 10m | 7 d proof maturity + 1 h proposal + 6 h (keeper README) |
 | KeeperExportStuck | warn | records awaiting export > 0 | 15m | the L2 leg takes seconds; keeper README |
-| KeeperBudgetRefusing | warn | a budget rail refuses | 1h | keeper README |
-| KeeperBalanceLow | warn | keeper's own flag, or L1 < **0.2** / L2 < **0.01** ETH | 10m | keeper defaults `EDMA_KEEPER_MIN_L1_BALANCE_ETH` 0.2, `minL2BalanceEth` 0.01 |
+| KeeperBudgetRefusing | warn | an ordinary budget rail refuses (deferrable work: burn reports) | 1h | keeper README |
+| KeeperUrgentHeld | crit | revocations pending and held by the urgent gas price cap, the emergency ceiling or the balance (`edma_keeper_urgent_held`) | 10m | keeper README "Work classes": urgent work is never held by the ordinary daily limit |
+| KeeperUrgentOverBudget | warn | urgent spend of the last 24 h beyond the ordinary daily limit (`edma_keeper_urgent_over_budget`) | 0m | the keeper keeps sending revocations up to its emergency ceiling; the flag lasts 24 h |
+| KeeperBalanceLow | warn | keeper's own flag, or L1 < **0.4** / L2 < **0.01** ETH | 10m | keeper defaults `EDMA_KEEPER_MIN_L1_BALANCE_ETH` 0.4 (0.2 before the Amsterdam re-sizing), `minL2BalanceEth` 0.01 |
 | KeeperBridgeAlert | crit | `edma_keeper_bridge_alerts > 0` | 0m | supply above escrow or a failed bridge message |
 | OperationalAccountBalanceLow | warn | relayer L1 < **0.1**, operator L2 < **0.005** ETH | 10m | ~5 prove+finalize pairs at 30 gwei (keeper gas table); L2 gas for buybacks |
 | EdmaContractPaused | crit | any watched contract `paused()` | 0m | a pause is an incident or a drill; everybody must know |

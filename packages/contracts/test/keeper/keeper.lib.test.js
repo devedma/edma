@@ -79,6 +79,40 @@ describe("keeper lib: configuration", function () {
     expect(() => K.loadConfig({ env: { EDMA_KEEPER_RESOLVE_GAMES: "maybe" } })).to.throw(/not a boolean/);
   });
 
+  it("urgent rails: defaults sized for Amsterdam, never below the ordinary rails, off with them, validated when given", function () {
+    const gwei = (n) => BigInt(n) * 10n ** 9n;
+    const ether = (s) => K.parseUnits(s, 18);
+    const d = K.loadConfig({});
+    expect(d.limits.l1).to.deep.include({
+      urgentMaxGasPriceWei: gwei(500), urgentMaxSpendPerDayWei: ether("5"), urgentReserveGas: 1_100_000n,
+    });
+    expect(d.limits.l2).to.deep.include({ urgentMaxGasPriceWei: gwei(100), urgentMaxSpendPerDayWei: ether("0.5"), urgentReserveGas: 250_000n });
+    expect([d.maxL1UrgentGasPriceGwei, d.maxL1UrgentSpendPerDayEth]).to.deep.equal(["500", "5"]); // resolved, printable
+    // An ordinary rail raised above the built-in urgent default lifts the urgent one with it…
+    const high = K.loadConfig({ env: { EDMA_KEEPER_MAX_L1_GAS_PRICE_GWEI: "800", EDMA_KEEPER_MAX_L1_SPEND_PER_DAY_ETH: "7" } });
+    expect(high.limits.l1.urgentMaxGasPriceWei).to.equal(gwei(800));
+    expect(high.limits.l1.urgentMaxSpendPerDayWei).to.equal(ether("7"));
+    // …and an ordinary rail switched off switches the urgent one off.
+    const off = K.loadConfig({ env: { EDMA_KEEPER_MAX_L1_GAS_PRICE_GWEI: "0", EDMA_KEEPER_MAX_L1_SPEND_PER_DAY_ETH: "0" } });
+    expect([off.limits.l1.urgentMaxGasPriceWei, off.limits.l1.urgentMaxSpendPerDayWei]).to.deep.equal([0n, 0n]);
+    // Explicit values, from the environment and from the file.
+    const set = K.loadConfig({
+      env: { EDMA_KEEPER_MAX_L1_URGENT_GAS_PRICE_GWEI: "250", EDMA_KEEPER_MAX_L1_URGENT_SPEND_PER_DAY_ETH: "2.5", EDMA_KEEPER_L1_URGENT_RESERVE_GAS: "0", EDMA_KEEPER_CONFIG: "/c" },
+      readFile: () => JSON.stringify({ maxL2UrgentGasPriceGwei: "20", maxL2UrgentSpendPerDayEth: "0.1", l2UrgentReserveGas: 300000 }),
+    });
+    expect(set.limits.l1).to.deep.include({ urgentMaxGasPriceWei: gwei(250), urgentMaxSpendPerDayWei: ether("2.5"), urgentReserveGas: 0n });
+    expect(set.limits.l2).to.deep.include({ urgentMaxGasPriceWei: gwei(20), urgentMaxSpendPerDayWei: ether("0.1"), urgentReserveGas: 300_000n });
+    expect(K.loadConfig({ env: { EDMA_KEEPER_MAX_L1_URGENT_SPEND_PER_DAY_ETH: "0" } }).limits.l1.urgentMaxSpendPerDayWei).to.equal(0n); // 0 = off
+    // Never tighter than the ordinary rail; never on while the ordinary rail is off; numbers only.
+    expect(() => K.loadConfig({ env: { EDMA_KEEPER_MAX_L1_URGENT_GAS_PRICE_GWEI: "50" } })).to.throw(/maxL1UrgentGasPriceGwei \(50\) must be 0 \(off\) or at least maxL1GasPriceGwei \(100\)/);
+    expect(() => K.loadConfig({ env: { EDMA_KEEPER_MAX_L1_URGENT_SPEND_PER_DAY_ETH: "0.5" } })).to.throw(/at least maxL1SpendPerDayEth/);
+    expect(() => K.loadConfig({ env: { EDMA_KEEPER_MAX_L2_URGENT_SPEND_PER_DAY_ETH: "0.01" } })).to.throw(/maxL2UrgentSpendPerDayEth/);
+    expect(() => K.loadConfig({ env: { EDMA_KEEPER_MAX_L1_SPEND_PER_DAY_ETH: "0", EDMA_KEEPER_MAX_L1_URGENT_SPEND_PER_DAY_ETH: "5" } })).to.throw(/must be 0 \(off\) while maxL1SpendPerDayEth is 0/);
+    expect(() => K.loadConfig({ env: { EDMA_KEEPER_MAX_L1_URGENT_GAS_PRICE_GWEI: "lots" } })).to.throw(/not a decimal/);
+    expect(() => K.loadConfig({ env: { EDMA_KEEPER_L1_URGENT_RESERVE_GAS: "-1" } })).to.throw(/l1UrgentReserveGas must be a non-negative integer/);
+    expect(() => K.loadConfig({ env: { EDMA_KEEPER_L2_URGENT_RESERVE_GAS: "1.5" } })).to.throw(/l2UrgentReserveGas must be a non-negative integer/);
+  });
+
   it("no configuration key is a secret, and the printable configuration carries no credentials", function () {
     for (const key of [...Object.keys(K.DEFAULTS), ...Object.keys(K.ENV)]) {
       if (K.SECRET_ENV.includes(key)) throw new Error(`${key} is a secret and a config key`);
@@ -217,6 +251,101 @@ describe("keeper lib: budget rails", function () {
     expect(K.pruneLedger(ledger, now).map((e) => e.feeWei)).to.deep.equal([null, "2"]);
   });
 
+  describe("work classes (urgent revocations, deferrable everything else)", function () {
+    const L = { ...limits, urgentMaxGasPriceWei: 200n * 10n ** 9n, urgentMaxSpendPerDayWei: 5n * 10n ** 17n, urgentReserveGas: 1_000_000n };
+    const tx = (over = {}) => ({ limits: L, ledger: [], chain: "l1", now, gasPriceWei: 10n ** 9n, worstCaseWei: 10n ** 15n, balanceWei: 10n ** 18n, ...over });
+
+    it("classifies: a REVOKED export message of a record L1 knows is urgent; burn reports, VALID messages and revocations of records L1 never received are deferrable", function () {
+      const m = (kind, status) => ({ kind, status, recordId: ID(1), nonce: "2" });
+      expect(K.workClass(m("status", K.REVOKED))).to.equal(K.URGENT); // L1 knowledge unknown: urgent
+      expect(K.workClass(m("status", K.REVOKED), { l1Known: true })).to.equal(K.URGENT);
+      expect(K.workClass(m("record", K.REVOKED), { l1Known: true })).to.equal(K.URGENT);
+      expect(K.workClass(m("status", K.REVOKED), { l1Known: false })).to.equal(K.DEFERRABLE);
+      expect(K.workClass(m("status", K.VALID), { l1Known: true })).to.equal(K.DEFERRABLE);
+      expect(K.workClass(m("burn-report", 0))).to.equal(K.DEFERRABLE);
+      expect(K.workClass(null)).to.equal(K.DEFERRABLE);
+    });
+
+    it("orders urgent records first, the oldest revocation first, records L1 never received last", function () {
+      const records = { [ID(1)]: { revokedAtTime: 300 }, [ID(2)]: { revokedAtTime: 100, l1Known: false }, [ID(3)]: { revokedAtTime: 200, l1Known: true }, [ID(4)]: {} };
+      const order = K.urgentFirst([ID(1), ID(2), ID(3), ID(4)].map((id) => [id, null]), records).map(([id]) => id);
+      expect(order).to.deep.equal([ID(3), ID(1), ID(4), ID(2)]);
+    });
+
+    it("counts the pending urgent work: revocations not yet on L1, records awaiting their export, and the oldest", function () {
+      const records = {
+        [ID(1)]: { everValid: true, revokedAtTime: now - 50, deliveredAt: null, pending: false },
+        [ID(2)]: { everValid: true, revokedAtTime: now - 70, deliveredAt: null, pending: true },
+        [ID(3)]: { everValid: true, revokedAtTime: now - 90, deliveredAt: now - 1 }, // delivered
+        [ID(4)]: { everValid: false, revokedAtTime: now - 99, deliveredAt: null }, // L1 never saw it VALID
+        [ID(5)]: { everValid: true, revokedAtTime: now - 95, deliveredAt: null, pending: true, l1Known: false }, // not on L1: deferrable
+      };
+      expect(K.urgentBacklog(records, now)).to.deep.equal({ l1: 2, l2: 1, oldest: { recordId: ID(2), revokedAt: now - 70, ageSeconds: 70 } });
+      expect(K.urgentBacklog({}, now)).to.deep.equal({ l1: 0, l2: 0, oldest: null });
+      expect(K.reserveWei(3, 1_000_000n, 2n * 10n ** 9n)).to.equal(6n * 10n ** 15n);
+      expect(K.reserveWei(0, 1_000_000n, 10n ** 9n)).to.equal(0n);
+      expect(K.reserveWei(2, 1_000_000n, null)).to.equal(0n);
+    });
+
+    it("urgent work is not held by the ordinary daily limit: it is sent and flagged as over the ordinary budget", function () {
+      const ledger = [entry(now - 100, 9n * 10n ** 16n)]; // 0.09 of the ordinary 0.1
+      const big = 5n * 10n ** 16n; // would take the day to 0.14
+      const deferred = K.checkBudget(tx({ ledger, worstCaseWei: big }));
+      expect(deferred).to.include({ ok: false, kind: "daily" });
+      const urgent = K.checkBudget(tx({ ledger, worstCaseWei: big, cls: K.URGENT }));
+      expect(urgent).to.deep.equal({ ok: true, kind: null, reason: null, overOrdinary: true });
+      expect(K.checkBudget(tx({ ledger, worstCaseWei: 10n ** 15n, cls: K.URGENT })).overOrdinary).to.equal(false); // fits the ordinary limit
+    });
+
+    it("the emergency ceiling stops urgent work; it counts everything the key spent in 24 hours", function () {
+      const ledger = [entry(now - 100, 3n * 10n ** 17n), { ...entry(now - 50, 15n * 10n ** 16n), cls: K.URGENT }]; // 0.45 ETH
+      const v = K.checkBudget(tx({ ledger, worstCaseWei: 6n * 10n ** 16n, cls: K.URGENT }));
+      expect(v).to.include({ ok: false, kind: "ceiling" });
+      expect(v.reason).to.equal("L1 spend in the last 24 h is 0.45 ETH; this urgent transaction could add 0.06 and pass the emergency ceiling of 0.5 ETH");
+      expect(K.checkBudget(tx({ ledger, worstCaseWei: 5n * 10n ** 16n, cls: K.URGENT })).ok).to.equal(true); // exactly at the ceiling
+      expect(K.checkBudget(tx({ ledger, worstCaseWei: 6n * 10n ** 16n, cls: K.URGENT, now: now + K.DAY })).ok).to.equal(true);
+    });
+
+    it("separate gas price caps: urgent work goes up to its own cap, deferrable work stops at the ordinary one", function () {
+      const at = (gwei, cls) => K.checkBudget(tx({ gasPriceWei: BigInt(gwei) * 10n ** 9n, cls }));
+      expect(at(60, K.DEFERRABLE)).to.include({ ok: false, kind: "gas_price", reason: "L1 gas price 60 gwei is above the cap of 50 gwei" });
+      expect(at(60, K.URGENT).ok).to.equal(true);
+      expect(at(200, K.URGENT).ok).to.equal(true);
+      expect(at(201, K.URGENT)).to.include({ ok: false, kind: "gas_price", reason: "L1 gas price 201 gwei is above the urgent cap of 200 gwei" });
+      // Limits without urgent values (older callers) fall back to the ordinary ones.
+      expect(K.checkBudget({ ...tx({ gasPriceWei: 60n * 10n ** 9n, cls: K.URGENT }), limits })).to.include({ ok: false, kind: "gas_price" });
+    });
+
+    it("deferrable work leaves the reserve of the pending urgent work alone, in the daily limit and in the balance", function () {
+      const reserve = 4n * 10n ** 16n; // e.g. 2 revocations × 1,000,000 gas × 20 gwei
+      const ledger = [entry(now - 100, 5n * 10n ** 16n)]; // 0.05 of 0.1
+      const fits = K.checkBudget(tx({ ledger, worstCaseWei: 10n ** 16n }));
+      expect(fits.ok).to.equal(true);
+      const v = K.checkBudget(tx({ ledger, worstCaseWei: 2n * 10n ** 16n, reserveWei: reserve, reserveCount: 2 }));
+      expect(v).to.include({ ok: false, kind: "reserve" });
+      expect(v.reason).to.equal("L1 spend in the last 24 h is 0.05 ETH; this deferrable transaction could add 0.02, and 0.04 ETH are reserved for 2 pending revocation(s): together they pass the daily limit of 0.1 ETH");
+      expect(K.checkBudget(tx({ ledger, worstCaseWei: 10n ** 16n, reserveWei: reserve, reserveCount: 2 })).ok).to.equal(true); // exactly at the limit
+      // The balance: enough for the transaction, not for the transaction and the reserve.
+      const poor = K.checkBudget(tx({ worstCaseWei: 10n ** 16n, balanceWei: 3n * 10n ** 16n, reserveWei: reserve, reserveCount: 2 }));
+      expect(poor).to.include({ ok: false, kind: "reserve" });
+      expect(poor.reason).to.match(/^L1 balance 0\.03 ETH cannot cover this deferrable transaction of up to 0\.01 ETH while 0\.04 ETH are reserved for 2 pending revocation\(s\)$/);
+      // Urgent work spends from the reserve: no reserve is applied to it.
+      expect(K.checkBudget(tx({ worstCaseWei: 10n ** 16n, balanceWei: 3n * 10n ** 16n, reserveWei: reserve, cls: K.URGENT })).ok).to.equal(true);
+      // …but it cannot spend what the key does not have.
+      expect(K.checkBudget(tx({ worstCaseWei: 10n ** 16n, balanceWei: 10n ** 15n, cls: K.URGENT }))).to.include({ ok: false, kind: "balance" });
+    });
+
+    it("spend per class and the over-budget flag come from the ledger; entries from before the classes count as deferrable", function () {
+      const ledger = [entry(now - 10, 7n), { ...entry(now - 20, 11n), cls: K.URGENT }, { ...entry(now - 30, 13n), cls: K.URGENT, overOrdinary: true }, { ...entry(now - 90_000, 17n), cls: K.URGENT, overOrdinary: true }];
+      expect(K.spentInWindow(ledger, "l1", now)).to.equal(31n);
+      expect(K.spentInWindow(ledger, "l1", now, K.DAY, K.URGENT)).to.equal(24n);
+      expect(K.spentInWindow(ledger, "l1", now, K.DAY, K.DEFERRABLE)).to.equal(7n);
+      expect(K.urgentOverBudget(ledger, "l1", now)).to.equal(true);
+      expect(K.urgentOverBudget(ledger, "l1", now + K.DAY)).to.equal(false); // the window moved on
+      expect(K.urgentOverBudget(ledger, "l2", now)).to.equal(false);
+    });
+  });
+
   it("BudgetError is recognisable", function () {
     const e = new K.BudgetError("no");
     expect(e.budget).to.equal(true);
@@ -353,6 +482,67 @@ describe("keeper lib: health and metrics", function () {
     expect(refused.budget.l1).to.include({ refusing: true, reason: "L1 spend … daily limit" });
     const longAgo = K.buildHealth(state(), live({ l1: { latest: 1, gasPriceWei: 1n, balanceWei: 10n ** 18n, lastRefusal: { at: now - 5000, reason: "old" } } }));
     expect(longAgo.budget.l1.refusing).to.equal(false);
+  });
+
+  it("urgent work: held above the urgent gas price cap, with the number waiting and the age of the oldest; metrics say why", function () {
+    // The state has two revocations not yet on L1 (records 1 and 2, the oldest revoked 900 s ago) and one awaiting its export.
+    const calm = K.buildHealth(state(), live());
+    expect(calm.budget.l1.urgent).to.deep.include({
+      pending: 2, oldestAgeSeconds: 900, maxGasPriceGwei: "500", emergencyCeilingPerDayEth: "5", held: false, overOrdinaryBudget: false, reason: null,
+      reserveGasPerItem: "1100000",
+    });
+    expect(calm.budget.l1.urgent.reserveEth).to.equal("0.0022"); // 2 × 1,100,000 gas × 1 gwei
+    expect(calm.budget.l2.urgent.pending).to.equal(1);
+
+    // 120 gwei: deferrable work refused (ordinary cap 100), urgent work still goes (cap 500): no urgent alarm.
+    const mid = K.buildHealth(state(), live({ l1: { latest: 1, gasPriceWei: 120n * 10n ** 9n, balanceWei: 10n ** 18n } }));
+    expect(mid.budget.l1.refusing).to.equal(true);
+    expect(mid.budget.l1.urgent.held).to.equal(false);
+
+    // 600 gwei: above the urgent cap too. Loud: a problem naming the count and the oldest's age.
+    const h = K.buildHealth(state(), live({ l1: { latest: 1, gasPriceWei: 600n * 10n ** 9n, balanceWei: 10n ** 18n } }));
+    expect(h.status).to.equal("degraded");
+    expect(h.budget.l1.urgent).to.deep.include({ held: true, heldBy: { gas_price: true, ceiling: false, balance: false } });
+    expect(h.problems[0]).to.equal("URGENT: 2 revocation(s) waiting, the oldest revoked 900 s ago; held on L1: L1 gas price 600 gwei is above the urgent cap of 500 gwei");
+    const text = K.renderMetrics(h);
+    expect(text).to.include('edma_keeper_urgent_held{chain="l1",reason="gas_price"} 1\n');
+    expect(text).to.include('edma_keeper_urgent_held{chain="l1",reason="ceiling"} 0\n');
+    expect(text).to.include('edma_keeper_urgent_pending{chain="l1"} 2\n');
+    expect(text).to.include("edma_keeper_urgent_oldest_age_seconds 900\n");
+
+    // Nothing urgent pending: a high price alone is no urgent alarm.
+    const empty = state();
+    for (const r of Object.values(empty.records)) r.deliveredAt = now - 1, r.pending = false;
+    expect(K.buildHealth(empty, live({ l1: { latest: 1, gasPriceWei: 600n * 10n ** 9n, balanceWei: 10n ** 18n } })).budget.l1.urgent.held).to.equal(false);
+
+    // A recent urgent refusal for the balance (or the ceiling) is reported with its kind.
+    const poor = K.buildHealth(state(), live({ l1: { latest: 1, gasPriceWei: 1n, balanceWei: 1n, lastUrgentRefusal: { at: now - 5, kind: "balance", reason: "L1 balance 0 ETH cannot cover …" } } }));
+    expect(poor.budget.l1.urgent).to.deep.include({ held: true, reason: "L1 balance 0 ETH cannot cover …" });
+    expect(poor.budget.l1.urgent.heldBy.balance).to.equal(true);
+  });
+
+  it("urgent work over the ordinary budget: an alarm, not a stop; the emergency ceiling reached is a hold", function () {
+    const s = state();
+    s.ledger.push({ t: now - 100, chain: "l1", action: "prove", cls: "deferrable", hash: ID(1), worstCaseWei: "1", feeWei: (9n * 10n ** 17n).toString() });
+    s.ledger.push({ t: now - 50, chain: "l1", action: "finalize", cls: "urgent", overOrdinary: true, hash: ID(2), worstCaseWei: "1", feeWei: (3n * 10n ** 17n).toString() });
+    const h = K.buildHealth(s, live());
+    expect(h.status).to.equal("degraded");
+    expect(h.budget.l1.urgent).to.deep.include({ overOrdinaryBudget: true, held: false, spentLast24hEth: "0.3" });
+    expect(h.budget.l1.spentLast24hEth).to.equal("1.2");
+    expect(h.problems[0]).to.equal("URGENT spending on L1 went beyond the ordinary daily limit of 1 ETH (1.2 ETH in the last 24 h, 0.3 ETH of it urgent): revocations keep going out, up to the emergency ceiling of 5 ETH");
+    const text = K.renderMetrics(h);
+    expect(text).to.include('edma_keeper_urgent_over_budget{chain="l1"} 1\n');
+    expect(text).to.include('edma_keeper_urgent_over_budget{chain="l2"} 0\n');
+    expect(text).to.include('edma_keeper_urgent_spend_last_24h_ether{chain="l1"} 0.3\n');
+    expect(text).to.include('edma_keeper_urgent_spend_ceiling_per_day_ether{chain="l1"} 5\n');
+
+    s.ledger.push({ t: now - 10, chain: "l1", action: "finalize", cls: "urgent", overOrdinary: true, hash: ID(3), worstCaseWei: "1", feeWei: (4n * 10n ** 18n).toString() });
+    const capped = K.buildHealth(s, live());
+    expect(capped.budget.l1.urgent).to.deep.include({ held: true, heldBy: { gas_price: false, ceiling: true, balance: false } });
+    expect(capped.budget.l1.urgent.reason).to.equal("L1 spend in the last 24 h (5.2 ETH) has reached the emergency ceiling of 5 ETH");
+    expect(K.renderMetrics(capped)).to.include('edma_keeper_urgent_held{chain="l1",reason="ceiling"} 1\n');
+    // A day later all of it has left the window.
+    expect(K.buildHealth(s, live({ now: now + K.DAY })).budget.l1.urgent).to.deep.include({ held: false, overOrdinaryBudget: false });
   });
 
   it("is failing when passes keep failing or have stopped", function () {

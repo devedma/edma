@@ -148,6 +148,45 @@ tests:
               description: "The keeper is unreachable, reports `failing`, or has not completed a pass for 5 minutes: revocations are not travelling to L1."
               runbook_url: ops/runbooks/KeeperDown.md
 
+  # ── Keeper, urgent work: revocations held above the urgent gas price cap for > 10 m → critical;
+  #    the ceiling idle stays silent; urgent spend beyond the ordinary daily limit → warning at once ──
+  - interval: 1m
+    input_series:
+      - series: 'edma_keeper_urgent_held{job="keeper",instance="keeper:9464",chain="l1",reason="gas_price"}'
+        values: '0x3 1x20'
+      - series: 'edma_keeper_urgent_held{job="keeper",instance="keeper:9464",chain="l1",reason="ceiling"}'
+        values: '0x23'
+      - series: 'edma_keeper_urgent_over_budget{job="keeper",instance="keeper:9464",chain="l1"}'
+        values: '0x2 1x5 0x5'
+      - series: 'edma_keeper_urgent_over_budget{job="keeper",instance="keeper:9464",chain="l2"}'
+        values: '0x12'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: KeeperUrgentHeld
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: KeeperUrgentHeld
+        exp_alerts:
+          - exp_labels: { severity: critical, component: keeper, job: keeper, instance: "keeper:9464", chain: l1, reason: gas_price }
+            exp_annotations:
+              summary: "Revocations held on l1 by the keeper's gas_price rail"
+              description: "Revocations are waiting and the keeper cannot send them on l1 (gas_price: urgent gas price cap, emergency ceiling or balance). Count waiting: edma_keeper_urgent_pending; age of the oldest: edma_keeper_urgent_oldest_age_seconds; reason in /status budget.<chain>.urgent."
+              runbook_url: ops/runbooks/KeeperUrgentHeld.md
+      - eval_time: 2m
+        alertname: KeeperUrgentOverBudget
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: KeeperUrgentOverBudget
+        exp_alerts:
+          - exp_labels: { severity: warning, component: keeper, job: keeper, instance: "keeper:9464", chain: l1 }
+            exp_annotations:
+              summary: "Keeper spends beyond its ordinary daily limit for revocations on l1"
+              description: "Urgent work (revocations) took the keeper's 24-hour spend on l1 beyond the ordinary daily limit; it keeps sending up to the emergency ceiling. Check that the revocations are real and the key is funded."
+              runbook_url: ops/runbooks/KeeperUrgentOverBudget.md
+      - eval_time: 10m
+        alertname: KeeperUrgentOverBudget
+        exp_alerts: []
+
   # ── EDMA protocol: pause, supply invariant, a healthy invariant stays silent ──
   - interval: 1m
     input_series:

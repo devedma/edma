@@ -6,17 +6,20 @@ still sends while it can pay; when it cannot, revocations and burn reports stop.
 **Fires when:** any of `edma_keeper_balance_low == 1` (the keeper's own flag, against its
 configured `minL1BalanceEth` / `minL2BalanceEth`), the chain exporter's
 `edma_account_balance_ether{role="keeper",chain="l1"}` below
-`edma:threshold:keeper_l1_min_balance_eth` (default 0.2 ETH, the keeper compose default
-`EDMA_KEEPER_MIN_L1_BALANCE_ETH`), or `{role="keeper",chain="l2"}` below
+`edma:threshold:keeper_l1_min_balance_eth` (default 0.4 ETH, the keeper's default
+`EDMA_KEEPER_MIN_L1_BALANCE_ETH`; 0.2 before the Amsterdam re-sizing), or `{role="keeper",chain="l2"}` below
 `edma:threshold:keeper_l2_min_balance_eth` (default 0.01 ETH, the keeper's `minL2BalanceEth`);
 held for `for: 10m`; `severity: warning`. The exporter watches the address
 `EDMA_KEEPER_ADDRESS` of `chain-exporter.env`.
 
 ## Impact
 
-None while the balance lasts. Per revocation on op-contracts v9 the keeper spends about 0.52 M L1
-gas (prove 272,209 + finalize 245,803, no resolve on type 5; `testnet/README.md` §8.1), per burn
-report about 0.59 M, and one L2 `exportStatus` of about 0.21 M L2 gas.
+None while the balance lasts. Per revocation the keeper spends about 1.0 M L1 gas on Ethereum
+after the Amsterdam fork (prove 565,082 + finalize 437,043; 0.52 M before it, no resolve on type
+5; `testnet/README.md` §8.0, §8.1), per burn report about 1.18 M, and one L2 `exportStatus` of
+about 0.21 M L2 gas. The balance is the last limit on revocations: urgent work is not held by the
+daily limit (keeper README, "Work classes"), so a mass revocation can empty the key down to what
+one transaction needs, and then revocations stop (`KeeperUrgentHeld`, reason `balance`).
 
 ## Check
 

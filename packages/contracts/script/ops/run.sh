@@ -92,12 +92,15 @@ for name in EDMA_OPS_KEY EDMA_OPS_L1_KEY EDMA_OPS_KEYSTORE_PASSWORD EDMA_L1_RPC_
   if [ -n "${!name:-}" ]; then export "$name"; DOCKER_ARGS+=(-e "$name"); fi
 done
 
+# The defaults come BEFORE the wrapper's own -e/--env arguments: with `docker run` the last -e of a
+# name wins, so `--env EDMA_L2_RPC_URL=…` must not be overridden by the default (it was, until
+# 2 Dec 2026: found by testnet/scripts/safe-batch.sh).
 exec docker run --rm --network "$NETWORK" \
+  -e EDMA_L1_RPC_URL="${EDMA_L1_RPC_URL:-http://l1:8545}" \
+  -e EDMA_L2_RPC_URL="${EDMA_L2_RPC_URL:-http://l2:8545}" \
+  -e EDMA_DEPLOYMENT="${EDMA_DEPLOYMENT:-/deployments/devnet/addresses.json}" \
   ${DOCKER_ARGS[@]+"${DOCKER_ARGS[@]}"} \
   -v edma-contracts-work:/deps:ro \
   -v "$SCRIPTS":/script:ro \
   -e NODE_PATH=/deps/node_modules \
-  -e EDMA_L1_RPC_URL="${EDMA_L1_RPC_URL:-http://l1:8545}" \
-  -e EDMA_L2_RPC_URL="${EDMA_L2_RPC_URL:-http://l2:8545}" \
-  -e EDMA_DEPLOYMENT="${EDMA_DEPLOYMENT:-/deployments/devnet/addresses.json}" \
   node:22 node /script/ops/cli.js "$TOOL" "$@"

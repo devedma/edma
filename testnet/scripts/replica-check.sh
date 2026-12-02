@@ -1,11 +1,11 @@
 #!/bin/bash
 # Mode "beacon" only — data availability check: a FRESH op-reth + op-node (Compose profile "replica")
 # that know only the genesis, the rollup config and the L1 (execution RPC + beacon API), with p2p
-# disabled, must derive the chain from the blobs on L1 up to the sequencer's safe head, block hash
-# for block hash. Stops the replica pair afterwards (its volume is kept until down.sh --wipe).
+# disabled, must derive the chain from the batches on L1 (blobs, or calldata with
+# EDMA_BATCHER_DA=calldata) up to the sequencer's safe head, block hash for block hash. Stops the replica pair afterwards (its volume is kept until down.sh --wipe).
 #   bash testnet/scripts/replica-check.sh [timeout seconds, default 1800]
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
-[ "${L1_MODE:-local}" = "beacon" ] || die "replica-check.sh needs EDMA_L1_MODE=beacon (blobs on a real L1)"
+[ "${L1_MODE:-local}" = "beacon" ] || die "replica-check.sh needs EDMA_L1_MODE=beacon (a real L1 with a beacon API)"
 TIMEOUT="${1:-1800}"
 T=$(t0)
 seq_status() { rpc "$OP_NODE_HOST_PORT" optimism_syncStatus | jq -c '.result'; }
@@ -33,7 +33,7 @@ echo "   sequencer block $TARGET: $h1  stateRoot $r1"
 echo "   replica   block $TARGET: $h2  stateRoot $r2"
 [ -n "$h1" ] && [ "$h1" = "$h2" ] && [ "$r1" = "$r2" ] || die "the replica's block $TARGET differs from the sequencer's"
 peers="$(cast_net rpc --rpc-url http://replica-node:9545 opp2p_peerStats 2>/dev/null || echo 'p2p disabled')"
-echo "   ✓ same block hash and state root at the safe head, derived from L1 blobs alone (replica p2p: $peers)"
+echo "   ✓ same block hash and state root at the safe head, derived from L1 alone: batches as ${BATCHER_DA_TYPE:-blobs} (replica p2p: $peers)"
 rep_status | jq -c '{unsafe: .unsafe_l2.number, safe: .safe_l2.number, finalized: .finalized_l2.number, l1: .current_l1.number}' > "$RUN_DIR/replica/status.json"
 docker logs edma-rehearsal-replica-node > "$RUN_DIR/replica/replica-node.log" 2>&1 || true
 COMPOSE_PROFILES=replica compose stop replica-node replica-reth >/dev/null 2>&1 || true

@@ -150,6 +150,24 @@ groups:
           description: "A budget rail on {{ $labels.chain }} has held back the keeper for an hour (gas price above the cap or the daily limit used up)."
           runbook_url: ops/runbooks/KeeperBudgetRefusing.md
 
+      - alert: KeeperUrgentHeld
+        expr: edma_keeper_urgent_held == 1
+        for: 10m
+        labels: { severity: critical, component: keeper }
+        annotations:
+          summary: "Revocations held on {{ $labels.chain }} by the keeper's {{ $labels.reason }} rail"
+          description: "Revocations are waiting and the keeper cannot send them on {{ $labels.chain }} ({{ $labels.reason }}: urgent gas price cap, emergency ceiling or balance). Count waiting: edma_keeper_urgent_pending; age of the oldest: edma_keeper_urgent_oldest_age_seconds; reason in /status budget.<chain>.urgent."
+          runbook_url: ops/runbooks/KeeperUrgentHeld.md
+
+      - alert: KeeperUrgentOverBudget
+        expr: edma_keeper_urgent_over_budget == 1
+        for: 0m
+        labels: { severity: warning, component: keeper }
+        annotations:
+          summary: "Keeper spends beyond its ordinary daily limit for revocations on {{ $labels.chain }}"
+          description: "Urgent work (revocations) took the keeper's 24-hour spend on {{ $labels.chain }} beyond the ordinary daily limit; it keeps sending up to the emergency ceiling. Check that the revocations are real and the key is funded."
+          runbook_url: ops/runbooks/KeeperUrgentOverBudget.md
+
       - alert: KeeperBalanceLow
         expr: |
           edma_keeper_balance_low == 1

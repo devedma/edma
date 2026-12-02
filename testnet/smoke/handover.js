@@ -3,8 +3,9 @@
 //   · shows that accepting before the delay is refused (simulated from the Safe's address);
 //   · waits for the schedule of the five AccessControlDefaultAdminRules contracts;
 //   · one Safe transaction (MultiSendCallOnly, signed by 2 of 3 owners) with the eight calls;
-//   · reads everything back; writes the same batch as Safe Transaction Builder JSON.
-const { ethers, context, waitFor, safeExec, txBuilderJson, readJson, writeJson, sleep, L2_CHAIN_ID } = require("./lib");
+//   · writes the batch as Safe Transaction Builder JSON, validates the file offline (import rules
+//     and checksum of the app) and executes the FILE's transactions; reads everything back.
+const { ethers, context, waitFor, safeExec, txBuilderJson, txbuilder, readJson, writeJson, sleep, L2_CHAIN_ID } = require("./lib");
 
 const AC = [
   "function acceptDefaultAdminTransfer()",
@@ -62,10 +63,22 @@ async function main() {
     { to: d.contracts.PoVRegistry, data: regI.encodeFunctionData("acceptApplication", [d.trade.appId]) },
     { to: d.contracts.PoVRegistry, data: regI.encodeFunctionData("acceptApplication", [d.energy.appId]) },
   ];
-  writeJson("/run/edma/safe-handover.txbuilder.json", txBuilderJson("EDMA admin handover (accept)", L2_CHAIN_ID, safe, calls));
+  const BATCH = "/run/edma/safe-handover.txbuilder.json";
+  writeJson(BATCH, txBuilderJson("EDMA admin handover (accept)", L2_CHAIN_ID, safe, calls));
+  // What is executed is the FILE, read back from disk: validated against the Transaction Builder's
+  // import rules and checksum (lib/txbuilder.js), its transactions taken as the app takes them
+  // (raw = to, value, data) and sent as the Safe interface sends a batch (MultiSendCallOnly by
+  // DELEGATECALL, signed by 2 of 3 owners).
+  const tb = txbuilder();
+  const file = require("fs").readFileSync(BATCH, "utf8");
+  const v = tb.assertValidBatchFile(file, { chainId: String(L2_CHAIN_ID), safe });
+  const raw = tb.rawTransactions(JSON.parse(file));
+  if (raw.length !== calls.length || raw.some((t, i) => !same(t.to, calls[i].to) || t.data !== calls[i].data || t.value !== "0")) throw new Error("the written batch differs from the planned calls");
+  console.log(`     ✓ ${BATCH.replace("/run/", ".run/")}: valid Transaction Builder file (chain ${L2_CHAIN_ID}, Safe ${safe}, ${raw.length} transactions, checksum ${v.checksum.slice(0, 10)}…${v.warnings.length ? `, warnings: ${v.warnings.join("; ")}` : ""})`);
   const keys = require("./lib").readEnvFile("/secrets/keys.env");
   const signers = ["SAFE_OWNER_1", "SAFE_OWNER_2"].map((r) => new ethers.Wallet(keys[r]));
-  const receipt = await safeExec("Safe.execTransaction(MultiSendCallOnly: 8 calls), signed by owners 1 and 2", safe, calls, signers, c.wallet("SAFE_OWNER_1", c.l2), L2_CHAIN_ID);
+  const receipt = await safeExec("Safe.execTransaction(MultiSendCallOnly: the file's 8 transactions), signed by owners 1 and 2", safe,
+    raw.map((t) => ({ to: t.to, data: t.data, value: BigInt(t.value) })), signers, c.wallet("SAFE_OWNER_1", c.l2), L2_CHAIN_ID);
 
   console.log("[4] Read back");
   const DEFAULT_ADMIN_ROLE = ethers.ZeroHash;

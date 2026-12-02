@@ -601,45 +601,60 @@ describe("revocation keeper (real contracts, mock messenger for the L1 leg)", fu
   });
 
   describe("budget rails", function () {
-    it("above the maximum L1 gas price it sends nothing on L1 and says so in health; it resumes when the cap allows", async function () {
+    it("separate gas price caps: above the ordinary cap a revocation still goes; above the urgent cap it waits and alarms with the count and the age of the oldest", async function () {
       const f = await loadFixture(deploy);
       const w = await world(f);
       const recordId = await exportedRecord(f, "budget.price");
       const index = await f.l2Messenger.sentCount();
       await revoke(f, recordId);
-      const tight = await start(w, { env: { EDMA_KEEPER_MAX_L1_GAS_PRICE_GWEI: "0.000000001" } });
+      const tiny = "0.000000001"; // 1 wei: far below the network's price
+      const tight = await start(w, { env: { EDMA_KEEPER_MAX_L1_GAS_PRICE_GWEI: tiny, EDMA_KEEPER_MAX_L1_URGENT_GAS_PRICE_GWEI: tiny } });
       await runToEnd(w, tight, 3);
-      // The L2 export has its own rail and went through; the L1 leg is held.
+      // The L2 export has its own rails and went through; the L1 leg is held by the urgent cap.
       expect(await statusExports(f, recordId)).to.have.length(1);
       expect(await nonceOf(tight.address)).to.equal(1);
       expect(await proofs(w, index)).to.equal(0);
       const message = messagesOf(tight, recordId).find((m) => m.kind === "status");
-      expect(message.stage).to.equal("sent");
-      expect(message.blocker).to.match(/^budget: L1 gas price [\d.]+ gwei is above the cap of 0\.000000001 gwei$/);
+      expect(message).to.include({ stage: "sent", cls: K.URGENT });
+      expect(message.blocker).to.match(/^budget: L1 gas price [\d.]+ gwei is above the urgent cap of 0\.000000001 gwei$/);
       expect(message.attempts).to.deep.equal({}); // a refusal is not a failure: no backoff
       const h = tight.health();
       expect(h.status).to.equal("degraded");
+      expect(h.budget.l1.urgent).to.deep.include({ held: true, pending: 1, heldBy: { gas_price: true, ceiling: false, balance: false } });
+      expect(h.problems[0]).to.match(/^URGENT: 1 revocation\(s\) waiting, the oldest revoked \d+ s ago; held on L1: L1 gas price [\d.]+ gwei is above the urgent cap of 0\.000000001 gwei$/);
       expect(h.budget.l1.refusing).to.equal(true);
-      expect(h.budget.l1.reason).to.match(/L1 gas price .* above the cap/);
-      expect(h.problems[0]).to.match(/^refusing to send on L1: L1 gas price/);
       expect(h.budget.l2.refusing).to.equal(false);
+      expect(tight.state.counters.urgentRefusals).to.be.greaterThan(0);
       expect(tight.state.counters.budgetRefusals).to.be.greaterThan(0);
-      expect(K.renderMetrics(h)).to.include('edma_keeper_budget_refusing{chain="l1"} 1\n');
+      const text = K.renderMetrics(h);
+      expect(text).to.include('edma_keeper_urgent_held{chain="l1",reason="gas_price"} 1\n');
+      expect(text).to.include('edma_keeper_urgent_pending{chain="l1"} 1\n');
+      expect(text).to.include('edma_keeper_budget_refusing{chain="l1"} 1\n');
+      expect(w.logs.some((l) => /URGENT HELD prove on L1: L1 gas price .* above the urgent cap .*; 1 revocation\(s\) waiting, the oldest revoked \d+ s ago \(0x[0-9a-f]{64}\)$/.test(l))).to.equal(true);
 
-      const normal = await start(w);
-      await runToEnd(w, normal);
+      // The ordinary cap alone (1 wei) holds deferrable work only: the revocation goes out.
+      const ordinaryOnly = await start(w, { env: { EDMA_KEEPER_MAX_L1_GAS_PRICE_GWEI: tiny } });
+      await runToEnd(w, ordinaryOnly);
       expect(await f.mirror.isValid(recordId)).to.equal(false);
-      expect(normal.health().budget.l1.refusing).to.equal(false);
+      const after = ordinaryOnly.health();
+      expect(after.budget.l1.urgent.held).to.equal(false);
+      expect(after.budget.l1.refusing).to.equal(true); // deferrable work would still be refused
+      expect(ordinaryOnly.state.ledger.filter((e) => e.chain === "l1").map((e) => `${e.action}:${e.cls}`)).to.deep.equal(["prove:urgent", "finalize:urgent"]);
     });
 
-    it("never offers more than the cap for gas, even when the network's price is below it", async function () {
+    it("never offers more than the class's cap for gas, even when the network's price is below it", async function () {
       const f = await loadFixture(deploy);
       const w = await world(f);
       const recordId = await exportedRecord(f, "budget.cap");
       await revoke(f, recordId);
       const price = (await ethers.provider.getFeeData()).gasPrice;
       const capWei = price + 1000n; // just above the current price, far below ethers' default 2 × base + tip
-      const keeper = await start(w, { env: { EDMA_KEEPER_MAX_L1_GAS_PRICE_GWEI: K.formatUnits(capWei, 9), EDMA_KEEPER_MAX_L2_GAS_PRICE_GWEI: K.formatUnits(capWei, 9) } });
+      const cap = K.formatUnits(capWei, 9);
+      // Ordinary caps of 1 wei: everything the keeper sends here is urgent and capped by the urgent cap.
+      const keeper = await start(w, { env: {
+        EDMA_KEEPER_MAX_L1_GAS_PRICE_GWEI: "0.000000001", EDMA_KEEPER_MAX_L2_GAS_PRICE_GWEI: "0.000000001",
+        EDMA_KEEPER_MAX_L1_URGENT_GAS_PRICE_GWEI: cap, EDMA_KEEPER_MAX_L2_URGENT_GAS_PRICE_GWEI: cap,
+      } });
       const from = (await ethers.provider.getBlockNumber()) + 1;
       await runToEnd(w, keeper);
       expect(await f.mirror.isValid(recordId)).to.equal(false);
@@ -654,25 +669,60 @@ describe("revocation keeper (real contracts, mock messenger for the L1 leg)", fu
       expect(seen).to.equal(3);
     });
 
-    it("refuses a transaction that could pass the daily spend limit, keeps the revocation queued and reports it", async function () {
+    it("a revocation is not held by the ordinary daily limit: it is delivered, flagged as over budget, and the flag survives a restart for 24 hours", async function () {
       const f = await loadFixture(deploy);
       const w = await world(f);
       const recordId = await exportedRecord(f, "budget.day");
-      const index = await f.l2Messenger.sentCount();
       await revoke(f, recordId);
       // Enough for the proof (about 50,000 gas), not for a finalize with a 3,000,000 gas limit.
       const keeper = await start(w, { env: { EDMA_KEEPER_MAX_L1_SPEND_PER_DAY_ETH: "0.001" } });
+      await runToEnd(w, keeper);
+      expect(await f.mirror.isValid(recordId)).to.equal(false);
+      const message = messagesOf(keeper, recordId).find((m) => m.kind === "status");
+      expect(message).to.include({ stage: "done", cls: K.URGENT });
+      const l1 = keeper.state.ledger.filter((e) => e.chain === "l1");
+      expect(l1.map((e) => [e.action, e.cls, e.overOrdinary])).to.deep.equal([["prove", "urgent", false], ["finalize", "urgent", true]]);
+      expect(keeper.state.counters.urgentOverBudgetSends).to.equal(1);
+      expect(keeper.state.counters.urgentRefusals).to.equal(0);
+      const h = keeper.health();
+      expect(h.status).to.equal("degraded");
+      expect(h.budget.l1.urgent).to.deep.include({ overOrdinaryBudget: true, held: false, pending: 0 });
+      expect(h.budget.l1.urgent.spentLast24hWei).to.equal(h.budget.l1.spentLast24hWei); // all of it urgent
+      expect(h.problems[0]).to.match(/^URGENT spending on L1 went beyond the ordinary daily limit of 0\.001 ETH \([\d.]+ ETH in the last 24 h, [\d.]+ ETH of it urgent\): revocations keep going out, up to the emergency ceiling of 5 ETH$/);
+      expect(K.renderMetrics(h)).to.include('edma_keeper_urgent_over_budget{chain="l1"} 1\n');
+      expect(w.logs.some((l) => /URGENT OVER BUDGET on L1: finalize sent although the last 24 h .* pass the ordinary daily limit of 0\.001 ETH; emergency ceiling 5 ETH$/.test(l))).to.equal(true);
+
+      // Restart: the spend accounting (classes, the flag) is read back from the state file.
+      const again = await start(w, { env: { EDMA_KEEPER_MAX_L1_SPEND_PER_DAY_ETH: "0.001" } });
+      const h2 = again.health();
+      expect(h2.budget.l1.urgent).to.deep.include({ overOrdinaryBudget: true, spentLast24hWei: h.budget.l1.urgent.spentLast24hWei });
+      expect(again.state.counters.urgentOverBudgetSends).to.equal(1);
+      // After 24 hours the window has moved on.
+      await w.advance(K.DAY + 1);
+      await again.tick();
+      expect(again.health().budget.l1.urgent.overOrdinaryBudget).to.equal(false);
+    });
+
+    it("the emergency ceiling stops a revocation, keeps it queued and alarms; raised, the same state carries on", async function () {
+      const f = await loadFixture(deploy);
+      const w = await world(f);
+      const recordId = await exportedRecord(f, "budget.ceiling");
+      const index = await f.l2Messenger.sentCount();
+      await revoke(f, recordId);
+      // Enough for the proof (about 50,000 gas), not for a finalize with a 3,000,000 gas limit.
+      const keeper = await start(w, { env: { EDMA_KEEPER_MAX_L1_SPEND_PER_DAY_ETH: "0.001", EDMA_KEEPER_MAX_L1_URGENT_SPEND_PER_DAY_ETH: "0.001" } });
       await runToEnd(w, keeper, 4);
       expect(await proofs(w, index)).to.equal(1);
       expect(await f.l1Messenger.finalizedWithdrawals(index)).to.equal(false);
       expect(await f.mirror.isValid(recordId)).to.equal(true);
       const message = messagesOf(keeper, recordId).find((m) => m.kind === "status");
       expect(message.stage).to.equal("proven");
-      expect(message.blocker).to.match(/^budget: L1 spend in the last 24 h is [\d.]+ ETH; this transaction could add [\d.]+ and pass the daily limit of 0\.001 ETH$/);
+      expect(message.blocker).to.match(/^budget: L1 spend in the last 24 h is [\d.]+ ETH; this urgent transaction could add [\d.]+ and pass the emergency ceiling of 0\.001 ETH$/);
       const h = keeper.health();
       expect(h.status).to.equal("degraded");
-      expect(h.budget.l1).to.include({ refusing: true, maxSpendPerDayEth: "0.001" });
-      expect(BigInt(h.budget.l1.spentLast24hWei)).to.be.greaterThan(0n);
+      expect(h.budget.l1.urgent).to.deep.include({ held: true, pending: 1, emergencyCeilingPerDayEth: "0.001", heldBy: { gas_price: false, ceiling: true, balance: false } });
+      expect(h.problems[0]).to.match(/^URGENT: 1 revocation\(s\) waiting, the oldest revoked \d+ s ago; held on L1: L1 spend .* emergency ceiling of 0\.001 ETH$/);
+      expect(K.renderMetrics(h)).to.include('edma_keeper_urgent_held{chain="l1",reason="ceiling"} 1\n');
       expect(h.oldestPendingRevocation.recordId).to.equal(recordId.toLowerCase());
       expect(keeper.pendingCount()).to.equal(1);
       // What it did spend is booked with the fee actually paid.
@@ -681,8 +731,8 @@ describe("revocation keeper (real contracts, mock messenger for the L1 leg)", fu
       expect(BigInt(booked[0].feeWei)).to.equal(BigInt(h.budget.l1.spentLast24hWei));
       expect(BigInt(booked[0].feeWei) < BigInt(booked[0].worstCaseWei)).to.equal(true);
 
-      // The operator raises the limit: the same state carries on.
-      const raised = await start(w, { env: { EDMA_KEEPER_MAX_L1_SPEND_PER_DAY_ETH: "1" } });
+      // The operator raises the ceiling: the same state carries on.
+      const raised = await start(w, { env: { EDMA_KEEPER_MAX_L1_SPEND_PER_DAY_ETH: "0.001" } });
       await runToEnd(w, raised);
       expect(await f.mirror.isValid(recordId)).to.equal(false);
       expect(await proofs(w, index)).to.equal(1);
@@ -690,19 +740,57 @@ describe("revocation keeper (real contracts, mock messenger for the L1 leg)", fu
       expect(raised.state.totals.l2.txs).to.equal(1);
     });
 
-    it("the L2 rail holds the export itself", async function () {
+    it("a revocation of a record Ethereum never received is deferrable (held by the daily limit) until the record arrives on L1", async function () {
+      const f = await loadFixture(deploy);
+      const w = await world(f);
+      const recordId = await passClaim(f, { subject: id("keeper.budget.unknown"), factHash: id("keeper fact.budget.unknown") });
+      const recordIndex = await f.l2Messenger.sentCount();
+      await f.exporter.exportRecord(recordId, f.MIN_RECORD_GAS); // exported VALID, never relayed
+      expect(await f.mirror.isKnown(recordId)).to.equal(false);
+      await revoke(f, recordId);
+      const tinyDay = { EDMA_KEEPER_MAX_L1_SPEND_PER_DAY_ETH: "0.000000000000000001" };
+      const keeper = await start(w, { env: tinyDay });
+      await runToEnd(w, keeper, 3);
+      const message = messagesOf(keeper, recordId).find((m) => m.kind === "status");
+      expect(message).to.include({ stage: "sent", cls: K.DEFERRABLE });
+      expect(message.blocker).to.match(/daily limit of 0\.000000000000000001 ETH$/);
+      expect(keeper.state.records[recordId.toLowerCase()].l1Known).to.equal(false);
+      expect(keeper.state.ledger.find((e) => e.action === "exportStatus").cls).to.equal(K.DEFERRABLE);
+      const h = keeper.health();
+      expect(h.budget.l1.urgent).to.deep.include({ pending: 0, held: false, overOrdinaryBudget: false });
+      expect(h.records.revokedNotYetOnL1).to.equal(1);
+
+      // The record is relayed to L1 (it now reads VALID there): the revocation is urgent from the next pass.
+      await f.relay(recordIndex);
+      expect(await f.mirror.isValid(recordId)).to.equal(true);
+      await runToEnd(w, keeper);
+      expect(await f.mirror.isValid(recordId)).to.equal(false);
+      expect(messagesOf(keeper, recordId).find((m) => m.kind === "status")).to.include({ stage: "done", cls: K.URGENT });
+      expect(keeper.health().budget.l1.urgent.overOrdinaryBudget).to.equal(true);
+    });
+
+    it("on L2 the export of a revocation passes the ordinary daily limit; the L2 emergency ceiling holds it", async function () {
       const f = await loadFixture(deploy);
       const w = await world(f);
       const recordId = await exportedRecord(f, "budget.l2");
       await revoke(f, recordId);
-      const keeper = await start(w, { env: { EDMA_KEEPER_MAX_L2_SPEND_PER_DAY_ETH: "0.000000001" } });
-      await runToEnd(w, keeper, 3);
-      expect(await nonceOf(keeper.address)).to.equal(0);
+      const tiny = "0.000000001";
+      const held = await start(w, { env: { EDMA_KEEPER_MAX_L2_SPEND_PER_DAY_ETH: tiny, EDMA_KEEPER_MAX_L2_URGENT_SPEND_PER_DAY_ETH: tiny } });
+      await runToEnd(w, held, 3);
+      expect(await nonceOf(held.address)).to.equal(0);
       expect(await f.exporter.isStatusStale(recordId)).to.equal(true);
-      const h = keeper.health();
-      expect(h.budget.l2.refusing).to.equal(true);
+      const h = held.health();
+      expect(h.budget.l2.urgent).to.deep.include({ held: true, pending: 1 });
+      expect(h.budget.l2.urgent.heldBy.ceiling).to.equal(true);
       expect(h.records.awaitingExport).to.equal(1);
-      expect(keeper.state.records[recordId.toLowerCase()].lastError).to.match(/L2 spend .* daily limit/);
+      expect(held.state.records[recordId.toLowerCase()].lastError).to.match(/L2 spend .* emergency ceiling/);
+
+      const passes = await start(w, { env: { EDMA_KEEPER_MAX_L2_SPEND_PER_DAY_ETH: tiny } });
+      await runToEnd(w, passes);
+      expect(await f.mirror.isValid(recordId)).to.equal(false);
+      const l2 = passes.state.ledger.filter((e) => e.chain === "l2");
+      expect(l2.map((e) => [e.action, e.cls, e.overOrdinary])).to.deep.equal([["exportStatus", "urgent", true]]);
+      expect(passes.health().budget.l2.urgent.overOrdinaryBudget).to.equal(true);
     });
 
     it("raises the balance alarm below the minimum and keeps working", async function () {
@@ -1069,7 +1157,7 @@ describe("revocation keeper (real contracts, mock messenger for the L1 leg)", fu
       expect(haystack.length).to.be.greaterThan(2000);
       expect(haystack.toLowerCase()).to.not.include(key.slice(2).toLowerCase());
       expect(haystack).to.not.include("junk"); // nor the mnemonic
-      expect(w.logs.some((l) => /sent exportStatus on L2: 0x[0-9a-f]{64}/.test(l))).to.equal(true);
+      expect(w.logs.some((l) => /sent exportStatus on L2 \(urgent\): 0x[0-9a-f]{64}/.test(l))).to.equal(true);
     });
   });
 });

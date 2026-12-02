@@ -17,7 +17,7 @@ contracts, read from their source.
 ## How to use these runbooks
 
 - An alert links to `<AlertName>.md` (one page per alert of
-  `ops/monitoring/prometheus/rules/alerts.yml`, 38 today). That page says what the alert means,
+  `ops/monitoring/prometheus/rules/alerts.yml`, 40 today). That page says what the alert means,
   when exactly it fires (the threshold rule of `thresholds.yml` it uses, its `for:` and
   `severity:`), what to check, and which procedure to follow.
 - Emergency procedures are `emergency-*.md`; routine ones `routine-*.md`.
@@ -37,7 +37,7 @@ contracts, read from their source.
 
 | who | how |
 | --- | --- |
-| **Admin Safe** (L2) | a Safe transaction proposed by one owner and signed to the threshold. The rehearsal wrote its hand-over batch as Safe Transaction Builder JSON (`.run/edma/safe-handover.txbuilder.json`) and executed it through the Safe contracts directly [local]. Whether the Safe{Wallet} interface works on chain 7410 has **not** been checked (`testnet/README.md` §6.3): until it is, owners sign with the same tool the rehearsal used. |
+| **Admin Safe** (L2) | a Safe transaction proposed by one owner and signed to the threshold. The rehearsal wrote its hand-over batch as Safe Transaction Builder JSON (`.run/edma/safe-handover.txbuilder.json`) and executed it through the Safe contracts directly [local]. Whether the Safe{Wallet} interface works on chain 7410 has **not** been checked (`testnet/README.md` §6.3): until it is, owners sign with the same tool the rehearsal used. Every batch file carries the Transaction Builder's own checksum; check a file before sending it for signing: `node packages/contracts/script/ops/txbuilder-check.js <file>` (see `script/ops/README.md`). |
 | **Guardian, operator, redeemer** (single keys) | `cast send` in the pinned Foundry container, key from a keystore file or a hardware wallet, never on the command line. See the template below. |
 | reads | `cast call` in the same container, or the SDK (`packages/sdk`). |
 | **operator tools** | `script/ops/run.sh <tool> -- <options>`, run from `edma-contracts/packages/contracts` (Docker only): `verify-deployment`, `pause-all`, `unpause-all`, `records-by-attestor`, `weekly-checks`. Dry run by default; a write tool sends only with `--send` (key passed by name: `EDMA_OPS_KEY`, `EDMA_OPS_L1_KEY`) or writes a Safe Transaction Builder file with `--safe-batch`. Every option and exit code: `packages/contracts/script/ops/README.md`. |
@@ -153,8 +153,8 @@ keys: `BatcherOutOfFunds.md`, `ProposerOutOfFunds.md`.
 | level | meaning | examples | who acts | who decides beyond the first step |
 | --- | --- | --- | --- | --- |
 | **SEV-1** | funds, supply or record integrity at risk **now** | key compromise (attestor, operator, Safe signer), `EdmaBridgeSupplyInvariantViolated`, `EdmaBurnLedgerInvariantViolated`, `KeeperBridgeAlert` (supply), `SafeHeadSequencingWindowRisk`, an unplanned `EdmaContractPaused` or `EdmaAdminTransferPending`, a wrong output proposal, guardian key stolen | the on-call engineer may **pause** at once without asking (a pause moves nothing and only the Safe can lift it) | incident lead + Safe signers; every unpause is a Safe decision |
-| **SEV-2** | service down or degraded, no funds at risk | `SequencerStopped`, `SafeHeadNotAdvancing`, `L1RpcDown`, `L2RpcDown`, `PublicRpcDown`, `KeeperDown`, `KeeperRevocationStuck`, `BatcherOutOfFunds`, `ProposerOutOfFunds`, `DiskAlmostFull`, `L1RpcErrors` | on-call | incident lead |
-| **SEV-3** | degradation users do not see yet | `BatcherBehind`, `ProposerBehind`, `FinalizedHeadNotAdvancing`, `KeeperDegraded`, `KeeperExportStuck`, `KeeperBudgetRefusing`, `EdmaExportedStatusStale`, `EdmaBurnReportNotSent`, `DiskFilling`, `ClockSkew`, the `…BalanceLow` alerts, the monitoring alerts (`ScrapeTargetDown`, `ChainExporterFailing`, `EdmaContractReadFailing`) | on-call, business hours | on-call |
+| **SEV-2** | service down or degraded, no funds at risk | `SequencerStopped`, `SafeHeadNotAdvancing`, `L1RpcDown`, `L2RpcDown`, `PublicRpcDown`, `KeeperDown`, `KeeperRevocationStuck`, `KeeperUrgentHeld`, `BatcherOutOfFunds`, `ProposerOutOfFunds`, `DiskAlmostFull`, `L1RpcErrors` | on-call | incident lead |
+| **SEV-3** | degradation users do not see yet | `BatcherBehind`, `ProposerBehind`, `FinalizedHeadNotAdvancing`, `KeeperDegraded`, `KeeperExportStuck`, `KeeperBudgetRefusing`, `KeeperUrgentOverBudget`, `EdmaExportedStatusStale`, `EdmaBurnReportNotSent`, `DiskFilling`, `ClockSkew`, the `…BalanceLow` alerts, the monitoring alerts (`ScrapeTargetDown`, `ChainExporterFailing`, `EdmaContractReadFailing`) | on-call, business hours | on-call |
 | **SEV-4** | routine | weekly checks, admissions, fee changes, a planned `EdmaAdminTransferPending` | named owner of the procedure | Safe signers |
 
 Rules that bind everyone:
@@ -205,12 +205,12 @@ Routine procedures: `routine-attestors-and-schemas.md`, `routine-orders-and-rede
 `routine-role-rotation.md`, `routine-fee-terms.md`, `routine-weekly-checks.md` (drills in
 `test/ops/06-weekly-checks.drill.test.js` and `test/ops/07-routine.drill.test.js`).
 
-Alert pages — one per alert of `ops/monitoring/prometheus/rules/alerts.yml` (38), grouped as there:
+Alert pages — one per alert of `ops/monitoring/prometheus/rules/alerts.yml` (40), grouped as there:
 
 | group | pages |
 | --- | --- |
 | chain (10) | `SequencerStopped.md`, `SafeHeadNotAdvancing.md`, `SafeHeadSequencingWindowRisk.md`, `FinalizedHeadNotAdvancing.md`, `BatcherBehind.md`, `BatcherBalanceLow.md`, `BatcherOutOfFunds.md`, `ProposerBehind.md`, `ProposerBalanceLow.md`, `ProposerOutOfFunds.md` |
-| keeper and operational keys (8) | `KeeperDown.md`, `KeeperDegraded.md`, `KeeperRevocationStuck.md`, `KeeperExportStuck.md`, `KeeperBudgetRefusing.md`, `KeeperBalanceLow.md`, `KeeperBridgeAlert.md`, `OperationalAccountBalanceLow.md` |
+| keeper and operational keys (10) | `KeeperDown.md`, `KeeperDegraded.md`, `KeeperRevocationStuck.md`, `KeeperExportStuck.md`, `KeeperBudgetRefusing.md`, `KeeperUrgentHeld.md`, `KeeperUrgentOverBudget.md`, `KeeperBalanceLow.md`, `KeeperBridgeAlert.md`, `OperationalAccountBalanceLow.md` |
 | EDMA contracts (7) | `EdmaContractPaused.md`, `EdmaBridgeSupplyInvariantViolated.md`, `EdmaBurnLedgerInvariantViolated.md`, `EdmaBurnReportNotSent.md`, `EdmaAdminTransferPending.md`, `EdmaExportedStatusStale.md`, `EdmaContractReadFailing.md` |
 | RPC, endpoints, host, monitoring (13) | `L1RpcDown.md`, `L1RpcErrors.md`, `L1HeadStale.md`, `L2RpcDown.md`, `PublicRpcDown.md`, `PublicRpcSlow.md`, `ExplorerDown.md`, `TlsCertificateExpiringSoon.md`, `DiskFilling.md`, `DiskAlmostFull.md`, `ClockSkew.md`, `ScrapeTargetDown.md`, `ChainExporterFailing.md` |
 

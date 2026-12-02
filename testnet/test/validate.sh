@@ -21,6 +21,12 @@
 #   9. Gloas/Amsterdam on the beacon L1: geth's eth_estimateGas cap is lifted (--rpc.gascap 0 or
 #      >= 100 M: op-deployer apply needs 55.5 M there), 01-l1-up.sh waits for the fork before step 2,
 #      smoke/blob-check.js reads Gloas blocks (payload bid + /eth/v1/beacon/blobs)
+#  10. calldata batches on the beacon L1 (EDMA_BATCHER_DA): 01-l1-up.sh records the batcher's data
+#      availability and refuses an unknown one, 04-up.sh hands it to the batch check, and
+#      smoke/blob-check.js checks calldata batches frame by frame (type 2, no blob, version 0)
+#  11. Safe Transaction Builder files: the rehearsal builds them with the operator tools' module
+#      (packages/contracts/script/ops/lib/txbuilder.js: the app's import rules and checksum) and the
+#      hand-over executes the validated FILE, not a separate list of calls
 # And, when a run exists (.secrets/roles.env, .run/config/*.json): the generated role file,
 # rollup.json and genesis.json against the same rules.
 set -uo pipefail
@@ -94,7 +100,22 @@ validate() {
     grep -q 'signed_execution_payload_bid' "$root/smoke/blob-check.js" && grep -q '/eth/v1/beacon/blobs/' "$root/smoke/blob-check.js" \
       || { no "smoke/blob-check.js cannot read blobs of a Gloas block"; bad9=1; }
     [ "$bad9" -eq 0 ] && ok "Gloas/Amsterdam: estimate cap lifted ($gc), fork wait in 01-l1-up.sh, blob check reads Gloas blocks"
+    # 10. calldata batches in mode beacon
+    local bad10=0
+    grep -q 'echo "BATCHER_DA_TYPE=${EDMA_BATCHER_DA:-blobs}" >> "$RUN_DIR/l1.env"' "$root/scripts/01-l1-up.sh" || { no "01-l1-up.sh does not record the batcher's data availability (EDMA_BATCHER_DA)"; bad10=1; }
+    grep -q 'blobs|calldata|auto) ;; \*) die' "$root/scripts/01-l1-up.sh" || { no "01-l1-up.sh accepts an unknown EDMA_BATCHER_DA"; bad10=1; }
+    grep -q -- '-e BATCHER_DA_TYPE=' "$root/scripts/04-up.sh" || { no "04-up.sh does not hand the data availability to the batch check"; bad10=1; }
+    grep -q 'row.frames = calldataFrames(tx.data)' "$root/smoke/blob-check.js" && grep -q 'unknown derivation version' "$root/smoke/blob-check.js" && grep -q 'expected 2' "$root/smoke/blob-check.js" \
+      || { no "smoke/blob-check.js does not check calldata batches (frames, version 0, type 2)"; bad10=1; }
+    [ "$bad10" -eq 0 ] && ok "calldata batches: EDMA_BATCHER_DA recorded and checked, blob-check.js parses calldata frames"
   fi
+  # 11. Safe Transaction Builder files
+  local bad11=0
+  grep -q 'require("/contracts/script/ops/lib/txbuilder.js")' "$root/smoke/lib.js" && grep -q 'txbuilder().buildBatchFile(' "$root/smoke/lib.js" \
+    || { no "smoke/lib.js does not build Transaction Builder files with script/ops/lib/txbuilder.js"; bad11=1; }
+  grep -q 'assertValidBatchFile(file' "$root/smoke/handover.js" && grep -q 'tb.rawTransactions(JSON.parse(file))' "$root/smoke/handover.js" \
+    || { no "smoke/handover.js does not validate and execute the written batch file"; bad11=1; }
+  [ "$bad11" -eq 0 ] && ok "Transaction Builder files: built by the shared module, the hand-over executes the validated file"
 
   # 3. chain parameters
   ( set -a; . "$root/config/chain.env"; set +a
@@ -233,7 +254,13 @@ if [ "${1:-}" != "--no-selftest" ]; then
   mutate "Gloas: no estimate cap flag"      "sed -i.bak -E 's/--rpc.gascap [^ ]+ //' compose.beacon.yaml && rm compose.beacon.yaml.bak"
   mutate "Gloas: no fork wait"              "sed -i.bak -E 's/amsterdamTime/amsterdam_time/g' scripts/01-l1-up.sh && rm scripts/01-l1-up.sh.bak"
   mutate "Gloas: blob check on sidecars only" "sed -i.bak -E 's#/eth/v1/beacon/blobs/#/eth/v1/beacon/blob_sidecars/#' smoke/blob-check.js && rm smoke/blob-check.js.bak"
-  [ "$st" -eq 0 ] && echo "SELF-TEST: OK (25 mutations detected)" || echo "SELF-TEST: $st mutation(s) NOT detected"
+  mutate "calldata: DA choice not recorded"  "sed -i.bak -E '/echo \"BATCHER_DA_TYPE=/d' scripts/01-l1-up.sh && rm scripts/01-l1-up.sh.bak"
+  mutate "calldata: unknown DA accepted"     "sed -i.bak -E 's/blobs\\|calldata\\|auto\\) ;; \\*\\) die/blobs|calldata|auto|*) ;; x) die/' scripts/01-l1-up.sh && rm scripts/01-l1-up.sh.bak"
+  mutate "calldata: 04-up checks blobs only" "sed -i.bak -E 's/node_net -e BATCHER_DA_TYPE=[^ ]+ --/node_net --/' scripts/04-up.sh && rm scripts/04-up.sh.bak"
+  mutate "calldata: frames not parsed"       "sed -i.bak -E 's/row.frames = calldataFrames\\(tx.data\\)/row.frames = []/' smoke/blob-check.js && rm smoke/blob-check.js.bak"
+  mutate "txbuilder: hand-rolled batch JSON" "sed -i.bak -E 's/txbuilder\\(\\).buildBatchFile\\(/buildOwnJson(/' smoke/lib.js && rm smoke/lib.js.bak"
+  mutate "txbuilder: hand-over file not validated" "sed -i.bak -E 's/assertValidBatchFile\\(file/validateBatchFile(file/' smoke/handover.js && rm smoke/handover.js.bak"
+  [ "$st" -eq 0 ] && echo "SELF-TEST: OK (31 mutations detected)" || echo "SELF-TEST: $st mutation(s) NOT detected"
   rc=$((rc + st))
 fi
 exit $(( rc > 0 ? 1 : 0 ))

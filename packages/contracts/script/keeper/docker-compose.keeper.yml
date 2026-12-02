@@ -36,9 +36,16 @@ services:
       # safe (default) | finalized | latest | <confirmations>. See README.md, "Safety level".
       EDMA_KEEPER_SAFETY: ${EDMA_KEEPER_SAFETY:-safe}
       # Budget rails. The defaults are those of lib.js; set them for the network at hand.
+      # Ordinary rails (deferrable work: burn reports); README "Budget rails".
       EDMA_KEEPER_MAX_L1_GAS_PRICE_GWEI: ${EDMA_KEEPER_MAX_L1_GAS_PRICE_GWEI:-100}
-      EDMA_KEEPER_MAX_L1_SPEND_PER_DAY_ETH: ${EDMA_KEEPER_MAX_L1_SPEND_PER_DAY_ETH:-0.5}
-      EDMA_KEEPER_MIN_L1_BALANCE_ETH: ${EDMA_KEEPER_MIN_L1_BALANCE_ETH:-0.2}
+      EDMA_KEEPER_MAX_L1_SPEND_PER_DAY_ETH: ${EDMA_KEEPER_MAX_L1_SPEND_PER_DAY_ETH:-1.0}
+      EDMA_KEEPER_MIN_L1_BALANCE_ETH: ${EDMA_KEEPER_MIN_L1_BALANCE_ETH:-0.4}
+      # Urgent rails (revocations): never held by the daily limit above; README "Work classes".
+      # Empty = the keeper's default (500 gwei, 5.0 ETH/24 h, 1,100,000 gas), raised to the
+      # ordinary value when that is higher; a value given must be 0 (off) or at least the ordinary one.
+      EDMA_KEEPER_MAX_L1_URGENT_GAS_PRICE_GWEI: ${EDMA_KEEPER_MAX_L1_URGENT_GAS_PRICE_GWEI:-}
+      EDMA_KEEPER_MAX_L1_URGENT_SPEND_PER_DAY_ETH: ${EDMA_KEEPER_MAX_L1_URGENT_SPEND_PER_DAY_ETH:-}
+      EDMA_KEEPER_L1_URGENT_RESERVE_GAS: ${EDMA_KEEPER_L1_URGENT_RESERVE_GAS:-}
       # The key. On the local devnet (L1 chain 900) leave both unset: the keeper then uses
       # account 18 of the public test mnemonic. Anywhere else, use the secret:
       # EDMA_KEEPER_KEY_FILE: /run/secrets/keeper_key

@@ -54,6 +54,17 @@ const DEFAULTS = {
   maxL2GasPriceGwei: "10",
   maxL2SpendPerDayEth: "0.05",
   minL2BalanceEth: "0.01",
+  // Urgent work (revocations: the exportStatus on L2 and the L1 steps of a REVOKED message of a
+  // record that Ethereum knows) has rails of its own (README "Work classes"). null = the built-in
+  // default (URGENT_DEFAULTS), raised to the ordinary value when that is higher; an ordinary rail
+  // that is off (0) switches its urgent counterpart off too. Given explicitly, an urgent value
+  // must be 0 (off) or at least the ordinary one.
+  maxL1UrgentGasPriceGwei: null,
+  maxL1UrgentSpendPerDayEth: null, // the emergency ceiling: a hard stop for all L1 spend, never reached by deferrable work
+  l1UrgentReserveGas: 1100000, // L1 gas held back from deferrable work per revocation not yet on L1
+  maxL2UrgentGasPriceGwei: null,
+  maxL2UrgentSpendPerDayEth: null,
+  l2UrgentReserveGas: 250000, // L2 gas held back from deferrable work per revocation awaiting its exportStatus
   httpPort: 9464,
   httpHost: "127.0.0.1",
   // Bridge tokens (optional; script/bridge). Addresses default to the bridge file
@@ -107,6 +118,12 @@ const ENV = {
   EDMA_KEEPER_MAX_L2_GAS_PRICE_GWEI: "maxL2GasPriceGwei",
   EDMA_KEEPER_MAX_L2_SPEND_PER_DAY_ETH: "maxL2SpendPerDayEth",
   EDMA_KEEPER_MIN_L2_BALANCE_ETH: "minL2BalanceEth",
+  EDMA_KEEPER_MAX_L1_URGENT_GAS_PRICE_GWEI: "maxL1UrgentGasPriceGwei",
+  EDMA_KEEPER_MAX_L1_URGENT_SPEND_PER_DAY_ETH: "maxL1UrgentSpendPerDayEth",
+  EDMA_KEEPER_L1_URGENT_RESERVE_GAS: "l1UrgentReserveGas",
+  EDMA_KEEPER_MAX_L2_URGENT_GAS_PRICE_GWEI: "maxL2UrgentGasPriceGwei",
+  EDMA_KEEPER_MAX_L2_URGENT_SPEND_PER_DAY_ETH: "maxL2UrgentSpendPerDayEth",
+  EDMA_KEEPER_L2_URGENT_RESERVE_GAS: "l2UrgentReserveGas",
   EDMA_KEEPER_HTTP_PORT: "httpPort",
   EDMA_KEEPER_HTTP_HOST: "httpHost",
   EDMA_BRIDGE_ADDRESSES: "bridgeFile",
@@ -128,11 +145,29 @@ const SECRET_ENV = ["EDMA_KEEPER_KEY", "EDMA_KEEPER_L1_KEY", "EDMA_KEEPER_L2_KEY
 const INTEGER_KEYS = [
   "pollSeconds", "sweepIntervalSeconds", "logChunk", "foreignGraceSeconds", "resolveGraceSeconds", "gasBufferPercent",
   "maxGasBufferPercent", "backoffBaseSeconds", "backoffMaxSeconds", "txTimeoutSeconds", "httpPort", "burnReportGasLimit",
+  "l1UrgentReserveGas", "l2UrgentReserveGas",
 ];
 const AMOUNT_KEYS = {
   maxL1GasPriceGwei: 9, maxL1SpendPerDayEth: 18, minL1BalanceEth: 18,
   maxL2GasPriceGwei: 9, maxL2SpendPerDayEth: 18, minL2BalanceEth: 18,
 };
+
+/// Built-in defaults of the urgent rails, sized from the Amsterdam measurements (README "Work
+/// classes"): a revocation costs prove 565,082 + finalize 437,043 = 1,002,125 L1 gas
+/// (testnet/README.md §8.0, §8.1), 0.1 ETH at 100 gwei.
+///   500 gwei   urgent L1 price cap: 5 × the ordinary cap; a revocation costs ≈ 0.5 ETH there.
+///   5.0 ETH    emergency ceiling: 5 × the ordinary 1.0 ETH; ≈ 49 revocations a day at 100 gwei,
+///              ≈ 9 at 500 gwei. A hard stop against a runaway loop, not a budget.
+///   100 gwei / 0.5 ETH on L2: 10 × the ordinary L2 rails (exportStatus ≈ 209,075 L2 gas).
+const URGENT_DEFAULTS = {
+  maxL1UrgentGasPriceGwei: "500", maxL1UrgentSpendPerDayEth: "5.0",
+  maxL2UrgentGasPriceGwei: "100", maxL2UrgentSpendPerDayEth: "0.5",
+};
+
+/// The two classes of work. Urgent work is never held by the ordinary daily rail; deferrable
+/// work never uses what pending urgent work needs.
+const URGENT = "urgent";
+const DEFERRABLE = "deferrable";
 
 /// "1.5" with `decimals` → bigint. No floats: a budget must not be rounded by IEEE arithmetic.
 function parseUnits(text, decimals) {
@@ -228,22 +263,41 @@ function loadConfig({ env = {}, argv = [], readFile = (f) => fs.readFileSync(f, 
   if (!["estimate", "floor"].includes(c.finalizeGas)) throw new Error(`finalizeGas must be "estimate" or "floor", got: ${c.finalizeGas}`);
   c.safetyLevel = parseSafety(c.safety);
   c.safety = String(c.safety).toLowerCase();
-  c.limits = {
-    l1: {
-      maxGasPriceWei: parseUnits(c.maxL1GasPriceGwei, AMOUNT_KEYS.maxL1GasPriceGwei),
-      maxSpendPerDayWei: parseUnits(c.maxL1SpendPerDayEth, 18),
-      minBalanceWei: parseUnits(c.minL1BalanceEth, 18),
-    },
-    l2: {
-      maxGasPriceWei: parseUnits(c.maxL2GasPriceGwei, AMOUNT_KEYS.maxL2GasPriceGwei),
-      maxSpendPerDayWei: parseUnits(c.maxL2SpendPerDayEth, 18),
-      minBalanceWei: parseUnits(c.minL2BalanceEth, 18),
-    },
-  };
+  c.limits = {};
+  for (const [chain, C] of [["l1", "L1"], ["l2", "L2"]]) {
+    const lim = {
+      maxGasPriceWei: parseUnits(c[`max${C}GasPriceGwei`], 9),
+      maxSpendPerDayWei: parseUnits(c[`max${C}SpendPerDayEth`], 18),
+      minBalanceWei: parseUnits(c[`min${C}BalanceEth`], 18),
+      urgentReserveGas: BigInt(c[`${chain}UrgentReserveGas`]),
+    };
+    lim.urgentMaxGasPriceWei = urgentLimit(c, `max${C}UrgentGasPriceGwei`, `max${C}GasPriceGwei`, lim.maxGasPriceWei, 9);
+    lim.urgentMaxSpendPerDayWei = urgentLimit(c, `max${C}UrgentSpendPerDayEth`, `max${C}SpendPerDayEth`, lim.maxSpendPerDayWei, 18);
+    c[`max${C}UrgentGasPriceGwei`] = formatUnits(lim.urgentMaxGasPriceWei, 9);
+    c[`max${C}UrgentSpendPerDayEth`] = formatUnits(lim.urgentMaxSpendPerDayWei, 18);
+    c.limits[chain] = lim;
+  }
   if (!c.statusFile && c.stateFile) c.statusFile = path.join(path.dirname(c.stateFile), "keeper-status.json");
   c.configFile = configFile;
   c.help = Boolean(help);
   return c;
+}
+
+/// An urgent rail from its option `name` and the ordinary rail `ordinaryWei` (option `ordinaryName`).
+/// Unset: the built-in default, never below the ordinary value, and off when the ordinary rail is
+/// off. Set: 0 (off) or at least the ordinary value — urgent work must never meet a tighter rail
+/// than deferrable work.
+function urgentLimit(c, name, ordinaryName, ordinaryWei, decimals) {
+  const given = c[name];
+  if (given === null || given === undefined || given === "") {
+    if (ordinaryWei === 0n) return 0n;
+    const builtin = parseUnits(URGENT_DEFAULTS[name], decimals);
+    return builtin > ordinaryWei ? builtin : ordinaryWei;
+  }
+  const v = parseUnits(given, decimals);
+  if (v !== 0n && ordinaryWei === 0n) throw new Error(`${name} must be 0 (off) while ${ordinaryName} is 0 (off): urgent work must never meet a tighter rail than deferrable work`);
+  if (v !== 0n && v < ordinaryWei) throw new Error(`${name} (${given}) must be 0 (off) or at least ${ordinaryName} (${c[ordinaryName]}): urgent work must never meet a tighter rail than deferrable work`);
+  return v;
 }
 
 /// The URL without credentials, path or query: what may appear in logs and health output.
@@ -287,12 +341,12 @@ function emptyState(identity = null) {
     checkpoint: null, // { block, hash }: last L2 block whose events were processed
     records: {}, // recordId → { firstExportBlock, everValid, pending, revokedAtBlock, revokedAtTime, exportTx, deliveredAt }
     messages: {}, // `${recordId}:${nonce}` → message (see newMessage)
-    ledger: [], // transactions sent: { t, chain, action, hash, worstCaseWei, feeWei, gasUsed }
+    ledger: [], // transactions sent: { t, chain, action, cls, overOrdinary, hash, worstCaseWei, feeWei, gasUsed }
     totals: { l1: { txs: 0, gasUsed: "0", feeWei: "0" }, l2: { txs: 0, gasUsed: "0", feeWei: "0" } },
     counters: {
       ticks: 0, tickErrors: 0, reorgs: 0, exportsSent: 0, exportsSkippedAlreadySent: 0, revocationsSeen: 0,
       revocationsIgnoredNotExported: 0, delivered: 0, l1Actions: 0, l1ActionErrors: 0, budgetRefusals: 0, sweeps: 0,
-      sweepMissed: 0, buybacksSeen: 0, burnReportsSent: 0, burnReportsDelivered: 0,
+      sweepMissed: 0, buybacksSeen: 0, burnReportsSent: 0, burnReportsDelivered: 0, urgentRefusals: 0, urgentOverBudgetSends: 0,
     },
     sweep: null, // { at, head, records, inSync, drift: [...] }
     lastDelivery: null,
@@ -356,36 +410,113 @@ const DAY = 86400;
 
 /// Wei committed in the 24 hours before `now`: the fee actually paid for booked transactions, the
 /// worst case (gas limit × fee cap) for transactions whose receipt has not been read yet.
-function spentInWindow(ledger, chain, now, window = DAY) {
+/// `cls` (optional) counts only the transactions of that class; entries written before the classes
+/// existed count as deferrable.
+function spentInWindow(ledger, chain, now, window = DAY, cls = null) {
   let sum = 0n;
   for (const e of ledger) {
     if (e.chain !== chain || e.t <= now - window) continue;
+    if (cls && (e.cls || DEFERRABLE) !== cls) continue;
     sum += BigInt(e.feeWei !== null && e.feeWei !== undefined ? e.feeWei : e.worstCaseWei);
   }
   return sum;
 }
 
+/// True when an urgent transaction of the last 24 hours was sent beyond the ordinary daily limit.
+function urgentOverBudget(ledger, chain, now, window = DAY) {
+  return ledger.some((e) => e.chain === chain && e.t > now - window && e.overOrdinary === true);
+}
+
+/// The class of the work a message is: urgent when it carries a revocation (REVOKED, of an export
+/// message — not a burn report) of a record that Ethereum knows (`l1Known`: the mirror holds the
+/// record, so an L1 consumer can be reading it as VALID); deferrable otherwise. A record L1 never
+/// received reads as not valid there, so its revocation protects nobody and must not reach the
+/// higher urgent rails (anybody able to make and revoke records on L2 could otherwise make the
+/// keeper spend up to the emergency ceiling). `l1Known` unknown (undefined) counts as known.
+function workClass(m, { l1Known } = {}) {
+  if (!m || m.kind === "burn-report") return DEFERRABLE;
+  return Number(m.status) === REVOKED && l1Known !== false ? URGENT : DEFERRABLE;
+}
+
+/// Pending urgent work: `l1` revocations not yet effective on L1 (exported records that L1 can
+/// have seen VALID, revoked, not delivered, not known to be absent from the mirror), `l2` records
+/// awaiting their exportStatus, and the oldest of the L1 ones.
+function urgentBacklog(records, now) {
+  let l1 = 0, l2 = 0, oldest = null;
+  for (const [recordId, r] of Object.entries(records)) {
+    if (r.l1Known === false) continue;
+    if (r.pending) l2 += 1;
+    if (!r.revokedAtTime || r.deliveredAt || !r.everValid) continue;
+    l1 += 1;
+    if (!oldest || r.revokedAtTime < oldest.revokedAt) oldest = { recordId, revokedAt: r.revokedAtTime };
+  }
+  return { l1, l2, oldest: oldest ? { ...oldest, ageSeconds: Math.max(0, Math.floor(now - oldest.revokedAt)) } : null };
+}
+
+/// Order [recordId, x] pairs for processing: records whose revocation is urgent (Ethereum knows the
+/// record, or it is not known yet) before the others, the oldest revocation first; stable otherwise.
+function urgentFirst(entries, records) {
+  const rank = (id) => {
+    const r = records[id] || {};
+    return [r.l1Known === false ? 1 : 0, r.revokedAtTime || Number.MAX_SAFE_INTEGER];
+  };
+  return entries
+    .map((e, i) => ({ e, i, k: rank(e[0]) }))
+    .sort((a, b) => a.k[0] - b.k[0] || a.k[1] - b.k[1] || a.i - b.i)
+    .map((x) => x.e);
+}
+
+/// Wei that deferrable work must leave alone: `count` pending urgent items × `reserveGas` × the price.
+function reserveWei(count, reserveGas, gasPriceWei) {
+  if (!count || gasPriceWei === null || gasPriceWei === undefined) return 0n;
+  return BigInt(count) * BigInt(reserveGas || 0) * BigInt(gasPriceWei);
+}
+
 /// Decide whether a transaction may be sent. `gasPriceWei` is the network's current price,
-/// `worstCaseWei` the most the transaction can cost. Returns { ok, reason, feeCapWei }.
-function checkBudget({ limits, ledger, chain, now, gasPriceWei, worstCaseWei, balanceWei }) {
+/// `worstCaseWei` the most the transaction can cost, `cls` its class.
+///   deferrable  the ordinary rails (gas price cap, daily limit), and it must leave `reserveWei`
+///               (what `reserveCount` pending urgent items need) of the daily limit and the balance
+///   urgent      its own gas price cap and the emergency ceiling; the ordinary daily limit does not
+///               hold it — `overOrdinary` says it goes beyond it
+/// The daily limit and the ceiling both count everything the key spent in 24 hours.
+/// Returns { ok, reason, kind: null|"gas_price"|"daily"|"reserve"|"ceiling"|"balance", overOrdinary }.
+function checkBudget({ limits, ledger, chain, now, gasPriceWei, worstCaseWei, balanceWei, cls = DEFERRABLE, reserveWei: reserve = 0n, reserveCount = 0 }) {
   const name = chain.toUpperCase();
-  if (limits.maxGasPriceWei > 0n && BigInt(gasPriceWei) > limits.maxGasPriceWei) {
-    return {
-      ok: false,
-      reason: `${name} gas price ${formatUnits(gasPriceWei, 9)} gwei is above the cap of ${formatUnits(limits.maxGasPriceWei, 9)} gwei`,
-    };
+  const urgent = cls === URGENT;
+  const worst = BigInt(worstCaseWei);
+  const no = (kind, reason) => ({ ok: false, kind, reason, overOrdinary: false });
+  const priceCap = urgent ? limits.urgentMaxGasPriceWei ?? limits.maxGasPriceWei : limits.maxGasPriceWei;
+  if (priceCap > 0n && BigInt(gasPriceWei) > priceCap) {
+    return no("gas_price", `${name} gas price ${formatUnits(gasPriceWei, 9)} gwei is above the ${urgent ? "urgent " : ""}cap of ${formatUnits(priceCap, 9)} gwei`);
   }
   const spent = spentInWindow(ledger, chain, now);
-  if (limits.maxSpendPerDayWei > 0n && spent + BigInt(worstCaseWei) > limits.maxSpendPerDayWei) {
-    return {
-      ok: false,
-      reason: `${name} spend in the last 24 h is ${formatUnits(spent, 18)} ETH; this transaction could add ${formatUnits(worstCaseWei, 18)} and pass the daily limit of ${formatUnits(limits.maxSpendPerDayWei, 18)} ETH`,
-    };
+  const balance = balanceWei === undefined || balanceWei === null ? null : BigInt(balanceWei);
+  if (urgent) {
+    const ceiling = limits.urgentMaxSpendPerDayWei ?? limits.maxSpendPerDayWei;
+    if (ceiling > 0n && spent + worst > ceiling) {
+      return no("ceiling", `${name} spend in the last 24 h is ${formatUnits(spent, 18)} ETH; this urgent transaction could add ${formatUnits(worst, 18)} and pass the emergency ceiling of ${formatUnits(ceiling, 18)} ETH`);
+    }
+    if (balance !== null && balance < worst) {
+      return no("balance", `${name} balance ${formatUnits(balance, 18)} ETH cannot cover a transaction of up to ${formatUnits(worst, 18)} ETH`);
+    }
+    const overOrdinary = limits.maxSpendPerDayWei > 0n && spent + worst > limits.maxSpendPerDayWei;
+    return { ok: true, kind: null, reason: null, overOrdinary };
   }
-  if (balanceWei !== undefined && balanceWei !== null && BigInt(balanceWei) < BigInt(worstCaseWei)) {
-    return { ok: false, reason: `${name} balance ${formatUnits(balanceWei, 18)} ETH cannot cover a transaction of up to ${formatUnits(worstCaseWei, 18)} ETH` };
+  const r = BigInt(reserve || 0n);
+  const held = `${formatUnits(r, 18)} ETH are reserved for ${reserveCount} pending revocation(s)`;
+  if (limits.maxSpendPerDayWei > 0n && spent + worst > limits.maxSpendPerDayWei) {
+    return no("daily", `${name} spend in the last 24 h is ${formatUnits(spent, 18)} ETH; this transaction could add ${formatUnits(worst, 18)} and pass the daily limit of ${formatUnits(limits.maxSpendPerDayWei, 18)} ETH`);
   }
-  return { ok: true, reason: null };
+  if (limits.maxSpendPerDayWei > 0n && r > 0n && spent + worst + r > limits.maxSpendPerDayWei) {
+    return no("reserve", `${name} spend in the last 24 h is ${formatUnits(spent, 18)} ETH; this deferrable transaction could add ${formatUnits(worst, 18)}, and ${held}: together they pass the daily limit of ${formatUnits(limits.maxSpendPerDayWei, 18)} ETH`);
+  }
+  if (balance !== null && balance < worst) {
+    return no("balance", `${name} balance ${formatUnits(balance, 18)} ETH cannot cover a transaction of up to ${formatUnits(worst, 18)} ETH`);
+  }
+  if (balance !== null && r > 0n && balance < worst + r) {
+    return no("reserve", `${name} balance ${formatUnits(balance, 18)} ETH cannot cover this deferrable transaction of up to ${formatUnits(worst, 18)} ETH while ${held}`);
+  }
+  return { ok: true, kind: null, reason: null, overOrdinary: false };
 }
 
 /// Drop ledger entries older than `keep` seconds (their totals stay in state.totals).
@@ -528,6 +659,8 @@ function buildHealth(state, live) {
   const problems = [];
   const failing = [];
   const budget = {};
+  const backlog = urgentBacklog(state.records, now);
+  const recent = (r) => Boolean(r && now - r.at < 3 * live.config.pollSeconds + 60);
   for (const chain of ["l1", "l2"]) {
     const lim = live.limits[chain];
     const c = live[chain] || {};
@@ -552,6 +685,44 @@ function buildHealth(state, live) {
       minBalanceEth: formatUnits(lim.minBalanceWei, 18), balanceLow,
       totalFeeEth: formatUnits(state.totals[chain].feeWei, 18), totalGasUsed: state.totals[chain].gasUsed, totalTxs: state.totals[chain].txs,
     };
+    // Urgent work: its own price cap and ceiling; held only by those (or the balance), never by
+    // the ordinary daily limit, which it may pass (alarm).
+    const C = chain.toUpperCase();
+    const uCap = lim.urgentMaxGasPriceWei ?? lim.maxGasPriceWei;
+    const uCeiling = lim.urgentMaxSpendPerDayWei ?? lim.maxSpendPerDayWei;
+    const pendingUrgent = chain === "l1" ? backlog.l1 : backlog.l2;
+    const price = c.gasPriceWei !== undefined && c.gasPriceWei !== null ? BigInt(c.gasPriceWei) : null;
+    const uRefusal = recent(c.lastUrgentRefusal) ? c.lastUrgentRefusal : null;
+    const heldBy = {
+      gas_price: Boolean(pendingUrgent && ((price !== null && uCap > 0n && price > uCap) || (uRefusal && uRefusal.kind === "gas_price"))),
+      ceiling: Boolean(pendingUrgent && ((uCeiling > 0n && spent >= uCeiling) || (uRefusal && uRefusal.kind === "ceiling"))),
+      balance: Boolean(pendingUrgent && uRefusal && uRefusal.kind === "balance"),
+    };
+    const held = heldBy.gas_price || heldBy.ceiling || heldBy.balance;
+    const heldReason = !held ? null
+      : heldBy.gas_price && price !== null && price > uCap ? `${C} gas price ${formatUnits(price, 9)} gwei is above the urgent cap of ${formatUnits(uCap, 9)} gwei`
+      : heldBy.ceiling && spent >= uCeiling ? `${C} spend in the last 24 h (${formatUnits(spent, 18)} ETH) has reached the emergency ceiling of ${formatUnits(uCeiling, 18)} ETH`
+      : uRefusal.reason;
+    const urgentSpent = spentInWindow(state.ledger, chain, now, DAY, URGENT);
+    const overBudget = urgentOverBudget(state.ledger, chain, now);
+    const reserve = reserveWei(pendingUrgent, lim.urgentReserveGas, price);
+    budget[chain].urgent = {
+      pending: pendingUrgent,
+      oldestAgeSeconds: chain === "l1" && backlog.oldest ? backlog.oldest.ageSeconds : null,
+      maxGasPriceGwei: formatUnits(uCap, 9), emergencyCeilingPerDayEth: formatUnits(uCeiling, 18),
+      spentLast24hWei: urgentSpent.toString(), spentLast24hEth: formatUnits(urgentSpent, 18),
+      overOrdinaryBudget: overBudget,
+      held, heldBy, reason: heldReason,
+      reserveWei: reserve.toString(), reserveEth: formatUnits(reserve, 18),
+      reserveGasPerItem: String(lim.urgentReserveGas ?? 0n),
+    };
+    if (held) {
+      const age = chain === "l1" && backlog.oldest ? `, the oldest revoked ${backlog.oldest.ageSeconds} s ago` : "";
+      problems.push(`URGENT: ${pendingUrgent} revocation(s) waiting${age}; held on ${C}: ${heldReason}`);
+    }
+    if (overBudget) {
+      problems.push(`URGENT spending on ${C} went beyond the ordinary daily limit of ${formatUnits(lim.maxSpendPerDayWei, 18)} ETH (${formatUnits(spent, 18)} ETH in the last 24 h, ${formatUnits(urgentSpent, 18)} ETH of it urgent): revocations keep going out, up to the emergency ceiling of ${formatUnits(uCeiling, 18)} ETH`);
+    }
     if (refusing) problems.push(`refusing to send on ${chain.toUpperCase()}: ${reason}`);
     if (balanceLow) problems.push(`${chain.toUpperCase()} balance ${formatUnits(c.balanceWei, 18)} ETH is below the alarm level of ${formatUnits(lim.minBalanceWei, 18)} ETH`);
   }
@@ -561,7 +732,7 @@ function buildHealth(state, live) {
   const pending = Object.values(state.messages)
     .filter((m) => ACTIVE_STAGES.includes(m.stage))
     .map((m) => ({
-      recordId: m.recordId, nonce: m.nonce, kind: m.kind, stage: m.stage, own: m.own, blocker: m.blocker, lastError: m.lastError,
+      recordId: m.recordId, nonce: m.nonce, kind: m.kind, cls: m.cls || null, stage: m.stage, own: m.own, blocker: m.blocker, lastError: m.lastError,
       attempts: m.attempts, l2TxHash: m.l2TxHash, l2Block: m.l2Block,
       ageSeconds: m.l2Time ? Math.max(0, Math.floor(now - m.l2Time)) : null,
     }));
@@ -664,6 +835,17 @@ function renderMetrics(h) {
   metric("edma_keeper_spend_limit_per_day_ether", "Configured daily spend limit.", "gauge", [[{ chain: "l1" }, Number(h.budget.l1.maxSpendPerDayEth)], [{ chain: "l2" }, Number(h.budget.l2.maxSpendPerDayEth)]]);
   metric("edma_keeper_gas_price_gwei", "Gas price last seen.", "gauge", [[{ chain: "l1" }, h.budget.l1.gasPriceGwei], [{ chain: "l2" }, h.budget.l2.gasPriceGwei]]);
   metric("edma_keeper_budget_refusing", "1 while the keeper refuses to send because of a budget rail.", "gauge", [[{ chain: "l1" }, h.budget.l1.refusing ? 1 : 0], [{ chain: "l2" }, h.budget.l2.refusing ? 1 : 0]]);
+  const u = { l1: h.budget.l1.urgent || {}, l2: h.budget.l2.urgent || {} };
+  const both = (f) => ["l1", "l2"].map((chain) => [{ chain }, f(u[chain])]);
+  metric("edma_keeper_urgent_pending", "Urgent work not done: revocations not yet effective on L1 (chain l1), revocations awaiting exportStatus (chain l2).", "gauge", both((x) => x.pending ?? 0));
+  metric("edma_keeper_urgent_oldest_age_seconds", "Age of the oldest revocation counted as urgent work, not yet effective on L1 (0 when none).", "gauge", [[null, u.l1.oldestAgeSeconds ?? 0]]);
+  metric("edma_keeper_urgent_held", "1 while urgent work is pending and held by its gas price cap, the emergency ceiling or the balance.", "gauge",
+    ["l1", "l2"].flatMap((chain) => ["gas_price", "ceiling", "balance"].map((reason) => [{ chain, reason }, u[chain].heldBy && u[chain].heldBy[reason] ? 1 : 0])));
+  metric("edma_keeper_urgent_over_budget", "1 while urgent transactions of the last 24 hours went beyond the ordinary daily spend limit.", "gauge", both((x) => (x.overOrdinaryBudget ? 1 : 0)));
+  metric("edma_keeper_urgent_spend_last_24h_ether", "Fees of urgent transactions in the last 24 hours.", "gauge", both((x) => eth(x.spentLast24hWei ?? "0")));
+  metric("edma_keeper_urgent_spend_ceiling_per_day_ether", "Emergency ceiling: the most the key may spend in 24 hours, urgent work included (0 = off).", "gauge", both((x) => (x.emergencyCeilingPerDayEth === undefined ? null : Number(x.emergencyCeilingPerDayEth))));
+  metric("edma_keeper_urgent_max_gas_price_gwei", "Gas price cap of urgent work (0 = off).", "gauge", both((x) => (x.maxGasPriceGwei === undefined ? null : Number(x.maxGasPriceGwei))));
+  metric("edma_keeper_urgent_reserve_ether", "Fees held back from deferrable work for the pending urgent work, at the current gas price.", "gauge", both((x) => eth(x.reserveWei ?? "0")));
   metric("edma_keeper_l1_paused", "1 while the L1 messenger is paused.", "gauge", [[null, h.l1.paused ? 1 : 0]]);
   metric("edma_keeper_fees_total_ether", "Fees paid since the state file was created.", "counter", [[{ chain: "l1" }, Number(h.budget.l1.totalFeeEth)], [{ chain: "l2" }, Number(h.budget.l2.totalFeeEth)]]);
   metric("edma_keeper_gas_used_total", "Gas used since the state file was created.", "counter", [[{ chain: "l1" }, h.budget.l1.totalGasUsed], [{ chain: "l2" }, h.budget.l2.totalGasUsed]]);
@@ -678,6 +860,8 @@ function renderMetrics(h) {
   metric("edma_keeper_l1_actions_total", "L1 actions (prove, resolve, finalize, replay) carried out.", "counter", [[null, c.l1Actions]]);
   metric("edma_keeper_l1_action_errors_total", "L1 actions that failed.", "counter", [[null, c.l1ActionErrors]]);
   metric("edma_keeper_budget_refusals_total", "Transactions refused by a budget rail.", "counter", [[null, c.budgetRefusals]]);
+  metric("edma_keeper_urgent_refusals_total", "Urgent transactions refused (urgent gas price cap, emergency ceiling, balance).", "counter", [[null, c.urgentRefusals ?? 0]]);
+  metric("edma_keeper_urgent_over_budget_sends_total", "Urgent transactions sent beyond the ordinary daily spend limit.", "counter", [[null, c.urgentOverBudgetSends ?? 0]]);
   metric("edma_keeper_sweeps_total", "Reconciliation sweeps completed.", "counter", [[null, c.sweeps]]);
   metric("edma_keeper_burn_reports_sent_total", "L2EDM.reportBurned transactions sent.", "counter", [[null, c.burnReportsSent]]);
   metric("edma_keeper_burn_reports_delivered_total", "Burn reports that reached L1EDMBurnLedger.", "counter", [[null, c.burnReportsDelivered]]);
@@ -697,9 +881,10 @@ function renderMetrics(h) {
 
 module.exports = {
   STATE_VERSION, RECORD_STATUS, VALID, REVOKED, STAGES, ACTIVE_STAGES, DEFAULTS, ENV, SECRET_ENV, DAY,
+  URGENT, DEFERRABLE, URGENT_DEFAULTS,
   parseUnits, formatUnits, parseSafety, parseBool, loadConfig, redactUrl, publicConfig, safeError,
   emptyState, messageKey, newMessage, loadState, saveState, checkIdentity,
-  spentInWindow, checkBudget, pruneLedger, BudgetError,
+  spentInWindow, urgentOverBudget, workClass, urgentBacklog, urgentFirst, reserveWei, checkBudget, pruneLedger, BudgetError,
   backoffSeconds, gasBufferFor, assignRoles, classifyDrift, burnReportDue, planBurnReports, bridgeAlerts,
   countStages, oldestPendingRevocation, buildHealth, renderMetrics,
 };

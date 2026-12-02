@@ -88,6 +88,7 @@ T.describeTools("OPS TOOL records-by-attestor", function () {
     const decoded = T.ops().calls.decodeSafeBatch(batch, T.getAbis(), T.contractsByAddress(f.accepted));
     expect(decoded.map((d) => [d.to, d.fn, d.args])).to.deep.equal(calls.map((c) => [c.target, c.function.split("(")[0], c.args.map((a) => a.value)]));
     expect(batch.transactions.map((t) => t.data)).to.deep.equal(calls.map((c) => c.calldata));
+    expect(require("../../script/ops/lib/txbuilder").validateBatchFile(fs.readFileSync(file, "utf8"), { safe: f.safe.address }).errors).to.deep.equal([]);
     // --records restricts the revocations (and the exports) to the records named
     const one = await T.run(["records-by-attestor", f.key.address, "--revoke-plan", "--incident", "INC-42", "--records", f.keyEnergy, "--json", "--from-block", "0"], { dep: f.accepted });
     expect(one.json.plan.filter((c) => c.contract !== "PoVRegistry").map((c) => `${c.contract}:${c.args[0].value}`)).to.deep.equal([`PoVGate:${f.keyEnergy}`]);

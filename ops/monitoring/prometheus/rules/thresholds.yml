@@ -33,7 +33,7 @@ groups:
       - record: edma:threshold:proposer_critical_balance_eth
         expr: vector(0.05)
       - record: edma:threshold:keeper_l1_min_balance_eth
-        expr: vector(0.2)           # keeper compose default EDMA_KEEPER_MIN_L1_BALANCE_ETH
+        expr: vector(0.4)           # keeper default EDMA_KEEPER_MIN_L1_BALANCE_ETH (0.2 before the Amsterdam re-sizing)
       - record: edma:threshold:keeper_l2_min_balance_eth
         expr: vector(0.01)          # keeper default minL2BalanceEth
       - record: edma:threshold:relayer_min_balance_eth

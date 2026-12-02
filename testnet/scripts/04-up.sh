@@ -37,7 +37,9 @@ done
 echo "   ✓ the proposer created a dispute game (gameCount = $n)"
 took "$T" "04d-first-game"
 if [ "${L1_MODE:-local}" = "beacon" ]; then
-  # Proof that the batch was a blob transaction (type 3) and was read back through the beacon API.
-  node_net -- smoke/blob-check.js --quick || die "blob check failed"
+  # Proof of the batcher's data availability (BATCHER_DA_TYPE, recorded by 01-l1-up.sh): blobs =
+  # type-3 transactions read back through the beacon API; calldata = type-2 transactions with the
+  # frames in calldata and no blob; auto = either, reported. op-node must have derived past them.
+  node_net -e BATCHER_DA_TYPE="${BATCHER_DA_TYPE:-blobs}" -- smoke/blob-check.js --quick || die "batch check failed (${BATCHER_DA_TYPE:-blobs})"
 fi
 echo "   L2 chain id: $(( $(rpc "$L2_HOST_PORT" eth_chainId | jq -r .result) ))   RPC http://127.0.0.1:$L2_HOST_PORT  (WS $L2_WS_HOST_PORT)"
