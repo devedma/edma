@@ -1,0 +1,9 @@
+# LOCAL verification sessions only (README §7): publishes the Blockscout API on the host's loopback,
+# so verify/submit.sh can reach it without the proxy and the EDMA UI (their site/ files belong to
+# another network). Never on the launch VM: the public path is the proxy.
+#   docker compose -p edma-ops-explorer-devnet --env-file .env.devnet \
+#     -f compose.yaml -f compose.local-api.yaml --profile verifier up -d backend smart-contract-verifier
+services:
+  backend:
+    ports:
+      - "127.0.0.1:${BACKEND_LOCAL_PORT:-4190}:4000"

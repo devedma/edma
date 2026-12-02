@@ -17,6 +17,8 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}/edma-explorer-test.XXXXXX")"
 cleanup() {
   docker rm -f "$P-backend" "$P-explorer" "$P-proxy" >/dev/null 2>&1 || true
   docker network rm "$P" >/dev/null 2>&1 || true
+  rm -f "$TMP"/devnet/* "$TMP"/scripts/* "$TMP"/.env.devnet 2>/dev/null || true
+  rmdir "$TMP"/devnet "$TMP"/scripts 2>/dev/null || true
   rm -f "$TMP"/* && rmdir "$TMP"
 }
 trap cleanup EXIT
@@ -57,6 +59,52 @@ total="$(echo "$cfg" | jq -r '.services | length')"
 [ "$names" = "$total" ] || { echo "a container name without the edma-explorer- prefix"; exit 1; }
 echo "  ok: ports only on the proxy; all images by digest; rate limits on; container names prefixed"
 
+step "verification stays local: sources go only to our verifier (no eth-bytecode-db, no Sourcify)"
+# Blockscout 9.0.2 falls back to the PUBLIC eth-bytecode-db when MICROSERVICE_SC_VERIFIER_URL is
+# unset, stores sources there with type eth_bytecode_db, and posts to sourcify.dev when its
+# integration is on (README §7). The verifier itself may fetch compilers from binaries.soliditylang.org only.
+be="$(echo "$cfg" | jq -c '.services.backend.environment')"
+echo "$be" | jq -e '.MICROSERVICE_SC_VERIFIER_URL == "http://smart-contract-verifier:8050/" and .MICROSERVICE_SC_VERIFIER_TYPE == "sc_verifier" and .SOURCIFY_INTEGRATION_ENABLED == "false"' >/dev/null \
+  || { echo "backend verification settings: $(echo "$be" | jq -c 'with_entries(select(.key | test("VERIFIER|SOURCIFY|BYTECODE")))')"; exit 1; }
+echo "$be" | jq -e '[to_entries[] | select(.key | test("BYTECODE_DB|SOURCIFY_(SERVER|REPO)_URL|SC_VERIFIER_API_KEY"))] == []' >/dev/null || { echo "an eth-bytecode-db/Sourcify endpoint is configured"; exit 1; }
+if grep -rn -i -E 'services\.blockscout\.com|sourcify\.dev' "$HERE/envs" "$HERE/compose.yaml" "$HERE/compose.local-api.yaml" "$HERE/.env.example" | grep -v -E '^[^:]+:[0-9]+:[[:space:]]*#'; then
+  echo "a public verification endpoint is set (lines above)"; exit 1; fi
+vf="$(echo "$cfg" | jq -c '.services["smart-contract-verifier"].environment')"
+echo "$vf" | jq -e '.SMART_CONTRACT_VERIFIER__SOURCIFY__ENABLED == "false" and .SMART_CONTRACT_VERIFIER__VYPER__ENABLED == "false"
+  and (.SMART_CONTRACT_VERIFIER__SOLIDITY__FETCHER__LIST__LIST_URL | startswith("https://binaries.soliditylang.org/"))
+  and ([to_entries[] | select(.value | tostring | test("^https?://")) | .value | select(startswith("https://binaries.soliditylang.org/") | not)] == [])' >/dev/null \
+  || { echo "verifier settings: $vf"; exit 1; }
+echo "  backend → http://smart-contract-verifier:8050/ (sc_verifier), Sourcify off; verifier: Sourcify off, only binaries.soliditylang.org"
+
+step "devnet verification session: devnet-setup.sh + compose.local-api.yaml (fixture devnet dir)"
+mkdir -p "$TMP/devnet"
+printf '{"l2_chain_id":741,"l1_system_config_address":"0x%040d","batch_inbox_address":"0x%040d","genesis":{"l1":{"number":1},"system_config":{"batcherAddr":"0x%040d"}}}\n' 1 2 3 > "$TMP/devnet/rollup.json"
+printf '{"OptimismPortalProxy":"0x%040d","DisputeGameFactoryProxy":"0x%040d"}\n' 4 5 > "$TMP/devnet/addresses.json"
+mkdir -p "$TMP/scripts"; cp "$HERE/scripts/devnet-setup.sh" "$TMP/scripts/"
+bash "$TMP/scripts/devnet-setup.sh" "$TMP/devnet" >/dev/null   # writes $TMP/.env.devnet, not the real one
+[ "$(stat -f %Lp "$TMP/.env.devnet" 2>/dev/null || stat -c %a "$TMP/.env.devnet")" = "600" ] || { echo ".env.devnet is not 0600"; exit 1; }
+dcfg="$(docker compose -p edma-ops-explorer-devnet --env-file "$TMP/.env.devnet" -f "$HERE/compose.yaml" -f "$HERE/compose.local-api.yaml" --profile verifier config --format json)"
+echo "$dcfg" | jq -e '.services.backend.environment.CHAIN_ID == "741" and .services.backend.environment.INDEXER_OPTIMISM_L1_PORTAL_CONTRACT == "0x0000000000000000000000000000000000000004"' >/dev/null
+echo "$dcfg" | jq -e '[.services[] | .ports[]? | .host_ip] | all(. == "127.0.0.1")' >/dev/null || { echo "a devnet port is not on loopback"; exit 1; }
+echo "$dcfg" | jq -e '.services.backend.ports == [{"mode":"ingress","host_ip":"127.0.0.1","target":4000,"published":"4190","protocol":"tcp"}]' >/dev/null
+echo "$dcfg" | jq -e '[.services[].container_name] | all(startswith("edma-explorer-devnet-"))' >/dev/null
+echo "$dcfg" | jq -e '.networks.chain.name == "ops-bedrock_default"' >/dev/null
+echo "  .env.devnet 0600; chain 741; backend on 127.0.0.1:4190 only; containers edma-explorer-devnet-*; network ops-bedrock_default"
+
+if [ -f "$HERE/verify/out/index.json" ]; then
+  step "verification inputs in verify/out/ (git-ignored, present): settings and pruned sources"
+  for f in $(jq -r '.[] | select(.error == null) | .file' "$HERE/verify/out/index.json"); do
+    jq -e '(.contractName | split(":")[0]) as $src
+      | .input.settings.viaIR == true and .input.settings.optimizer.enabled == true
+      and (.compilerVersion | test("^v0\\.8\\.24\\+commit\\.[0-9a-f]{8}$"))
+      and (.input.sources | has($src)) and (.input.sources | length) < 85
+      and ([.input.sources[] | has("content")] | all)
+      and (.address | test("^0x[0-9a-fA-F]{40}$"))' "$HERE/verify/out/$f" >/dev/null \
+      || { echo "bad verification input: $f ($(jq -c '{contractName, compilerVersion, n: (.input.sources|length), viaIR: .input.settings.viaIR}' "$HERE/verify/out/$f"))"; exit 1; }
+  done
+  echo "  $(jq '[.[] | select(.error == null)] | length' "$HERE/verify/out/index.json") inputs: viaIR + optimizer, solc 0.8.24, only the contract's import closure (sources inline)"
+fi
+
 step "Blockscout variable names: every one is read by the pinned image (scripts/check-env-names.sh)"
 bash "$HERE/scripts/check-env-names.sh"
 
@@ -68,7 +116,7 @@ done
 step "address converter (node --test) and the rehearsal setup script's syntax"
 docker run --rm -v "$HERE:/x:ro" -w /x "$NODE" sh -c "node --test test/*.test.js" 2>&1 | grep -E "^# (tests|pass|fail)" | tee "$TMP/node.out"
 grep -q "^# fail 0" "$TMP/node.out"
-bash -n "$HERE/scripts/rehearsal-setup.sh" "$HERE/scripts/build-blockscout.sh" "$HERE/verify/make-inputs.sh" "$HERE/verify/submit.sh"
+for s in scripts/rehearsal-setup.sh scripts/devnet-setup.sh scripts/build-blockscout.sh verify/make-inputs.sh verify/submit.sh; do bash -n "$HERE/$s"; done
 docker run --rm -v "$HERE:/x:ro" "$NODE" node --check /x/verify/make-inputs.js
 
 if [ "${EDMA_EXPLORER_SKIP_FRONTEND:-}" = "1" ] || [ -z "$FRONTEND" ]; then

@@ -6,11 +6,18 @@
 // For every contract of deployments.json on this chain (`contracts`, plus `bridge.L2EDM`) it finds
 // the Hardhat build-info whose output contains that contract, and writes <out>/<Name>.json:
 //   { name, address, contractName: "src/…/X.sol:X", compilerVersion: "v0.8.24+commit.…",
-//     input: <the solc standard JSON input, exactly as Hardhat compiled it> }
-// plus <out>/index.json listing them. The input is the build's whole standard JSON (all sources
-// of that compilation, optimizer and viaIR settings as compiled), which is what Blockscout's
-// "standard-input" verification expects. Constructor arguments are not needed: Blockscout reads
-// them from the creation transaction (autodetect). Plain Node 22, no dependencies.
+//     input: <solc standard JSON input> }
+// plus <out>/index.json listing them.
+//
+// The input keeps the build's settings exactly (optimizer, viaIR, evmVersion, remappings,
+// libraries, metadata) but only the sources the contract's file imports, transitively (read from
+// the build's ASTs: ImportDirective.absolutePath). The bytecode and its metadata hash depend only on
+// that closure, so the result is identical; what changes is that the verifier compiles ~a dozen
+// files instead of the whole build (viaIR under amd64 emulation: minutes and > 1 GiB per contract
+// otherwise), and Blockscout stores and shows only the contract's own sources instead of all 85
+// files of the repository as "additional sources" of every contract (README §7).
+// Constructor arguments are not needed: Blockscout reads them from the creation transaction
+// (autodetect). Plain Node 22, no dependencies.
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
@@ -29,6 +36,36 @@ function solidityName(name, deployments) {
     return 'MockBridgedEDM';
   }
   return name;
+}
+
+/** Source names `source` imports, transitively (itself included), from the build output's ASTs. */
+function importClosure(build, source) {
+  const asts = build.output?.sources || {};
+  const seen = new Set();
+  const todo = [source];
+  while (todo.length) {
+    const s = todo.pop();
+    if (seen.has(s)) continue;
+    const ast = asts[s]?.ast;
+    if (!ast) throw new Error(`no AST for ${s} in the build output (outputSelection must include "ast")`);
+    if (!build.input?.sources?.[s]) throw new Error(`${s} is imported but not in the build input`);
+    seen.add(s);
+    for (const n of ast.nodes || []) {
+      if (n.nodeType === 'ImportDirective') {
+        if (!n.absolutePath) throw new Error(`import without absolutePath in ${s}`);
+        todo.push(n.absolutePath);
+      }
+    }
+  }
+  return [...seen].sort();
+}
+
+/** The build's standard JSON input restricted to the import closure of `source`, settings unchanged. */
+function prunedInput(build, source) {
+  const keep = importClosure(build, source);
+  const sources = {};
+  for (const s of keep) sources[s] = build.input.sources[s];
+  return { ...build.input, sources };
 }
 
 function main() {
@@ -55,24 +92,30 @@ function main() {
       index.push({ name, address, error: `not found: ${contract}` });
       continue;
     }
+    const input = prunedInput(found.b, found.source);
+    const n = Object.keys(input.sources).length;
     const entry = {
       name,
       address,
       contractName: `${found.source}:${contract}`,
       compilerVersion: `v${found.b.solcLongVersion}`,
-      input: found.b.input,
+      input,
     };
     fs.writeFileSync(path.join(out, `${name}.json`), JSON.stringify(entry));
-    index.push({ name, address, contractName: entry.contractName, compilerVersion: entry.compilerVersion, file: `${name}.json`, sources: Object.keys(found.b.input.sources).length });
-    console.error(`  ✓ ${name.padEnd(18)} ${address} ${entry.contractName} (${entry.compilerVersion}, ${Object.keys(found.b.input.sources).length} sources, viaIR ${found.b.input.settings?.viaIR === true})`);
+    index.push({ name, address, contractName: entry.contractName, compilerVersion: entry.compilerVersion, file: `${name}.json`, sources: n, buildSources: Object.keys(found.b.input.sources).length });
+    console.error(`  ✓ ${name.padEnd(18)} ${address} ${entry.contractName} (${entry.compilerVersion}, ${n} of ${Object.keys(found.b.input.sources).length} sources, viaIR ${input.settings?.viaIR === true})`);
   }
   fs.writeFileSync(path.join(out, 'index.json'), `${JSON.stringify(index, null, 2)}\n`);
   if (index.some(e => e.error)) process.exit(1);
 }
 
-try {
-  main();
-} catch (e) {
-  console.error(e.message);
-  process.exit(2);
+module.exports = { solidityName, importClosure, prunedInput };
+
+if (require.main === module) {
+  try {
+    main();
+  } catch (e) {
+    console.error(e.message);
+    process.exit(2);
+  }
 }

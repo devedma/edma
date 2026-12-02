@@ -26,6 +26,7 @@ host name, address and secret below is a placeholder (section 3).
 | `scripts/check-env-names.sh` | every Blockscout variable set here is read by the pinned image |
 | `scripts/build-blockscout.sh` | builds the Blockscout optimism image from source at a release tag (see 6) |
 | `verify/make-inputs.sh`, `verify/make-inputs.js`, `verify/submit.sh` | contract verification (section 7) |
+| `scripts/devnet-setup.sh`, `compose.local-api.yaml` | a local verification session against the devnet (section 7): `.env.devnet`, backend API on 127.0.0.1:4190 |
 | `test.sh` | all checks that need no chain (section 8) |
 
 ## 1. Run
@@ -230,24 +231,112 @@ proxy overwrites `X-Forwarded-For` so a client cannot pick its own bucket.
 
 ## 7. Verifying the EDMA contracts on Blockscout
 
-1. Start the verifier: `docker compose … --profile verifier up -d smart-contract-verifier`.
-2. Inputs from the Hardhat build (Docker, nothing written into the repository; `verify/out/` is git-ignored):
-   `bash verify/make-inputs.sh site/deployments.json` — compiles `packages/contracts` with its own
-   `hardhat.config.js` (solc 0.8.24, viaIR) and writes, per contract of the deployment (EDM as
-   `L2EDM`), `{ address, contractName "src/…/X.sol:X", compilerVersion "v0.8.24+commit.e11b9ed9",
-   input <standard JSON> }`. The sources must be those of the deployment (same commit).
-3. Submit: `bash verify/submit.sh https://explorer.<domain>` (or `http://127.0.0.1:4180`): POSTs
-   the standard JSON to `/api/v2/smart-contracts/<address>/verification/via/standard-input` with
-   `autodetect_constructor_args=true` and waits for `is_verified`.
-4. Alternatively `hardhat verify` against the Etherscan-compatible `/api` (API v1 write methods are enabled).
+**Sources stay on our machines.** Blockscout 9.0.2 sends verification sources to a third party in
+three ways unless configured not to: an unset `MICROSERVICE_SC_VERIFIER_URL` falls back to the
+public `https://eth-bytecode-db.services.blockscout.com/` (this is what the devnet's own Blockscout
+stack — containers `backend`, `proxy`, … — does: never submit through it as configured),
+`MICROSERVICE_SC_VERIFIER_TYPE=eth_bytecode_db` stores sources in that database, and
+`SOURCIFY_INTEGRATION_ENABLED=true` posts to sourcify.dev. `envs/blockscout.env` pins the URL to
+the compose service `smart-contract-verifier`, the type to `sc_verifier` and Sourcify off;
+`envs/smart-contract-verifier.env` has Sourcify off and only `binaries.soliditylang.org` (solc
+list and compiler downloads; nothing is uploaded). `test.sh` step 4 fails if any of this changes.
 
-Tried locally: `PoVGate` and `PoVRegistry` verified (minutes each: viaIR compile under amd64 emulation on this Mac). The other 11 inputs were generated but not submitted. Start the verifier and wait for its `starting http server` log line before submitting: a request during start-up fails at once with `Error while sending request to verification microservice`.
+### Procedure (local devnet, chain 741 — what was run on 2 Dec 2026)
+
+```bash
+cd ops/explorer
+bash scripts/devnet-setup.sh            # .env.devnet (0600, git-ignored) from optimism/.devnet
+C="docker compose -p edma-ops-explorer-devnet --env-file .env.devnet -f compose.yaml -f compose.local-api.yaml --profile verifier"
+$C up -d backend smart-contract-verifier          # + db, redis; NOT proxy/explorer (site/ is another network's)
+docker logs edma-explorer-devnet-verifier 2>&1 | grep -m1 'starting http server'   # wait for it
+curl -s http://127.0.0.1:4190/api/v2/main-page/indexing-status   # finished_indexing_blocks: true
+# runtime proof that only the local verifier is used:
+docker exec edma-explorer-devnet-backend bin/blockscout rpc \
+  'IO.inspect(Application.get_env(:explorer, Explorer.SmartContract.RustVerifierInterfaceBehaviour))'
+#   → service_url: "http://smart-contract-verifier:8050/", type: "sc_verifier", eth_bytecode_db?: false
+bash verify/make-inputs.sh ../../deployments/devnet/addresses.json   # Hardhat compile in Docker, ~4.5 min
+bash verify/submit.sh http://127.0.0.1:4190      # all 12; or name some: … PoVGate EDSD
+$C down --volumes                                # when done (the index is throw-away)
+```
+
+Separate project, container names `edma-explorer-devnet-*` (`INSTANCE_PREFIX`), volumes
+`edma-ops-explorer-devnet_*`, backend API on `127.0.0.1:4190` only (`compose.local-api.yaml`, never
+on the launch VM): runs beside the devnet's Blockscout (80, 4000–4002) and the testnet rehearsal's
+explorer (`edma-explorer-*`, 4180) without touching either. For the public testnet the same
+`make-inputs.sh` + `submit.sh` run against `https://explorer.<domain>` with `--profile verifier`.
+
+- `make-inputs.sh <deployments.json>` compiles `packages/contracts` with its own `hardhat.config.js`
+  (solc 0.8.24, optimizer 200, viaIR, cancun) in Docker and writes per contract (EDM as `L2EDM`)
+  `{ address, contractName "src/…/X.sol:X", compilerVersion "v0.8.24+commit.e11b9ed9", input }`
+  into `verify/out/` (git-ignored). The sources must be those of the deployment (same commit).
+  **Fixed 2 Dec:** `input` is now the build's standard JSON restricted to the contract's import
+  closure (from the build's ASTs), settings untouched — 2 to 24 files instead of all 85. The
+  bytecode and metadata hash depend only on that closure, so it verifies the same; the verifier
+  compiles a fraction of the code (viaIR under amd64 emulation), and Blockscout no longer stores
+  and shows all 85 repository files as "additional sources" of every contract (it did: PoVGate,
+  verified first with the old full input, lists 84). Unit tests: `test/make-inputs.test.js`.
+- `submit.sh <base URL> [Name …]` POSTs to `/api/v2/smart-contracts/<a>/verification/via/standard-input`
+  with `autodetect_constructor_args=true` and polls `is_verified` (5 min per contract).
+- Start-up: a request before the verifier's `starting http server` fails at once with
+  `Error while sending request to verification microservice`. Memory: 3 GiB (`VERIFIER_MEM_LIMIT`;
+  1 GiB was OOM-killed on PoVRegistry with the full input).
+
+### Result on the devnet (2 Dec 2026, Blockscout 9.0.2 + smart-contract-verifier v1.11.2 native)
+
+12 of 12 verified (`is_verified` and `is_fully_verified` true, `is_verified_via_eth_bytecode_db`
+and `is_verified_via_sourcify` false, `compiler_settings.viaIR` true, solc v0.8.24+commit.e11b9ed9,
+optimizer 200, cancun; constructor arguments autodetected and decoded):
+
+| deployment | address | Solidity contract | sources stored | decoded constructor args |
+| --- | --- | --- | --- | --- |
+| PoVRegistry | `0x5FbDB2315678afecb367f032d93F642f64180aa3` | PoVRegistry | 3 | 1 |
+| OneClaimLedger | `0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512` | OneClaimLedger | 2 | 0 |
+| PoVGate | `0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0` | PoVGate | 85 (old full input, before the fix) | 2 |
+| EDSD | `0x0165878A594ca255338adfa4d48449f69242Eb8F` | EDSD | 19 | 2 |
+| FeeRouter | `0xa513E6E4b8f2a923D98304ec87F64353C4D5C853` | FeeRouter | 14 | 2 |
+| TradeSettlement | `0x68B1D87F95878fE05B998F19b66F4baba5De1aed` | TradeSettlement | 24 | 8 |
+| BurnReserve | `0x8A791620dd6260079BF849Dc5567aDC3F2FdC318` | BurnReserve | 23 | 8 |
+| EDM | `0x2279B7A0a67DB372996a5FaB50D91eAA73d2eBe6` | L2EDM | 9 | 6 |
+| EnergyLedger | `0x998abeb3E57409262aE5b751f60747921B33613E` | EnergyLedger | 2 | 1 |
+| EnergyCertificate | `0x70e0bA845a1A0F2DA3359C97E0285013525FFC49` | EnergyCertificate | 18 | 1 |
+| EnergyApplication | `0x4826533B4897376654Bb4d4AD88B7faFD0C98528` | EnergyApplication | 23 | 6 |
+| PoVExporter | `0xDC11f7E700A4c898AE5CAddB1082cFfa76512aDD` | PoVExporter | 8 | 2 |
+
+Time: PoVGate with the old full input 2 min 08 s; the other 11 with pruned inputs 2 min 51 s
+together. Indexing of the devnet's ~900 blocks: under a minute.
+
+### What works on Blockscout 9.0.2 and what does not
+
+- **Works:** standard-JSON verification over API v2 against our own `sc_verifier` (viaIR,
+  optimizer, evmVersion read from the input; constructor arguments autodetected from the creation
+  transaction and decoded; no libraries needed — the EDMA contracts link none). Sources, ABI,
+  compiler settings shown at `/api/v2/smart-contracts/<a>` (`is_fully_verified: true`,
+  `is_verified_via_eth_bytecode_db: false`, `is_verified_via_sourcify: false`).
+- **Deliberately off:** eth-bytecode-db (verification sharing and the on-demand "look up sources
+  of similar contracts" fetcher, which only runs with type `eth_bytecode_db`) and Sourcify — both
+  would send sources out.
+- **Not exercised:** the Etherscan-compatible `/api?module=contract&action=verifysourcecode`
+  (`hardhat verify`): enabled in 9.0.2, would go to the same local verifier, not tried here;
+  Vyper (disabled); the verifier's `docker` execution mode (launch decision, section 4).
+- **Re-verification:** a contract verified once keeps its sources; submitting a better input later
+  is answered "already verified" by `submit.sh` (PoVGate's 84 extra files stay until the index is
+  wiped — on the devnet, `down --volumes`).
+- **Outbound traffic observed** (every remote TCP endpoint of both containers' network namespaces,
+  `/proc/net/tcp*` polled every 0.2 s during the whole session): verifier → `binaries.soliditylang.org`
+  (Cloudflare 172.66.151.151:443, compiler list/download) only; backend → L2/L1 RPC, Postgres, Redis,
+  the verifier, and `data.iana.org` (104.18.24.232:443: the Elixir `tzdata` time-zone update, not
+  verification). Nothing to `*.services.blockscout.com` or Sourcify.
 
 ## 8. Tests without a chain
 
 `bash ops/explorer/test.sh` (Docker only): compose config for every profile combination; required
 secrets enforced; no DB/Redis port, every image by digest, rate limits on, container names prefixed;
-variable names against the pinned image; `nginx -t` of both proxy configs; the converter's unit
+verification local only (backend → our verifier, type `sc_verifier`, no eth-bytecode-db/Sourcify
+setting or URL; verifier: Sourcify off, only binaries.soliditylang.org); `devnet-setup.sh` on a
+fixture devnet directory (`.env.devnet` 0600, chain 741, every port on loopback, backend on 4190,
+`edma-explorer-devnet-*` names); when `verify/out/` exists, every input viaIR + optimizer,
+solc 0.8.24, the contract's file present and pruned below the build's 85 files;
+variable names against the pinned image; `nginx -t` of both proxy configs; the converter's and `make-inputs.js`'s unit
 tests; the EDMA UI's unit tests and production build; the UI image built; proxy + UI image + a stub
 backend: `/api` routing with `X-Forwarded-For` overwritten, SPA fallback, CSP derived from
 `config.json`, cache headers, 404 for missing assets, 429 under a burst.
