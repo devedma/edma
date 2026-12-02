@@ -39,6 +39,8 @@ describe("ROUND 3 regression — a system contract cannot be an order's supplier
       "0x4200000000000000000000000000000000010000",
       "0x4300000000000000000000000000000000000010",
     ];
+    // USDvf is closed (D-30): suppliers are admitted first; EDSD accepts these too (same range rule).
+    await f.edsd.connect(f.admin).admitParticipants(accepted);
     for (const [i, supplier] of accepted.entries()) {
       const order = id(`r3.order.ok.${i}`);
       await createAndFund(f, order, { supplier });

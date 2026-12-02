@@ -283,6 +283,8 @@ class BurnReserveClient extends base_1.ContractClient {
      *      itself is simulated as that address (`eth_call`). The simulation is the authority for
      *      `ok` and `errorName`: it also sees what the views cannot (the USDvf token being paused,
      *      a concurrent change).
+     * While USDvf is in its closed loop (D-30) the desk `to` must be a participant, else the
+     * transfer out of the reserve reverts `RecipientNotParticipant` (listed with the other problems).
      * With no operator address only step 1 runs (`simulated: false`) and the role check is skipped.
      */
     async checkOpenBuyback(edsdAmount, to, ref, operator) {
@@ -310,6 +312,12 @@ class BurnReserveClient extends base_1.ContractClient {
             (0, base_1.callView)(edsd, "EDSD", "balanceOf", [this.address, at]),
             (0, base_1.callView)(edsd, "EDSD", "paused", [at]),
             from ? read("hasRole", this.roles.roleId("OPERATOR_ROLE"), from) : Promise.resolve(true),
+        ]);
+        // The closed loop of USDvf (D-30): the desk must be able to receive the USDvf.
+        const toValid = to !== ethers_1.ethers.ZeroAddress && ethers_1.ethers.isAddress(to);
+        const [transfersOpen, deskAdmitted] = await Promise.all([
+            (0, base_1.callView)(edsd, "EDSD", "transfersOpen", [at]),
+            toValid ? (0, base_1.callView)(edsd, "EDSD", "isParticipant", [to, at]) : Promise.resolve(true),
         ]);
         const problems = [];
         const add = (errorName, reason) => problems.push({ errorName, reason });
@@ -363,6 +371,10 @@ class BurnReserveClient extends base_1.ContractClient {
         }
         if (edsdPaused)
             add("EnforcedPause", "the USDvf token is paused: its transfer out of the reserve would revert");
+        if (!transfersOpen && !deskAdmitted) {
+            add("RecipientNotParticipant", `the desk ${ethers_1.ethers.getAddress(to)} is not a participant and USDvf is in its closed loop (D-30): the transfer out of the reserve ` +
+                `would revert. The default admin of the EDSD contract admits the desk (admitParticipant) first`);
+        }
         // The period rule blocks: is it only because of buybacks that were opened and cancelled?
         const extra = {};
         const periodProblem = problems.find((p) => p.errorName === "TooManyBuybacksInPeriod" || p.errorName === "PeriodCapExceeded");

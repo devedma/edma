@@ -40,14 +40,18 @@ The contracts cannot settle the race:
 - the holder of the current admin can `EDSD.cancelDefaultAdminTransfer()` (and the same on the
   others) at any time before the acceptance (drill), and can re-point the network admin and the
   applications instantly (no delay on those);
-- every role grant takes effect at once: it can grant itself `EDSD.CONTROLLER_ROLE` and mint.
+- every role grant takes effect at once: it can grant itself `EDSD.CONTROLLER_ROLE` and mint;
+- it can admit any wallet as a USDvf participant and call the one-way `EDSD.openTransfers()`
+  (decision D-30, `routine-participants.md`): watch `ParticipantSet` and `TransfersOpened` of the
+  `EDSD` contract (`script/ops/run.sh weekly-checks -- --participants-since <block>`); an
+  opening cannot be undone, and with no L1EDSD deployed nothing can leave for Ethereum anyway.
 
 What still helps:
 - **Guardian pause** (`emergency-pause.md`): `EDSD` paused means nothing minted can move or be
   bridged. Only the admin can unpause — so a compromised admin can also unpause; the pause buys
   minutes, not safety.
 - Pause L1EDSD on Ethereum (separate L1 Safe and guardian) so nothing minted on L2 can surface on
-  L1.
+  L1 — once USDvf is open and L1EDSD exists; while closed there is no L1EDSD.
 - Communicate: tell exchanges and integrators to stop accepting USDvf on EDMA L2 and USDvf (bridged) on Ethereum.
 - If control is lost for good, the only remedy is a **new deployment** and an off-chain
   migration of balances (no contract is upgradeable). This is outside these runbooks.

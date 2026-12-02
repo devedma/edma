@@ -11,7 +11,9 @@ The deploy gives **one** operator key `OPERATOR_ROLE` on three contracts: `Trade
 
 **Trade operator** (`TradeSettlement`):
 - `TradeSettlement.createOrder` + `TradeSettlement.fundOrder` mint **locked** USDvf to any
-  supplier it names: up to 2^160 − 1 base units per order, any number of orders — funding is the
+  supplier it names that is a USDvf participant (while USDvf is closed, decision D-30, funding a
+  wallet that is not a participant reverts `RecipientNotParticipant`; the thief needs an admitted
+  wallet): up to 2^160 − 1 base units per order, any number of orders — funding is the
   operator's statement that money arrived and nothing checks it. Locked USDvf cannot be
   transferred, bridged or redeemed (`InsufficientFreeBalance`), and is released only by
   `TradeSettlement.settle` with attestations of network-approved keys covering every role of the
@@ -31,7 +33,8 @@ It mints nothing by itself: ETT needs a meter attestor's signature.
 **Buyback operator** (`BurnReserve`): can take USDvf out with `BurnReserve.openBuyback` —
 at most `BurnReserve.maxBuybackAmount()` per buyback, `BurnReserve.periodCap()` per
 `BurnReserve.periodLength()`, never more than the reserve holds, and never while any buyback is
-overdue. Worst case: **one period cap** kept by never coming back (default deploy: 10,000 USDvf
+overdue, and — while USDvf is closed — only to a desk that is a participant (the admitted buyback
+desks: `routine-participants.md`). Worst case: **one period cap** kept by never coming back (default deploy: 10,000 USDvf
 per 30 days), after which the overdue buyback shuts the reserve. It can also burn a period's cap
 at no cost by opening and cancelling (accepted limit L-3).
 
@@ -53,6 +56,12 @@ free balances.
    - `BurnReserve.revokeRole(BurnReserve.OPERATOR_ROLE(), <old>)` and
      `BurnReserve.grantRole(BurnReserve.OPERATOR_ROLE(), <new>)`
    **Redeemer:** `EDSD.revokeRole(EDSD.REDEEMER_ROLE(), <old>)`, `EDSD.grantRole(EDSD.REDEEMER_ROLE(), <new>)`.
+   **Participants** (same batch, while USDvf is closed): remove the old operator's buyback desk if
+   the thief may control it, and any wallet the thief used as a supplier or desk
+   (`EDSD.removeParticipants([…])`); admit the new operator's desk (`EDSD.admitParticipant(<new desk>)`).
+   `script/ops/run.sh --out /tmp/ops participants -- --remove 0x<old desk> --admit 0x<new desk> --safe-batch /out/participants.json`
+   builds it (`routine-participants.md`). A removed wallet keeps what it holds and its locks still
+   release: cancel its fake orders in step 3.
 3. **Clean up (new operator):**
    - list the orders the old key created/funded after the suspected time (`OrderCreated`,
      `OrderFunded` events) and compare with the bank; cancel every fake one:

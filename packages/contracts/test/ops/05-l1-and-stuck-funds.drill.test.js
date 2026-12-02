@@ -70,6 +70,7 @@ describeDrill("DRILL emergency-stuck-funds", function () {
   it("stuck funds, supplier lost its key: the operator cancels the order — the locked USDvf is burned on-chain and the refund is paid off-chain under the refund reference", async function () {
     const f = await deployProduction();
     const order = id("ops.stuck.lostkey");
+    await f.edsd.connect(f.safe).admitParticipant(f.newKey.address); // a supplier is admitted before funding (D-30)
     await createAndFund(f, order, { supplier: f.newKey.address });
     const supply = await f.edsd.totalSupply();
     await expect(f.settlement.connect(f.operator).cancelOrder(order, id("refund:INC-030 supplier lost key")))

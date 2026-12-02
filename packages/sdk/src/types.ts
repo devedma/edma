@@ -389,8 +389,13 @@ export interface DecodedError {
   args: { [name: string]: unknown };
   /** contracts whose ABI declares this error */
   contracts: string[];
-  /** one line for people: `Name(arg=value, ...)`, or the revert string */
+  /**
+   * one line for people: `Name(arg=value, ...)`, or the revert string; for an error listed in
+   * `ERROR_EXPLANATIONS` followed by `: <explanation>`
+   */
   message: string;
+  /** a sentence saying what the error means, for the errors listed in `ERROR_EXPLANATIONS` (SDK 0.6.0) */
+  explanation?: string;
   /** the raw revert data */
   data: Hex;
 }
@@ -488,6 +493,35 @@ export interface PreflightProblem {
   errorName: string;
   /** one sentence for the operator, with the figures */
   reason: string;
+}
+
+/**
+ * Closed loop of USDvf (decision D-30), as `EdmaClient.closedLoopState` reads it. While
+ * `transfersOpen` is false only participants can RECEIVE USDvf.
+ */
+export interface ClosedLoopState {
+  /** `EDSD.transfersOpen()`: false at deployment, true for good once `openTransfers` was called */
+  transfersOpen: boolean;
+  /** for each account asked about: `isParticipant` and `canReceive` (= transfersOpen || isParticipant) */
+  accounts: { account: Hex; isParticipant: boolean; canReceive: boolean }[];
+}
+
+/** Result of `EdmaClient.checkTransfer`: would a USDvf `transfer` pass, and if not, why. */
+export interface TransferPreflight {
+  /** true: the transfer would pass right now */
+  ok: boolean;
+  /** the error the transfer would revert with ("" when ok), e.g. "RecipientNotParticipant" */
+  errorName: string;
+  /** why it would not pass, in one sentence ("" when ok) */
+  reason: string;
+  /** every problem found from the token's views, in the order the token meets them */
+  problems: PreflightProblem[];
+  /** true when the transfer itself was also simulated (eth_call as `from`) */
+  simulated: boolean;
+  /** the error the simulation reverted with, decoded; undefined when it passed or was not run */
+  simulationError?: DecodedError | null;
+  /** the sender the check was made for (null: none known, only the views were read) */
+  from: Hex | null;
 }
 
 /** Result of `BurnReserveClient.checkOpenBuyback` / `checkCloseBuyback` / `checkCancelBuyback`. */
@@ -804,6 +838,19 @@ export interface DeploymentFile {
    * script/lib/bridge.js `bridgeSection`; read by `bridgeAddressesFromDeployment`.
    */
   bridge?: DeploymentBridgeSection | null;
+  /**
+   * The closed loop of USDvf at deployment time (decision D-30): whether transfers were open and
+   * the participants admitted by the deploy script. A snapshot — the chain is the authority
+   * (`EdmaClient.transfersOpen`, `isParticipant`). Read by `closedLoopFromDeployment`.
+   */
+  closedLoop?: DeploymentClosedLoopSection | null;
+}
+
+/** The `closedLoop` section of the address file (SDK 0.6.0). */
+export interface DeploymentClosedLoopSection {
+  transfersOpen?: boolean;
+  participants?: Hex[];
+  [key: string]: unknown;
 }
 
 /** The `bridge` section of the address file (only the keys the SDK reads are typed). */

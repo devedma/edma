@@ -4,6 +4,10 @@
 //
 //   PoV core     PoVRegistry, OneClaimLedger, PoVGate (guardian named in the registry)
 //   money        EDSD, FeeRouter, BurnReserve (+ a mock EDM token unless EDM_ADDRESS is given)
+//   closed loop  USDvf (contract EDSD) is deployed CLOSED (decision D-30): only participants may
+//                receive it. The deployer admits the system's receiving addresses (treasury,
+//                BurnReserve) right after they exist; EDSD_TRANSFERS=open then also calls the
+//                one-way openTransfers(). Recorded as `closedLoop` in addresses.json
 //   trade        TradeSettlement, registered as the trade application with its four schemas;
 //                half of every fee goes to the treasury, half to the BurnReserve contract
 //   energy       EnergyLedger, EnergyCertificate, EnergyApplication, registered as its own PoV
@@ -14,12 +18,16 @@
 //                from the L1 EDM through the rollup's StandardBridge (a stand-in L1 EDM is
 //                deployed on the devnet), with L1EDMBurnLedger on L1, both deployed BEFORE
 //                BurnReserve so the reserve burns it for real; and L1EDSD, EDSD's token on L1,
-//                deployed after EDSD. Recorded in the `bridge` section of addresses.json and read
+//                deployed after EDSD — ONLY with EDSD_TRANSFERS=open (closed: no L1EDSD, the
+//                bridge section has L1EDSD null; open later with openTransfers() and then
+//                script/bridge/deploy-l1-edsd.js). Recorded in the `bridge` section of addresses.json and read
 //                back from both chains. Without L1_STANDARD_BRIDGE (and without EDM_ADDRESS) the
 //                EDM is the fallback MockBridgedEDM (no L1 at all; refused on a public network).
 //
 // Order: PoV core → EDSD, FeeRouter → [StandInL1EDM, L1EDMBurnLedger (L1), L2EDM] → BurnReserve
-// → trade application → energy application → PoVExporter, PoVMirror (L1) → [L1EDSD (L1)] →
+// → trade application (TradeSettlement; then treasury and BurnReserve admitted as USDvf
+// participants, and openTransfers() when open) → energy application → PoVExporter, PoVMirror (L1)
+// → [L1EDSD (L1), open only] →
 // hand-overs → renunciations → verification of everything, both chains.
 //
 // As the network admin it also registers the purposes of every shared fact type (before the
@@ -120,6 +128,14 @@
 //   L1_EDSD_ADMIN_DELAY          seconds (default ADMIN_DELAY; 0 refused on a public network)
 //                                (the three L1_EDSD_* above are passed through by the wrapper
 //                                like the other variables)
+//   EDSD_TRANSFERS               closed / open (default closed; anything else is an error): the
+//                                USDvf closed loop of decision D-30. closed: only participants (the
+//                                treasury and BurnReserve, admitted here; others later by the EDSD
+//                                admin) may receive USDvf, and L1EDSD is NOT deployed even with
+//                                L1_STANDARD_BRIDGE (the L1_EDSD_* variables are then refused).
+//                                open: openTransfers() is called before any hand-over and L1EDSD is
+//                                deployed with the bridge leg. Opening later: the admin calls
+//                                EDSD.openTransfers(), then script/bridge/deploy-l1-edsd.js
 //   EDMA_DEMO_ATTESTORS          true/false: admit the public demo attestor keys and approve them for
 //                                their shared fact types (default: true on local chains only;
 //                                refused elsewhere)
@@ -155,11 +171,12 @@ async function main() {
     : "PoVMirror not deployed (mirror unset)";
   const b = deployment.bridge;
   const bridges = b
-    ? `bridges: L1EDSD ${b.L1EDSD}${b.L2EDM ? `, L2EDM ${b.L2EDM} (from ${b.L1EDM}${b.edm && b.edm.l1TokenIsStandIn ? ", a stand-in" : ""}), L1EDMBurnLedger ${b.L1EDMBurnLedger || "none"}` : ""} on L1 chain ${b.l1ChainId}`
+    ? `bridges: L1EDSD ${b.L1EDSD || "not deployed (USDvf closed)"}${b.L2EDM ? `, L2EDM ${b.L2EDM} (from ${b.L1EDM}${b.edm && b.edm.l1TokenIsStandIn ? ", a stand-in" : ""}), L1EDMBurnLedger ${b.L1EDMBurnLedger || "none"}` : ""} on L1 chain ${b.l1ChainId}`
     : `no bridge tokens (EDM: ${deployment.burn.edmKind})`;
   console.log(
     `\nDeployment complete: ${Object.keys(deployment.contracts).length} contracts on chain ${deployment.chainId} ` +
-      `at block ${deployment.blockNumber}; ${mirror}; ${bridges}; wiring verified (${checks.length} checks).`
+      `at block ${deployment.blockNumber}; USDvf ${deployment.closedLoop.transfersOpen ? "OPEN" : "CLOSED (participants only, D-30)"}; ` +
+      `${mirror}; ${bridges}; wiring verified (${checks.length} checks).`
   );
 }
 

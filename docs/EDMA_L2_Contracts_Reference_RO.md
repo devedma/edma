@@ -5,14 +5,14 @@ Cum funcționează fiecare contract și fiecare funcție din EDMA L2. Documentul
 **Cum e organizat**
 
 - **Partea 1 · Nucleul PoV:** tipuri, administrare, registrul de atestatori și scheme, registrul „o singură revendicare", poarta de verificare, exportul către Ethereum și oglinda de pe Ethereum.
-- **Partea 2 · Bani:** USDvf, decontarea comerțului, taxele, rezerva de buyback pentru EDM și punțile către Ethereum.
+- **Partea 2 · Bani:** USDvf (cu circuitul închis de la lansare), decontarea comerțului, taxele, rezerva de buyback pentru EDM și punțile către Ethereum.
 - **Partea 3 · Energie:** serii, registrul de energie, certificate și aplicația de energie.
 
 Fiecare parte se încheie cu fluxuri de la un capăt la altul.
 
 **Convenții.** Tokenul de decontare se numește public „USD Verified", simbol USDvf; în cod, contractul lui se numește încă `EDSD`. Numele de funcții, erori, evenimente și roluri apar exact ca în cod.
 
-**Stare.** Contractele sunt construite și testate local (1767 de teste) și au trecut prin trei review-uri interne. Nu au audit extern și nu sunt instalate pe o rețea publică.
+**Stare.** Contractele sunt construite și testate local (1767 de teste) și au trecut prin trei review-uri interne. Nu au audit extern și nu sunt instalate pe o rețea publică. Circuitul închis al USDvf (decizia D-30, 2 decembrie 2026) a fost adăugat după aceste review-uri și nu a fost revizuit de ele; testele lui sunt în `test/settlement/EDSDClosedLoop.test.js`.
 
 ---
 
@@ -877,7 +877,11 @@ Această parte descrie contractele prin care trec banii în EDMA L2.
 3. **Taxa.** Taxa (implicit 0,50% din tranșă, cu plafoane) se calculează cu `FeeRouter` și se plătește în USDvf. Jumătate merge la trezorerie, jumătate la `BurnReserve`.
 4. **Răscumpărare și ardere EDM.** Periodic, un operator scoate USDvf din `BurnReserve`, cumpără EDM pe piață (în afara lanțului), aduce EDM pe L2 și îl distruge prin `BurnReserve.closeBuyback`. Contractul înregistrează câți USDvf a acoperit arderea. Se oprește după 400 de milioane EDM arse.
 5. **Anulare și răscumpărare USDvf.** O etapă neplătită poate fi anulată: USDvf blocați se ard, iar rambursarea către cumpărător se face în afara lanțului. Un deținător de USDvf liberi îi poate răscumpăra 1:1 de la EDMA: tokenii intră în escrow, iar după plata în afara lanțului sunt arși.
-6. **Punți spre Ethereum.** USDvf liberi pot trece pe Ethereum prin puntea standard OP Stack (`L2StandardBridge` / `L1StandardBridge`). Pe Ethereum ei există ca `L1EDSD`. EDM este nativ pe Ethereum și există pe L2 ca `L2EDM`. Numărul de EDM arși pe L2 este raportat pe Ethereum prin mesagerul rollup-ului (`L2CrossDomainMessenger` → `L1CrossDomainMessenger`) în contractul `L1EDMBurnLedger`.
+6. **Punți spre Ethereum.** După deschiderea transferurilor (vezi „Circuitul închis" mai jos), USDvf liberi pot trece pe Ethereum prin puntea standard OP Stack (`L2StandardBridge` / `L1StandardBridge`). Pe Ethereum ei există ca `L1EDSD`. **La lansare USDvf nu pot trece pe Ethereum, iar `L1EDSD` nu se instalează.** EDM este nativ pe Ethereum și există pe L2 ca `L2EDM`. Numărul de EDM arși pe L2 este raportat pe Ethereum prin mesagerul rollup-ului (`L2CrossDomainMessenger` → `L1CrossDomainMessenger`) în contractul `L1EDMBurnLedger`.
+
+**Circuitul închis la lansare (decizia D-30, 2 decembrie 2026).** USDvf se păstrează, dar la lansare este **doar intern**: se creează și se folosește numai în tranzacțiile sistemului și nu se deschide către exterior până nu decide proprietarul. Motivul: niciun token în dolari transferabil nu e oferit publicului înainte de o autorizare juridică, iar suprafața de audit și de risc e mai mică. Concret, contractul `EDSD` se instalează **închis** (`transfersOpen() == false`): USDvf pot fi **primiți** doar de participanții admiși de administratorul principal (multisig-ul); expeditorul nu e verificat niciodată; ieșirea pentru oricine deține USDvf este răscumpărarea. Administratorul poate deschide transferurile o singură dată și definitiv (`openTransfers`). `TradeSettlement`, `FeeRouter` și `BurnReserve` nu s-au schimbat; ele întâlnesc regula prin erorile tokenului. Detaliile sunt la `EDSD`, iar efectele la fiecare contract.
+
+**Ce rămâne în afara unui prim audit în modul închis.** `L1EDSD` (nu se instalează la lansare) și ramura USDvf a scripturilor de punte (`script/bridge/deploy-l1-edsd.js`, sursa `edsd-bridge` a relayer-ului, verificările de ofertă `L1EDSD`). Ramura EDM a punții (`L2EDM`, `L1EDMBurnLedger`) rămâne în perimetru. Ambele trebuie auditate înainte de `openTransfers()`.
 
 **Convenții.** USDvf are 6 zecimale (1 USDvf = 1.000.000 unități de bază). EDM are 18 zecimale. „bps" = puncte de bază (100 bps = 1%). Toate contractele din această parte sunt **neupgradabile**: codul nu se mai poate schimba după instalare.
 
@@ -915,22 +919,25 @@ Această parte descrie contractele prin care trec banii în EDMA L2.
 ## `EDSD`
 **Fișier:** `src/settlement/EDSD.sol` (+ `src/interfaces/IEDSD.sol`) · **Lanț:** L2 (EDMA) · **Upgradabil:** nu
 
-**La ce folosește.** Este tokenul USD Verified (simbol USDvf), dolarul de decontare al EDMA L2: un ERC-20 cu 6 zecimale. Particularitatea lui sunt **soldurile blocate**: tokeni reali, în portofelul deținătorului, care apar în `balanceOf` dar nu pot ieși din portofel. Singurul mod de a crea USDvf este `mintLocked` (blocat); singurele moduri de a distruge USDvf sunt `reclaim`/`reclaimFor` (lock anulat) și `settleRedemption` (răscumpărare plătită). După eliberare, USDvf sunt un token obișnuit, transferabil oriunde și transferabil prin punte pe Ethereum.
+**La ce folosește.** Este tokenul USD Verified (simbol USDvf), dolarul de decontare al EDMA L2: un ERC-20 cu 6 zecimale. Particularitatea lui sunt **soldurile blocate**: tokeni reali, în portofelul deținătorului, care apar în `balanceOf` dar nu pot ieși din portofel. Singurul mod de a crea USDvf este `mintLocked` (blocat); singurele moduri de a distruge USDvf sunt `reclaim`/`reclaimFor` (lock anulat) și `settleRedemption` (răscumpărare plătită). După eliberare, USDvf sunt liberi în portofel. **Cât timp tokenul e închis (cum se instalează, D-30)** ei pot fi trimiși doar participanților și nu pot trece pe Ethereum; după `openTransfers()` devin un token obișnuit, transferabil oriunde și transferabil prin punte pe Ethereum.
 
 **Cum se leagă de restul.**
 - Este apelat de `TradeSettlement` (care deține `CONTROLLER_ROLE`): `mintLocked` la finanțare, `release` la decontare, `reclaim` la anulare, `getLock` pentru citire.
-- Este apelat de deținători (transferuri, `requestRedemption`), de `L2StandardBridge` (care ia USDvf cu `transferFrom` la ieșirea spre Ethereum și îi dă înapoi la întoarcere), de `BurnReserve` (care primește jumătate din taxe și mută USDvf la răscumpărările EDM).
+- Este apelat de deținători (transferuri, `requestRedemption`), de `L2StandardBridge` (care ia USDvf cu `transferFrom` la ieșirea spre Ethereum și îi dă înapoi la întoarcere; cât timp tokenul e închis, preluarea eșuează, pentru că puntea nu poate fi niciodată participant), de `BurnReserve` (care primește jumătate din taxe și mută USDvf la răscumpărările EDM).
+- Este apelat de administratorul principal pentru lista de participanți și pentru deschiderea transferurilor.
 - El însuși apelează în exterior un singur lucru, opțional: `IHolderVerifier.isVerified` (citire, STATICCALL) la `requestRedemption`, dacă a fost setat un verificator.
 
 **Roluri și cine le deține.**
 
 | Rol | Ce poate face | Ce NU poate face |
 |---|---|---|
-| `DEFAULT_ADMIN_ROLE` (un singur cont, multisig) | Acordă/retrage `CONTROLLER_ROLE`, `REDEEMER_ROLE`, `PAUSER_ROLE` (imediat); `setHolderVerifier`; `unpause`; `reclaimFor` pe lock-urile unui controller care nu mai are rolul | Nu poate elibera („release") un lock; nu poate arde lock-ul unui controller încă în funcție; nu poate reda `CONTROLLER_ROLE` unui controller retras definitiv; nu poate renunța la rol |
+| `DEFAULT_ADMIN_ROLE` (un singur cont, multisig) | Acordă/retrage `CONTROLLER_ROLE`, `REDEEMER_ROLE`, `PAUSER_ROLE` (imediat); `setHolderVerifier`; `unpause`; `reclaimFor` pe lock-urile unui controller care nu mai are rolul; lista de participanți (`admitParticipant`, `admitParticipants`, `removeParticipant`, `removeParticipants`); `openTransfers` (o singură dată, definitiv) | Nu poate elibera („release") un lock; nu poate arde lock-ul unui controller încă în funcție; nu poate reda `CONTROLLER_ROLE` unui controller retras definitiv; nu poate renunța la rol; nu poate admite adresa zero, contractul însuși sau un predeploy OP Stack; nu poate închide din nou transferurile după deschidere; nu poate opri ieșirea unui deținător prin răscumpărare (doar pauza o oprește, pentru toți) |
 | `CONTROLLER_ROLE` (contractul `TradeSettlement`) | `mintLocked`; `release` și `reclaim` pe lock-urile emise de el însuși | Nu poate atinge lock-urile altui controller |
 | `REDEEMER_ROLE` (EDMA, operațiunea de răscumpărare) | `settleRedemption`, `rejectRedemption` | Nu poate emite, nu poate atinge lock-uri |
 | `PAUSER_ROLE` (cheia „guardian") | `pause` | Nu poate scoate din pauză, nu mută nimic |
-| Oricine | Transferuri ERC-20 ale soldului liber, `approve`, `requestRedemption` | Nu poate muta sold blocat |
+| Oricine | Transferuri ERC-20 ale soldului liber (cât timp tokenul e închis, doar către participanți), `approve`, `requestRedemption` | Nu poate muta sold blocat; cât timp tokenul e închis, nu poate trimite USDvf unei adrese care nu e participant |
+
+Nu există un rol separat pentru participanți: admiterea se face la înrolarea unui furnizor, destul de rar pentru Safe-ul de administrare, iar un rol separat ar fi o a doua cheie care poate lărgi cercul. Contractul nu e upgradabil, deci un asemenea rol s-ar putea adăuga doar printr-o instalare nouă (limită cunoscută, întrebarea deschisă O-33 din specificație).
 
 **Ce ține minte (stare).**
 - Soldul blocat al fiecărui deținător (`lockedOf`).
@@ -941,10 +948,14 @@ Această parte descrie contractele prin care trec banii în EDMA L2.
 - Totaluri: `totalRedeemed` (ars prin răscumpărare), `totalReclaimed` (ars prin anulare), `pendingRedemptions` (în escrow acum).
 - Adresa verificatorului de deținători (`holderVerifier`, zero implicit).
 - Starea de pauză.
+- **Circuitul închis (D-30):** lista de participanți (o hartă privată adresă → da/nu, citită cu `isParticipant`; nu poate fi enumerată pe lanț, se reconstituie din evenimentele `ParticipantSet`) și indicatorul `transfersOpen` (fals la instalare, devine adevărat o singură dată, prin `openTransfers`, și nu mai revine).
+- Constante private: intervalul predeploy OP Stack `0x4200…0000`–`0x4200…07ff` (`PREDEPLOY_FIRST`, `PREDEPLOY_LAST`).
 
 **Regula unică de transfer.** Orice debit (transfer, `transferFrom`, ardere, escrow de răscumpărare, plata unei taxe) trebuie să lase soldul deținătorului cel puțin egal cu partea blocată; altfel apare `InsufficientFreeBalance(holder, free, needed)`. Un deținător fără nimic blocat primește eroarea standard OpenZeppelin `ERC20InsufficientBalance`. Nimeni nu poate trimite USDvf la adresa contractului `EDSD` (`InvalidRecipient`), cu o singură excepție: escrow-ul făcut de `requestRedemption`. Regula e aplicată într-o singură funcție internă (`_update` → `_move`), deci acoperă și puntea, și alocările (`approve`/`transferFrom`).
 
-**Invariante declarate.** Pentru orice deținător `balanceOf >= lockedOf`; `totalLocked` = suma lock-urilor `LOCKED` ≤ `totalSupply`; soldul contractului ≥ `pendingRedemptions`.
+**Regula destinatarului (circuitul închis, D-30).** Tot în `_update`, după verificarea pauzei: cât timp `transfersOpen` e fals, orice mișcare al cărei **destinatar** nu e participant eșuează cu `RecipientNotParticipant(to)`. Asta acoperă `transfer`, `transferFrom`, taxele plătite la `release`, emiterea din `mintLocked` și orice preluare făcută de alt contract (`L2StandardBridge`, `BurnReserve`). Un transfer de sumă zero către un neparticipant eșuează și el (regula nu se uită la sumă); o intrare de taxă zero e sărită ca înainte (nu se mișcă nimic). Sunt scutite trei mișcări: arderile (`reclaim`, `reclaimFor`, `settleRedemption`; destinatar zero), escrow-ul de răscumpărare (destinatar = contractul, doar în timpul `requestRedemption`) și returul din `rejectRedemption`, care trece direct prin `_move` și ajunge mereu la deținătorul care a cerut, admis sau nu, și în pauză. **Expeditorul nu e verificat niciodată.** Pe scurt: poate **deține** oricine era participant când a primit (plus un deținător a cărui răscumpărare a fost respinsă); poate **primi** doar un participant; **ieșirea** este răscumpărarea. După `openTransfers()` lista nu mai e citită, iar tokenul se comportă exact ca înainte de D-30.
+
+**Invariante declarate.** Pentru orice deținător `balanceOf >= lockedOf`; `totalLocked` = suma lock-urilor `LOCKED` ≤ `totalSupply`; soldul contractului ≥ `pendingRedemptions`. Cât timp `transfersOpen` e fals: o adresă care n-a fost niciodată participant nu deține USDvf (nu poate primi nimic), iar niciun predeploy OP Stack (printre ele `L2StandardBridge`) nu deține USDvf.
 
 ### Funcții care schimbă starea
 
@@ -956,9 +967,9 @@ Această parte descrie contractele prin care trec banii în EDMA L2.
   3. Scrie lock-ul: deținător, sumă, stare `LOCKED`.
   4. Emite (mint) `amount` USDvf în portofelul deținătorului.
   5. Crește `lockedOf(holder)`, `lockedByController(apelant)` și `totalLocked` cu `amount`.
-- **Când refuză (erori):** `AccessControlUnauthorizedAccount` (fără rol); `EnforcedPause` (pauză); `ZeroAddress` (deținător zero); `InvalidRecipient` (deținătorul e contractul `EDSD`); `ZeroAmount`; `ZeroLockId`; `ZeroReference` (`paymentRef` zero); `LockIdAlreadyUsed` (controllerul a mai folosit acest id, în orice stare).
+- **Când refuză (erori):** `AccessControlUnauthorizedAccount` (fără rol); `EnforcedPause` (pauză); `ZeroAddress` (deținător zero); `InvalidRecipient` (deținătorul e contractul `EDSD`); `ZeroAmount`; `ZeroLockId`; `ZeroReference` (`paymentRef` zero); `LockIdAlreadyUsed` (controllerul a mai folosit acest id, în orice stare); `RecipientNotParticipant(holder)` (tokenul e închis și deținătorul nu e participant).
 - **Ce evenimente emite:** `Transfer(0, holder, amount)`; `LockedMint(lockId, holder, amount, paymentRef, controller)`.
-- **De reținut:** Același `lockId` sub două controllere înseamnă două lock-uri fără legătură. Un id folosit o dată nu mai poate fi refolosit de același controller, nici după eliberare sau anulare. Contractul nu verifică dacă banii cumpărătorului au sosit: asta e declarația operatorului.
+- **De reținut:** Cât timp tokenul e închis, furnizorul trebuie admis **înainte** de finanțarea comenzii; altfel `TradeSettlement.fundOrder` eșuează întreg. Admiterea nu se face automat aici, intenționat: altfel operatorul de decontare ar putea lărgi cercul. Același `lockId` sub două controllere înseamnă două lock-uri fără legătură. Un id folosit o dată nu mai poate fi refolosit de același controller, nici după eliberare sau anulare. Contractul nu verifică dacă banii cumpărătorului au sosit: asta e declarația operatorului.
 
 #### `release(lockId, feeRecipients[], feeAmounts[])` → `net`
 - **Cine o poate apela:** `CONTROLLER_ROLE`, doar pe lock-urile proprii; doar fără pauză.
@@ -968,9 +979,9 @@ Această parte descrie contractele prin care trec banii în EDMA L2.
   3. Marchează lock-ul `RELEASED` și scade suma din `lockedOf`, `lockedByController`, `totalLocked`. (Deblocarea se face înainte de taxe, altfel regula de transfer le-ar bloca.)
   4. Pentru fiecare destinatar de taxă: verifică să nu fie zero, contractul `EDSD` sau deținătorul lock-ului; dacă suma e zero, trece mai departe; altfel adună la total, verifică totalul ≤ suma lock-ului și transferă taxa din portofelul deținătorului către destinatar (fără nevoie de alocare).
   5. Calculează `net = sumă − total taxe` și îl întoarce.
-- **Când refuză (erori):** `AccessControlUnauthorizedAccount`; `EnforcedPause`; `LengthMismatch`; `LockNotLocked(lockId, state)` (lock inexistent pentru acest controller, deja eliberat sau anulat); `ZeroAddress` (destinatar zero); `InvalidRecipient` (destinatarul e contractul); `FeeRecipientIsHolder` (destinatarul e chiar deținătorul, indiferent de sumă); `FeesExceedAmount`.
+- **Când refuză (erori):** `AccessControlUnauthorizedAccount`; `EnforcedPause`; `LengthMismatch`; `LockNotLocked(lockId, state)` (lock inexistent pentru acest controller, deja eliberat sau anulat); `ZeroAddress` (destinatar zero); `InvalidRecipient` (destinatarul e contractul); `FeeRecipientIsHolder` (destinatarul e chiar deținătorul, indiferent de sumă); `FeesExceedAmount`; `RecipientNotParticipant(destinatar)` (tokenul e închis și destinatarul unei taxe nenule nu e participant; lock-ul rămâne `LOCKED`, pentru că totul se anulează).
 - **Ce evenimente emite:** câte un `Transfer` pentru fiecare taxă nenulă; `Released(lockId, holder, gross, feeTotal, net, controller)`.
-- **De reținut:** Destinatarul unei taxe zero este verificat oricum. Dacă un destinatar de taxă ajunge să fie chiar furnizorul, eliberarea eșuează (altfel „taxa" n-ar ieși din portofel, dar ar apărea plătită în evenimente).
+- **De reținut:** Deținătorul **nu** trebuie să fie participant la eliberare: net-ul nu se mișcă, rămâne în portofelul lui. Un deținător scos din listă își vede deci lock-urile eliberate normal. Regulile de destinatar (zero, contractul, deținătorul) se verifică și pentru o taxă zero; regula de participant, nu (taxa zero e sărită, nu se mișcă nimic). Dacă un destinatar de taxă ajunge să fie chiar furnizorul, eliberarea eșuează (altfel „taxa" n-ar ieși din portofel, dar ar apărea plătită în evenimente).
 
 #### `reclaim(lockId, refundRef)`
 - **Cine o poate apela:** `CONTROLLER_ROLE`, doar pe lock-urile proprii. **Funcționează și în pauză.**
@@ -1002,7 +1013,7 @@ Această parte descrie contractele prin care trec banii în EDMA L2.
   4. Mută suma din portofelul apelantului în contractul `EDSD` (escrow); doar sold liber.
 - **Când refuză (erori):** `EnforcedPause`; `ZeroAmount`; `ZeroReference`; `HolderNotVerified` (verificatorul spune nu); `InsufficientFreeBalance` sau `ERC20InsufficientBalance` (sold liber insuficient); orice eroare a verificatorului.
 - **Ce evenimente emite:** `Transfer(holder, EDSD, amount)`; `RedemptionRequested(redemptionId, holder, amount, payoutRef)`.
-- **De reținut:** Cererea nu are termen și nu poate fi retrasă de deținător; rămâne `PENDING` până acționează răscumpărătorul. Verificarea KYC se face în afara lanțului (D-22); verificatorul pe lanț e opțional și implicit nesetat.
+- **De reținut:** Cererea nu are termen și nu poate fi retrasă de deținător; rămâne `PENDING` până acționează răscumpărătorul. Verificarea KYC se face în afara lanțului (D-22); verificatorul pe lanț e opțional și implicit nesetat. Escrow-ul nu e supus regulii de participant: cât timp tokenul e închis, răscumpărarea e **singura ieșire** pentru un deținător care nu (mai) e participant și rămâne deschisă oricui are USDvf liberi, cu singurele condiții dinainte (pauza și verificatorul opțional).
 
 #### `settleRedemption(redemptionId)`
 - **Cine o poate apela:** `REDEEMER_ROLE`; doar fără pauză.
@@ -1022,7 +1033,7 @@ Această parte descrie contractele prin care trec banii în EDMA L2.
   3. Returnează suma din escrow deținătorului, ca sold liber.
 - **Când refuză (erori):** `AccessControlUnauthorizedAccount`; `RedemptionNotPending`.
 - **Ce evenimente emite:** `Transfer(EDSD, holder, amount)`; `RedemptionRejected(redemptionId, holder, amount, reason)`.
-- **De reținut:** În pauză tokenii se întorc, dar nu pot fi mutați mai departe până la ridicarea pauzei.
+- **De reținut:** În pauză tokenii se întorc, dar nu pot fi mutați mai departe până la ridicarea pauzei. Returul nu e supus regulii de participant: USDvf ajung mereu înapoi la deținătorul care a cerut, chiar dacă între timp a fost scos din listă.
 
 #### `setHolderVerifier(verifier)`
 - **Cine o poate apela:** `DEFAULT_ADMIN_ROLE`.
@@ -1033,7 +1044,7 @@ Această parte descrie contractele prin care trec banii în EDMA L2.
 
 #### `pause()` / `unpause()`
 - **Cine o poate apela:** `pause` — `PAUSER_ROLE`; `unpause` — doar `DEFAULT_ADMIN_ROLE`.
-- **Ce face:** oprește, respectiv repornește, orice mișcare de tokeni: `transfer`, `transferFrom`, `mintLocked`, `release`, `requestRedemption`, `settleRedemption`. Rămân posibile: `reclaim`, `reclaimFor`, `rejectRedemption`, `approve`, administrarea rolurilor, toate citirile.
+- **Ce face:** oprește, respectiv repornește, orice mișcare de tokeni: `transfer`, `transferFrom`, `mintLocked`, `release`, `requestRedemption`, `settleRedemption`. Rămân posibile: `reclaim`, `reclaimFor`, `rejectRedemption`, `approve`, administrarea rolurilor, lista de participanți și `openTransfers` (nu mișcă nimic), toate citirile. Pauza se verifică înaintea regulii de participant: un token închis și în pauză răspunde `EnforcedPause`.
 - **Când refuză (erori):** `AccessControlUnauthorizedAccount`; `EnforcedPause` (deja în pauză); `ExpectedPause` (unpause fără pauză).
 - **Ce evenimente emite:** `Paused(account)` / `Unpaused(account)`.
 - **De reținut:** O pauză a USDvf oprește și puntea spre Ethereum, și `BurnReserve.openBuyback`/`cancelBuyback`/`sweepAfterCap`.
@@ -1041,8 +1052,30 @@ Această parte descrie contractele prin care trec banii în EDMA L2.
 #### `transfer`, `transferFrom`, `approve` (ERC-20 standard)
 - **Cine o poate apela:** oricine.
 - **Ce face:** transferă sold liber, respectiv setează o alocare. `transferFrom` consumă alocarea și apoi aplică aceeași regulă.
-- **Când refuză (erori):** `ERC20InvalidReceiver` (destinatar zero); `InvalidRecipient` (destinatar = contractul `EDSD`); `EnforcedPause`; `InsufficientFreeBalance` / `ERC20InsufficientBalance`; `ERC20InsufficientAllowance` (la `transferFrom`); `ERC20InvalidSpender`/`ERC20InvalidApprover` (la `approve` cu adrese zero).
+- **Când refuză (erori):** `ERC20InvalidReceiver` (destinatar zero); `InvalidRecipient` (destinatar = contractul `EDSD`; are prioritate față de regula de participant); `EnforcedPause`; `RecipientNotParticipant(to)` (tokenul e închis și destinatarul nu e participant, inclusiv pentru sumă zero și pentru un transfer către sine al unui deținător scos din listă); `InsufficientFreeBalance` / `ERC20InsufficientBalance`; `ERC20InsufficientAllowance` (la `transferFrom`); `ERC20InvalidSpender`/`ERC20InvalidApprover` (la `approve` cu adrese zero).
 - **Ce evenimente emite:** `Transfer`, `Approval`.
+- **De reținut:** La `transferFrom` contează doar destinatarul, nu cel care cheltuie alocarea: o alocare nu deschide ușa unui neparticipant. `approve` nu e restricționat.
+
+#### `admitParticipant(account)` / `admitParticipants(accounts[])`
+- **Cine o poate apela:** `DEFAULT_ADMIN_ROLE`. Funcționează și în pauză.
+- **Ce face:** adaugă adresa (adresele) în lista celor care pot primi USDvf cât timp tokenul e închis. Idempotent: o adresă deja admisă e sărită fără eveniment. Varianta cu listă e „totul sau nimic": o adresă refuzată anulează tot lotul.
+- **Când refuză (erori):** `AccessControlUnauthorizedAccount`; `ParticipantNotAllowed(account)` pentru adresa zero, contractul `EDSD` însuși sau o adresă din intervalul predeploy OP Stack `0x4200…0000`–`0x4200…07ff` (printre ele `L2StandardBridge`, `0x4200…0010`).
+- **Ce evenimente emite:** `ParticipantSet(account, true)`, doar la o schimbare.
+- **De reținut:** Admiterea e decizia administratorului, după înrolarea în afara lanțului (KYC, procedura `ops/runbooks/routine-participants.md`); contractul nu poate deosebi un furnizor înrolat de orice altă adresă. Pentru că puntea nu poate fi admisă, cât timp tokenul e închis nimic nu poate trece pe Ethereum. După deschidere lista nu mai e citită, dar funcțiile rămân apelabile.
+
+#### `removeParticipant(account)` / `removeParticipants(accounts[])`
+- **Cine o poate apela:** `DEFAULT_ADMIN_ROLE`. Funcționează și în pauză.
+- **Ce face:** scoate adresa (adresele) din listă. Idempotent: o adresă care nu e în listă e sărită fără eveniment (nu există refuz pentru intervalul predeploy aici).
+- **Când refuză (erori):** `AccessControlUnauthorizedAccount`.
+- **Ce evenimente emite:** `ParticipantSet(account, false)`, doar la o schimbare.
+- **De reținut:** Scoaterea oprește doar **primirea**. Adresa își păstrează soldul și lock-urile; lock-urile ei se eliberează în continuare (net-ul rămâne la ea, taxele merg la destinatari) sau se anulează; poate răscumpăra și poate plăti un participant. Nu e o înghețare. Trezoreria și `BurnReserve` nu trebuie scoase cât timp tokenul e închis: fiecare decontare ar eșua.
+
+#### `openTransfers()`
+- **Cine o poate apela:** `DEFAULT_ADMIN_ROLE`. Funcționează și în pauză (nu mișcă nimic).
+- **Ce face:** pune `transfersOpen = true`, definitiv. De acum orice adresă poate primi USDvf, lista nu mai e citită, iar tokenul se comportă exact ca înainte de D-30 (inclusiv trecerea pe Ethereum, odată instalat `L1EDSD`).
+- **Când refuză (erori):** `AccessControlUnauthorizedAccount`; `TransfersAlreadyOpen()` la al doilea apel.
+- **Ce evenimente emite:** `TransfersOpened(by)`.
+- **De reținut:** **Ireversibil:** nu există funcție de închidere. Se apelează doar pe baza deciziei înregistrate a proprietarului. Ordinea pentru deschidere: `openTransfers()` (nu e nevoie de alte admiteri), apoi instalarea `L1EDSD` cu `script/bridge/deploy-l1-edsd.js` (care refuză cât timp tokenul e închis) și pornirea monitorizării punții. Pauza rămâne instrumentul de urgență și după deschidere.
 
 #### `grantRole` (comportament special) și restul funcțiilor moștenite
 - Ca în secțiunea `PermanentAdmin`, cu o regulă în plus: `grantRole(CONTROLLER_ROLE, cont)` refuză cu `ControllerRetired(cont)` un controller retras de `reclaimFor`. Celelalte roluri nu sunt afectate.
@@ -1065,6 +1098,8 @@ Această parte descrie contractele prin care trec banii în EDMA L2.
 | `pendingRedemptions()` | USDvf în escrow pentru cereri `PENDING` (contor propriu, nu soldul contractului). |
 | `redemptionCount()` | Numărul de cereri făcute; și id-ul ultimei (pornesc de la 1). |
 | `holderVerifier()` | Adresa verificatorului (zero = niciunul). |
+| `transfersOpen()` | Fals la instalare (circuit închis); adevărat după `openTransfers`, pentru totdeauna. |
+| `isParticipant(account)` | Dacă adresa e în lista de participanți. Contează doar cât timp `transfersOpen()` e fals. Lista întreagă nu se poate citi pe lanț; se reconstituie din `ParticipantSet`. |
 | `paused()` | Dacă tokenul e în pauză. |
 | `allowance(owner, spender)` | Alocarea ERC-20. |
 | `CONTROLLER_ROLE` / `REDEEMER_ROLE` / `PAUSER_ROLE` | `keccak256("CONTROLLER_ROLE")` / `keccak256("REDEEMER_ROLE")` / `keccak256("PAUSER_ROLE")`. |
@@ -1081,6 +1116,8 @@ Această parte descrie contractele prin care trec banii în EDMA L2.
 | `RedemptionSettled(id, holder, amount)` | La `settleRedemption`. |
 | `RedemptionRejected(id, holder, amount, reason)` | La `rejectRedemption`. |
 | `HolderVerifierSet(verifier)` | La `setHolderVerifier`. |
+| `ParticipantSet(account, admitted)` | La admiterea (`true`) sau scoaterea (`false`) unui participant, doar când starea se schimbă. |
+| `TransfersOpened(by)` | O singură dată, la `openTransfers`. |
 | `Transfer` / `Approval` | Standard ERC-20 (inclusiv mint și burn). |
 | `Paused` / `Unpaused` | La pauză / reluare. |
 | `RoleGranted` / `RoleRevoked` și evenimentele de predare a administratorului | Vezi `PermanentAdmin`. |
@@ -1090,9 +1127,13 @@ Această parte descrie contractele prin care trec banii în EDMA L2.
 - **Nu există eliberare de către administrator.** USDvf liberi apar doar prin `release` al unui controller.
 - **Retragerea unui controller îi îngheață lock-urile.** Ieșirile sunt două și se exclud: rolul redat aceluiași contract, sau `reclaimFor` lock cu lock (care îl retrage definitiv).
 - **Tokenul nu dovedește rezerve.** Răscumpărarea, verificarea deținătorilor și rambursările după anulare se fac în afara lanțului. Clasificarea juridică nu a fost analizată (O-9).
-- **Nu există listă neagră.** Nu se poate îngheța un singur deținător; singurul control este pauza întregului token.
+- **Nu există listă neagră.** Nu se poate îngheța un singur deținător; singurul control este pauza întregului token. Lista de participanți nu e o listă neagră: scoaterea din ea oprește doar primirea.
 - **În pauză** nu se mișcă nimic în afară de `reclaim`, `reclaimFor`, `rejectRedemption`; ce eliberează acestea rămâne nemișcat până la ridicarea pauzei.
-- **Neschimbabil după instalare:** numele, simbolul, zecimalele, regulile; rolurile și verificatorul se pot schimba.
+- **Circuitul închis (D-30) depinde de administrator.** El singur decide cine intră, imediat și fără altă verificare. Un administrator compromis poate admite orice adresă sau poate **deschide transferurile, ireversibil**. Evenimentele `ParticipantSet` și `TransfersOpened` trebuie monitorizate.
+- **Cine deține nu e același lucru cu cine e admis.** Poate deține USDvf oricine era participant când a primit; mulțimea deținătorilor poate fi mai mare decât lista actuală.
+- **Răscumpărarea e singura ieșire cât timp tokenul e închis.** O pauză lungă lasă deținătorii fără nicio ieșire până la ridicarea ei.
+- **Erorile circuitului închis:** `RecipientNotParticipant(account)` (destinatar neadmis, cât timp tokenul e închis); `ParticipantNotAllowed(account)` (adresă care nu poate fi admisă); `TransfersAlreadyOpen()` (al doilea `openTransfers`).
+- **Neschimbabil după instalare:** numele, simbolul, zecimalele, regulile; rolurile, verificatorul și lista de participanți se pot schimba; `transfersOpen` se poate schimba o singură dată, din fals în adevărat.
 
 ---
 
@@ -1131,7 +1172,7 @@ Constructorul acordă doar rolul de administrator. Aplică celor doi destinatari
 
 #### `createOrder(orderId, supplier, corridorId, totalValue, milestones[])`
 - **Cine o poate apela:** `OPERATOR_ROLE`; doar fără pauză.
-- **Ce face, pas cu pas:**
+- **Ce face, pas cu pas** (nu verifică dacă furnizorul e participant USDvf; vezi `fundOrder`):
   1. Verifică: `orderId` nenul și nefolosit; furnizor nenul; furnizorul nu e trezoreria sau rezerva de ardere actuale; furnizorul nu e o adresă de sistem (intervalul predeploy OP Stack `0x4200…0000`–`0x4200…07ff`, contractul `EDSD`, acest contract); `0 < totalValue ≤ 2^160 − 1`; 1–32 de etape.
   2. Pentru fiecare etapă: id nenul, pondere > 0, id neduplicat; schema trebuie să fie activă în registru pentru această aplicație **și** să fie o schemă globală („shared fact", la care rețeaua aprobă cheile atestatorilor).
   3. Calculează tranșa: `totalValue × pondere / 10000`, rotunjit în jos; ultima etapă ia restul, ca suma tranșelor să fie exact `totalValue`. Tranșa trebuie să fie > 0.
@@ -1148,9 +1189,9 @@ Constructorul acordă doar rolul de administrator. Aplică celor doi destinatari
   2. Citește de la `FeeRouter` termenii de taxă în vigoare acum pentru coridorul comenzii (rată și plafon cumulat).
   3. Trece comanda în `FUNDED`, salvează `paymentRef` și termenii de taxă.
   4. Pentru fiecare etapă: citește plafonul pe tranșă (`trancheCap`) și îl salvează; apoi cere `EDSD.mintLocked(furnizor, subjectOf(orderId, milestoneId), tranșă, paymentRef)`.
-- **Când refuză (erori):** `AccessControlUnauthorizedAccount`; `EnforcedPause`; `OrderNotFound`; `OrderNotCreated`; `ZeroReference`; `FeeCodeNotActive` (din router); orice eroare a `EDSD` (de exemplu pauză, lipsa `CONTROLLER_ROLE`).
+- **Când refuză (erori):** `AccessControlUnauthorizedAccount`; `EnforcedPause`; `OrderNotFound`; `OrderNotCreated`; `ZeroReference`; `FeeCodeNotActive` (din router); orice eroare a `EDSD` (de exemplu pauză, lipsa `CONTROLLER_ROLE`, `RecipientNotParticipant(furnizor)` cât timp USDvf e închis și furnizorul nu e admis).
 - **Ce evenimente emite:** `OrderFunded(orderId, totalValue, paymentRef)`; `OrderFeeTermsFixed(orderId, rateBps, cumulativeCapBps)`; plus, din `EDSD`, câte un `LockedMint` și `Transfer` pe etapă.
-- **De reținut:** Finanțarea e integrală, într-un singur pas (D-9); nu există finanțare parțială. Termenii de taxă sunt **înghețați** aici: o schimbare ulterioară în `FeeRouter` nu atinge comanda. Faptul că banii cumpărătorului au sosit este declarația operatorului.
+- **De reținut:** Cât timp USDvf e închis (D-30), furnizorul trebuie admis de administratorul `EDSD` **înainte** de finanțare; altfel totul se anulează și nu se emite nimic. Comanda rămâne `CREATED`: se finanțează după admitere sau operatorul o anulează. Finanțarea e integrală, într-un singur pas (D-9); nu există finanțare parțială. Termenii de taxă sunt **înghețați** aici: o schimbare ulterioară în `FeeRouter` nu atinge comanda. Faptul că banii cumpărătorului au sosit este declarația operatorului.
 
 #### `setFrozen(orderId, milestoneId, frozen, reason)`
 - **Cine o poate apela:** `OPERATOR_ROLE`. **Funcționează și în pauză.**
@@ -1208,9 +1249,9 @@ Constructorul acordă doar rolul de administrator. Aplică celor doi destinatari
   6. Calculează taxa cu `FeeRouter.computeFee`, pe termenii fixați la finanțare (tranșa, rata comenzii, plafonul tranșei, plafonul cumulat, totalul comenzii, taxele deja încasate). Verifică taxa ≤ tranșă și împărțirea corectă.
   7. Scrie toată starea proprie: id chitanță = `keccak256(chainid, adresa contractului, orderId, milestoneId, receiptCount+1)`; etapa `SETTLED` cu înregistrarea, chitanța, taxa, partea trezoreriei, momentul; indicatorul chitanței; taxele încasate ale comenzii; contoarele; comanda `COMPLETED` dacă nu mai e nicio etapă deschisă.
   8. Abia apoi cere `EDSD.release(lock, [treasury, burnReserve], [parteTrezorerie, parteArdere])` și verifică net-ul primit.
-- **Când refuză (erori):** `EnforcedPause`; `OrderNotFound`; `MilestoneNotFound`; `OrderIsCancelled`; `MilestoneNotPending`; erorile porții (`GatePaused`, `NotConsumer`, `TooManyAttestations` etc.); `GatePassWithoutRecord`; `InvalidFeeQuote`; `ReleaseMismatch`; erorile `EDSD` (`EnforcedPause`, `FeeRecipientIsHolder`, `LockNotLocked`, lipsa rolului).
+- **Când refuză (erori):** `EnforcedPause`; `OrderNotFound`; `MilestoneNotFound`; `OrderIsCancelled`; `MilestoneNotPending`; erorile porții (`GatePaused`, `NotConsumer`, `TooManyAttestations` etc.); `GatePassWithoutRecord`; `InvalidFeeQuote`; `ReleaseMismatch`; erorile `EDSD` (`EnforcedPause`, `FeeRecipientIsHolder`, `LockNotLocked`, lipsa rolului; cât timp USDvf e închis, `RecipientNotParticipant` dacă trezoreria sau rezerva de ardere nu e participant și partea ei de taxă nu e zero).
 - **Ce evenimente emite:** la respingere `SettlementRejected(orderId, milestoneId, outcome, reason)`; la succes `MilestoneSettled(orderId, milestoneId, receiptId, recordId, supplier, trancheGross, fee, netToSupplier)` și eventual `OrderCompleted(orderId)`; din `EDSD` `Transfer`-urile taxelor și `Released`; din poartă evenimentele ei.
-- **De reținut:** Tranzacția e atomică: dacă eliberarea în `EDSD` eșuează, se anulează tot, inclusiv înregistrarea PoV și faptul consumat. Exemplu din specificație: tranșă 20.000 USDvf, taxă 100 (50 trezorerie, 50 rezervă), furnizorul primește liber 19.900. Trei pauze independente pot opri o decontare: a contractului, a tokenului și a porții.
+- **De reținut:** Tranzacția e atomică: dacă eliberarea în `EDSD` eșuează, se anulează tot, inclusiv înregistrarea PoV și faptul consumat. Exemplu din specificație: tranșă 20.000 USDvf, taxă 100 (50 trezorerie, 50 rezervă), furnizorul primește liber 19.900. Trei pauze independente pot opri o decontare: a contractului, a tokenului și a porții. Cât timp USDvf e închis, furnizorul nu trebuie să fie participant la decontare (net-ul nu se mișcă), dar trezoreria și rezerva de ardere trebuie; un furnizor scos din listă după finanțare își decontează etapele și poate răscumpăra net-ul.
 
 ### Funcții de citire
 
@@ -1252,7 +1293,8 @@ Constructorul acordă doar rolul de administrator. Aplică celor doi destinatari
 - **Ce s-a plătit rămâne plătit.** Nu există recuperare pe lanț a USDvf eliberați (D-10).
 - **Schema dezactivată după creare** blochează etapa până se rezolvă (o dezactivare nu se poate anula); operatorul o poate anula.
 - **Verificarea furnizorului acoperă doar intervalul predeploy** OP Stack, `EDSD` și contractul însuși; o punte sau un contract de sistem la altă adresă nu e prins (limită acceptată).
-- **Administratorul poate redirecționa taxele** viitoare oriunde (în afara adresei zero și a `EDSD`).
+- **Administratorul poate redirecționa taxele** viitoare oriunde (în afara adresei zero și a `EDSD`). Cât timp USDvf e închis, noua adresă trebuie să fie și participant USDvf; altfel fiecare decontare eșuează (atomic, fără nimic cheltuit) până când administratorul `EDSD` o admite.
+- **Contractul nu s-a schimbat pentru circuitul închis (D-30).** `createOrder` nu verifică participarea furnizorului; verificarea o face tokenul la `fundOrder`. Instalarea admite trezoreria și `BurnReserve` înainte de predarea administrării.
 - **Gaz.** Testele fixează plafoane de 670.000 gaz pentru o decontare cu o atestare și 757.000 cu două.
 - **Fix după instalare:** poarta, registrul, tokenul, routerul de taxe, aplicația PoV.
 
@@ -1404,9 +1446,9 @@ Plus funcțiile moștenite de administrare (vezi `PermanentAdmin`).
   5. Mai puțin de 8 deschise; mai puțin de 64 deschise în perioadă; suma pe perioadă plus cea nouă ≤ `periodCap`; suma în afara rezervei plus cea nouă ≤ `periodCap`; rezerva are destui USDvf.
   6. Scrie buyback-ul `OPEN` cu termenul `dueAt = acum + buybackWindow`; îl adaugă la cele deschise; crește totalul retras.
   7. Trimite USDvf la `to`.
-- **Când refuză (erori):** `AccessControlUnauthorizedAccount`; `EnforcedPause`; `ZeroAmount`; `ZeroAddress`; `InvalidRecipient`; `ZeroReference`; `BurnCapReached`; `PriceBoundNotSet`; `BuybackTooLarge`; `BuybackTooSmall`; `BuybackOverdue(id)`; `TooManyOpenBuybacks`; `TooManyBuybacksInPeriod`; `PeriodCapExceeded`; `OutstandingAboveCap`; `InsufficientReserve`; erorile transferului USDvf (de exemplu `EnforcedPause` din `EDSD`).
+- **Când refuză (erori):** `AccessControlUnauthorizedAccount`; `EnforcedPause`; `ZeroAmount`; `ZeroAddress`; `InvalidRecipient`; `ZeroReference`; `BurnCapReached`; `PriceBoundNotSet`; `BuybackTooLarge`; `BuybackTooSmall`; `BuybackOverdue(id)`; `TooManyOpenBuybacks`; `TooManyBuybacksInPeriod`; `PeriodCapExceeded`; `OutstandingAboveCap`; `InsufficientReserve`; erorile transferului USDvf (de exemplu `EnforcedPause` din `EDSD`, sau `RecipientNotParticipant(to)` cât timp USDvf e închis și `to` nu e participant).
 - **Ce evenimente emite:** `BuybackOpened(id, operator, to, edsdAmount, ref, dueAt)`; `Transfer` din `EDSD`.
-- **De reținut:** `to` este portofelul de ieșire (off-ramp) care va răscumpăra USDvf la EDMA.
+- **De reținut:** `to` este portofelul de ieșire (off-ramp, „desk-ul") care va răscumpăra USDvf la EDMA. **Cât timp USDvf e închis (D-30), desk-ul trebuie să fie participant**, admis de administratorul `EDSD` înainte de primul buyback către el; altfel eroarea tokenului trece prin rezervă, totul se anulează și nu pleacă nimic. În modul închis, desk-ul răscumpără USDvf primiți (`EDSD.requestRedemption`, plata în dolari în afara lanțului), cumpără EDM, iar operatorul închide buyback-ul ca de obicei. S-a ales această cale, nu „fără buyback cât timp e închis", pentru că nu cere nicio schimbare în `BurnReserve` (nicio suprafață nouă de audit) și păstrează arderea.
 
 #### `closeBuyback(id, edmAmount, purchaseRef)` → `edmBurned`
 - **Cine o poate apela:** `OPERATOR_ROLE`. Nu e afectată de pauza rezervei; e permisă și după termen.
@@ -1431,7 +1473,7 @@ Plus funcțiile moștenite de administrare (vezi `PermanentAdmin`).
   3. Trage înapoi de la apelant **toată** suma de USDvf și verifică sosirea exactă.
 - **Când refuză (erori):** `AccessControlUnauthorizedAccount`; `UnknownBuyback`; `BuybackNotOpen`; `ZeroReference`; `TransferMismatch`; erorile transferului USDvf (aprobare, sold, pauză).
 - **Ce evenimente emite:** `BuybackCancelled(id, operator, edsdAmount, reason, late)`; `Transfer` din `EDSD`.
-- **De reținut:** Nu există anulare parțială. USDvf trimiși înapoi printr-un transfer simplu nu închid buyback-ul; ar conta ca primire nouă.
+- **De reținut:** Nu există anulare parțială. USDvf trimiși înapoi printr-un transfer simplu nu închid buyback-ul; ar conta ca primire nouă. Cât timp USDvf e închis: preluarea merge în rezervă, care e participant, deci funcționează și după ce desk-ul a fost scos din listă; dar dacă operatorul trebuie întâi să primească USDvf de la desk, operatorul însuși trebuie să fie participant. La fel pentru restul întors de închiderea care atinge plafonul.
 
 #### `burnStray()` → `edmBurned`
 - **Cine o poate apela:** oricine, cu sau fără pauză.
@@ -1480,8 +1522,9 @@ Plus funcțiile moștenite de administrare (vezi `PermanentAdmin`).
 #### `sweepAfterCap(treasury)` → `amount`
 - **Cine o poate apela:** `DEFAULT_ADMIN_ROLE`. Nu e afectată de pauza rezervei; eșuează dacă USDvf e în pauză.
 - **Ce face:** după ce s-au ars 400M EDM, mută toți USDvf din rezervă la adresa dată.
-- **Când refuză (erori):** `ZeroAddress`; `InvalidRecipient` (rezerva sau contractul USDvf); `BurnCapNotReached`; `NothingToSweep`.
+- **Când refuză (erori):** `ZeroAddress`; `InvalidRecipient` (rezerva sau contractul USDvf); `BurnCapNotReached`; `NothingToSweep`; `RecipientNotParticipant(treasury)` din `EDSD` cât timp USDvf e închis și adresa nu e participant.
 - **Ce evenimente emite:** `SweptAfterCap(treasury, amount)`; `Transfer`.
+- **De reținut:** Cât timp USDvf e închis, adresa trebuie să fie participant (trezoreria instalării este).
 
 Plus funcțiile moștenite de administrare (vezi `PermanentAdmin`).
 
@@ -1536,12 +1579,15 @@ Plus funcțiile moștenite de administrare (vezi `PermanentAdmin`).
 - **În pauza USDvf** termenele continuă să curgă; un buyback poate deveni întârziat fără să poată fi anulat. Nu are penalizare: doar blochează deschiderile (oricum blocate) și marchează `late`.
 - **Tokenul EDM nu e de încredere:** o ardere care pretinde succes fără să ardă, sau un transfer care livrează mai puțin, sunt detectate.
 - **Administratorul `TradeSettlement`** decide dacă taxele ajung aici (`setBurnReserve`).
+- **Circuitul închis (D-30) nu a schimbat contractul.** Rezerva e admisă ca participant la instalare, deci primește taxele; regula tokenului se aplică la ce mută ea: desk-ul unui buyback și trezoreria din `sweepAfterCap` trebuie să fie participanți, iar returul (`cancelBuyback`, restul închiderii finale) intră în rezervă și merge mereu.
 - „Ars" pe L2 nu scade oferta EDM de pe Ethereum; vezi `L2EDM` și `L1EDMBurnLedger`.
 
 ---
 
 ## `L1EDSD`
 **Fișier:** `src/bridge/L1EDSD.sol` · **Lanț:** L1 (Ethereum) · **Upgradabil:** nu
+
+**Nu se implementează la lansare (D-30).** Cât timp USDvf e închis, nimic nu poate trece pe Ethereum (`L2StandardBridge` nu poate fi niciodată participant), deci `L1EDSD` nu are rost. Scriptul de instalare nu îl instalează cu `EDSD_TRANSFERS=closed` (implicit), refuză variabilele `L1_EDSD_*` în acest mod și scrie în fișierul de adrese `bridge.L1EDSD: null` și `bridge.edsd: null`; `script/bridge/deploy-l1-edsd.js` refuză cât timp `transfersOpen()` e fals; relayer-ul sare peste sursa `edsd-bridge`. `L1EDSD` apare doar după `openTransfers()`, instalat atunci cu `deploy-l1-edsd.js`, urmat de pornirea monitorizării punții. Nu face parte dintr-un prim audit în modul închis. Descrierea de mai jos este a contractului așa cum e construit, pentru perioada de după deschidere.
 
 **La ce folosește.** Este forma USDvf pe Ethereum, numită public „USD Verified (bridged)", simbol USDvf, 6 zecimale. Un deținător care trece USDvf liberi de pe EDMA L2 pe Ethereum prin puntea standard a rollup-ului primește `L1EDSD`. Fiecare `L1EDSD` e acoperit de un USDvf ținut în escrow de `L2StandardBridge` pe L2. Nu are lock-uri, răscumpărare sau controllere: pentru răscumpărare, deținătorul trece înapoi pe L2 și folosește `EDSD.requestRedemption`.
 
@@ -1808,12 +1854,13 @@ Nu are proprietar, pauză sau upgrade. Nu poate muta niciun token.
 ## Fluxuri de la un capăt la altul
 
 ### Flux 1 · O comandă plătită pe etape
-Exemplu: comandă de 100.000 USDvf, patru etape (20/20/30/30%).
+Exemplu: comandă de 100.000 USDvf, patru etape (20/20/30/30%). USDvf e închis, ca la lansare (D-30); trezoreria și `BurnReserve` au fost admise la instalare.
+0. Furnizorul e înrolat în afara lanțului (KYC). Safe-ul de administrare al `EDSD`: `EDSD.admitParticipant(furnizor)` → `ParticipantSet(furnizor, true)`. Fără acest pas, pasul 2 eșuează cu `RecipientNotParticipant(furnizor)`.
 1. Operatorul: `TradeSettlement.createOrder(orderId, furnizor, coridor, 100.000e6, etape)` → comanda `CREATED`, tranșe 20.000 / 20.000 / 30.000 / 30.000; `OrderCreated`.
 2. Cumpărătorul plătește EDMA în afara lanțului. Operatorul: `TradeSettlement.fundOrder(orderId, paymentRef)` → citește `FeeRouter.feeTerms` și `FeeRouter.trancheCap`, apoi de patru ori `EDSD.mintLocked(furnizor, subjectOf(orderId, etapă), tranșă, paymentRef)`. Furnizorul vede `balanceOf` = 100.000 și `lockedOf` = 100.000. `OrderFunded`, `OrderFeeTermsFixed`.
 3. Marfa e îmbarcată; atestatorii semnează. Oricine: `TradeSettlement.settle(orderId, „ON_BOARD", povHash, factHash, atestări)` → `PoVGate.verify` → PASS → `FeeRouter.computeFee` (taxă 100: 50 + 50) → `EDSD.release(lock, [treasury, burnReserve], [50, 50])`. Furnizorul are acum 19.900 USDvf liberi; trezoreria și `BurnReserve` câte 50. `MilestoneSettled`, chitanță disponibilă prin `getReceipt`.
 4. Se repetă pentru celelalte etape. La ultima, comanda devine `COMPLETED` (`OrderCompleted`). Taxe totale: 500 USDvf (0,50%).
-5. Furnizorul își folosește USDvf liberi: îi transferă (`EDSD.transfer`), îi trece pe Ethereum (Flux 4) sau îi răscumpără: `EDSD.requestRedemption(sumă, payoutRef)` → EDMA plătește în afara lanțului → `EDSD.settleRedemption(id)` arde USDvf (sau `rejectRedemption` îi returnează).
+5. Furnizorul își folosește USDvf liberi: îi transferă (`EDSD.transfer`; cât timp USDvf e închis, doar către un participant) sau îi răscumpără: `EDSD.requestRedemption(sumă, payoutRef)` → EDMA plătește în afara lanțului → `EDSD.settleRedemption(id)` arde USDvf (sau `rejectRedemption` îi returnează). Trecerea pe Ethereum (Flux 4) e posibilă doar după deschidere.
 
 ### Flux 2 · O etapă care nu se mai întâmplă
 1. Dovezile unei etape devin îndoielnice. Operatorul: `TradeSettlement.setFrozen(orderId, etapă, true, motiv)` → `settle` pe acea etapă întoarce `FAIL_REVOKED`, `E_MILESTONE_FROZEN`, fără să consume dovada.
@@ -1824,17 +1871,25 @@ Exemplu: comandă de 100.000 USDvf, patru etape (20/20/30/30%).
 ### Flux 3 · De la taxă la EDM ars și raportat pe Ethereum
 1. Jumătatea de ardere a fiecărei taxe ajunge în `BurnReserve` ca USDvf (din `EDSD.release`).
 2. Administratorul a setat limitele și `BurnReserve.setMinEdmPerEdsd(4e18)` (cel mult 0,25 USDvf pe EDM).
-3. Operatorul: `BurnReserve.openBuyback(10.000e6, portofelOffRamp, ref)` → USDvf pleacă spre portofelul de ieșire; termen `dueAt`. Portofelul răscumpără USDvf la EDMA (`EDSD.requestRedemption` …) și cumpără EDM pe piață pe Ethereum.
+3. Cât timp USDvf e închis, portofelul de ieșire (desk-ul) a fost admis înainte de administratorul `EDSD` (`admitParticipant`). Operatorul: `BurnReserve.openBuyback(10.000e6, portofelOffRamp, ref)` → USDvf pleacă spre portofelul de ieșire; termen `dueAt`. Portofelul răscumpără USDvf la EDMA (`EDSD.requestRedemption` …) și cumpără EDM pe piață pe Ethereum.
 4. EDM e adus pe L2 prin puntea standard: pe Ethereum `L1StandardBridge.bridgeERC20To(EDM, L2EDM, operator, …)`; pe L2 `L2StandardBridge` apelează `L2EDM.mint(operator, sumă)`.
 5. Operatorul aprobă rezerva pentru EDM și apelează `BurnReserve.closeBuyback(id, 45.000e18, purchaseRef)` → verifică ≥ 40.000 EDM → trage EDM → `L2EDM.burn(uint256)` → oferta pe L2 scade, `L2EDM.totalBurned` crește → `BuybackClosed` cu prețul implicit (aici 0,2222 USDvf/EDM).
 6. Oricine: `L2EDM.reportBurned(400.000)` → `L2CrossDomainMessenger.sendMessage(...)`. După dovadă și finalizare pe Ethereum, `L1CrossDomainMessenger` apelează `L1EDMBurnLedger.receiveTotalBurned(total)` → `burnedOnL2` crește; `effectiveTotalSupply()` scade. `EDM.totalSupply()` pe Ethereum rămâne neschimbat.
 
 ### Flux 4 · USDvf pe Ethereum și înapoi
+**Doar după deschidere (D-30).** La lansare acest flux nu există: pasul 1 eșuează cu `RecipientNotParticipant(L2StandardBridge)`, iar `L1EDSD` nu e instalat. Pentru deschidere: Safe-ul de administrare apelează `EDSD.openTransfers()` (definitiv), apoi se instalează `L1EDSD` cu `script/bridge/deploy-l1-edsd.js` și pornește monitorizarea punții.
 1. Furnizorul are USDvf liberi pe L2. Aprobă `L2StandardBridge` și apelează `bridgeERC20To(EDSD, L1EDSD, destinatarL1, sumă, gaz, date)`. Puntea ia USDvf cu `EDSD.transferFrom` (sold blocat refuzat cu `InsufficientFreeBalance`) și îi ține în escrow.
 2. Retragerea e dovedită și finalizată pe Ethereum; `L1StandardBridge` apelează `L1EDSD.mint(destinatarL1, sumă)`. Dacă `L1EDSD` e în pauză, mesajul eșuează și se reia cu `relayMessage` după ridicarea pauzei.
 3. Pe Ethereum, `L1EDSD` circulă liber (transferuri ERC-20).
 4. Întoarcerea: deținătorul apelează pe `L1StandardBridge` `bridgeERC20To(L1EDSD, EDSD, destinatarL2, sumă, …)` → `L1EDSD.burn(deținător, sumă)`; după câteva minute `L2StandardBridge` transferă USDvf din escrow la destinatarul de pe L2. Destinatarul nu trebuie să fie contractul `EDSD` sau adresa zero (pierdere definitivă).
 5. Pe L2, deținătorul poate răscumpăra cu `EDSD.requestRedemption`.
+
+### Flux 5 · Circuitul închis: admitere, scoatere, ieșire
+1. La instalare (`EDSD_TRANSFERS=closed`, implicit), cel care instalează, încă administrator al `EDSD`, apelează `EDSD.admitParticipants([trezorerie, BurnReserve])`; fișierul de adrese primește `closedLoop: {transfersOpen: false, participants: [...]}`.
+2. La înrolarea unui furnizor sau a unui desk de buyback, Safe-ul de administrare: `EDSD.admitParticipant(adresă)` sau, pentru un lot, `admitParticipants([...])` (totul sau nimic).
+3. O relație încetează: `EDSD.removeParticipant(adresă)`. Adresa nu mai poate primi nimic; își păstrează soldul și lock-urile, lock-urile se eliberează în continuare, iar ea poate plăti un participant sau răscumpăra: `EDSD.requestRedemption` → `settleRedemption` (arde) sau `rejectRedemption` (USDvf se întorc la ea, deși nu mai e participant).
+4. Starea se citește cu `isParticipant`, `transfersOpen` și din evenimentele `ParticipantSet` / `TransfersOpened` (instrumentul de operațiuni `participants`).
+5. Când proprietarul decide deschiderea: `EDSD.openTransfers()` → `TransfersOpened`; apoi Flux 4.
 
 
 ---

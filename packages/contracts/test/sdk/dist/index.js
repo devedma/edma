@@ -5,7 +5,8 @@
 //                attestors hash, the subjects and facts of the energy application
 //   signer.ts    EIP-712 attestations for the PoV gate
 //   decode.ts    verdicts (Outcome + E_* reason), custom errors and events of every contract
-//   client.ts    EdmaClient: TradeSettlement / EDSD / FeeRouter; `settle` is one transaction
+//   client.ts    EdmaClient: TradeSettlement / EDSD / FeeRouter; `settle` is one transaction;
+//                the closed loop of USDvf (D-30): participants, transfersOpen, canReceive
 //   roles.ts     RoleAdmin: grant / revoke / hasRole, default-admin hand-over, who holds what
 //   gate.ts      GateClient: records, attestors, pause, revoke, record-hash checks
 //   registry.ts  RegistryClient: applications, schemas, attestors, guardian, fact types
@@ -32,8 +33,8 @@ var __exportStar = (this && this.__exportStar) || function(m, exports) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.REASONS = exports.OP_STACK_CONTRACT_NAMES = exports.CONTRACT_NAMES = exports.minEdmFor = exports.impliedPrice = exports.SerialNotCanonicalError = exports.assertCanonicalSerial = exports.canonicalSerial = exports.serialProblem = exports.isCanonicalSerial = exports.MAX_SERIAL_LENGTH = exports.maxKWhOf = exports.carbonFactOf = exports.carbonSubjectOf = exports.bindFactOf = exports.bindSubjectOf = exports.meterFactOf = exports.meterSubjectOf = exports.serialKeyOf = exports.fitsSerialFormat = exports.sameSerialKey = exports.serialKeyHashOf = exports.serialHashOf = exports.receiptIdOf = exports.recordIdOf = exports.recordHashOf = exports.attestorsHashOf = exports.RECORD_VERSION = exports.RECORD_TYPEHASH = exports.RECORD_TYPE = exports.idOf = exports.uniquenessKeyOf = exports.subjectOf = exports.normalizeBillOfLading = exports.billOfLadingFactHash = exports.povHashOf = exports.sortedSet = exports.canonicalJson = exports.requireConsumer = exports.isSignedFor = exports.recoverAttestor = exports.attestationDigest = exports.domainSeparator = exports.povDomain = exports.POV_DOMAIN_VERSION = exports.POV_DOMAIN_NAME = exports.ATTESTATION_TYPES = exports.ATTESTATION_TYPEHASH = exports.ATTESTATION_TYPE = exports.AttestorSigner = void 0;
-exports.withdrawalStatus = exports.parseWithdrawals = exports.decodeWithdrawalMessage = exports.decodeVersionedNonce = exports.hashCrossDomainMessage = exports.hashWithdrawal = exports.GAME_STATUS = exports.OP_STACK_ABIS = exports.DISPUTE_GAME_ABI = exports.OPTIMISM_PORTAL_ABI = exports.L2_TO_L1_MESSAGE_PASSER_ABI = exports.CROSS_DOMAIN_MESSENGER_ABI = exports.STANDARD_BRIDGE_ABI = exports.DEFAULT_DEPOSIT_GAS_LIMIT = exports.DEFAULT_BRIDGE_GAS_LIMIT = exports.L2_TO_L1_MESSAGE_PASSER = exports.L2_CROSS_DOMAIN_MESSENGER = exports.L2_STANDARD_BRIDGE = exports.BridgeRefusedError = exports.EdmClient = exports.EdsdBridgeClient = exports.MirrorClient = exports.ExporterClient = exports.EnergyClient = exports.BurnReserveClient = exports.RegistryClient = exports.simulateVerifyAs = exports.GateClient = exports.EdmaClient = exports.roleId = exports.DEFAULT_ADMIN_ROLE = exports.CONTRACT_ROLES = exports.RoleAdmin = exports.contractOf = exports.ContractClient = exports.plainValue = exports.eventSignatures = exports.findEvent = exports.decodeLogs = exports.decodeLog = exports.knownErrorSignatures = exports.isRevert = exports.extractRevertData = exports.decodeError = exports.decodeErrorData = exports.describeOutcome = exports.explainReason = exports.outcomeName = exports.interfaceOf = exports.EdmaRevertError = void 0;
-exports.edmAddressesFromDeployment = exports.edsdBridgeAddressesFromDeployment = exports.optionalDeploymentAddress = exports.deploymentAddress = exports.DeploymentKeyError = void 0;
+exports.hashWithdrawal = exports.GAME_STATUS = exports.OP_STACK_ABIS = exports.DISPUTE_GAME_ABI = exports.OPTIMISM_PORTAL_ABI = exports.L2_TO_L1_MESSAGE_PASSER_ABI = exports.CROSS_DOMAIN_MESSENGER_ABI = exports.STANDARD_BRIDGE_ABI = exports.DEFAULT_DEPOSIT_GAS_LIMIT = exports.DEFAULT_BRIDGE_GAS_LIMIT = exports.L2_TO_L1_MESSAGE_PASSER = exports.L2_CROSS_DOMAIN_MESSENGER = exports.L2_STANDARD_BRIDGE = exports.BridgeRefusedError = exports.EdmClient = exports.EdsdBridgeClient = exports.MirrorClient = exports.ExporterClient = exports.EnergyClient = exports.BurnReserveClient = exports.RegistryClient = exports.simulateVerifyAs = exports.GateClient = exports.OP_STACK_PREDEPLOY_LAST = exports.OP_STACK_PREDEPLOY_FIRST = exports.canBeParticipant = exports.EdmaClient = exports.roleId = exports.DEFAULT_ADMIN_ROLE = exports.CONTRACT_ROLES = exports.RoleAdmin = exports.contractOf = exports.ContractClient = exports.plainValue = exports.eventSignatures = exports.findEvent = exports.decodeLogs = exports.decodeLog = exports.knownErrorSignatures = exports.isRevert = exports.extractRevertData = exports.decodeError = exports.decodeErrorData = exports.describeOutcome = exports.explainReason = exports.outcomeName = exports.interfaceOf = exports.EdmaRevertError = exports.explainError = exports.ERROR_EXPLANATIONS = void 0;
+exports.edmAddressesFromDeployment = exports.edsdBridgeAddressesFromDeployment = exports.optionalDeploymentAddress = exports.deploymentAddress = exports.isEdsdBridged = exports.closedLoopFromDeployment = exports.EdsdNotBridgedError = exports.DeploymentKeyError = exports.withdrawalStatus = exports.parseWithdrawals = exports.decodeWithdrawalMessage = exports.decodeVersionedNonce = exports.hashCrossDomainMessage = void 0;
 __exportStar(require("./types"), exports);
 __exportStar(require("./abis"), exports);
 var signer_1 = require("./signer");
@@ -89,6 +90,8 @@ var decode_1 = require("./decode");
 Object.defineProperty(exports, "CONTRACT_NAMES", { enumerable: true, get: function () { return decode_1.CONTRACT_NAMES; } });
 Object.defineProperty(exports, "OP_STACK_CONTRACT_NAMES", { enumerable: true, get: function () { return decode_1.OP_STACK_CONTRACT_NAMES; } });
 Object.defineProperty(exports, "REASONS", { enumerable: true, get: function () { return decode_1.REASONS; } });
+Object.defineProperty(exports, "ERROR_EXPLANATIONS", { enumerable: true, get: function () { return decode_1.ERROR_EXPLANATIONS; } });
+Object.defineProperty(exports, "explainError", { enumerable: true, get: function () { return decode_1.explainError; } });
 Object.defineProperty(exports, "EdmaRevertError", { enumerable: true, get: function () { return decode_1.EdmaRevertError; } });
 Object.defineProperty(exports, "interfaceOf", { enumerable: true, get: function () { return decode_1.interfaceOf; } });
 Object.defineProperty(exports, "outcomeName", { enumerable: true, get: function () { return decode_1.outcomeName; } });
@@ -114,6 +117,9 @@ Object.defineProperty(exports, "DEFAULT_ADMIN_ROLE", { enumerable: true, get: fu
 Object.defineProperty(exports, "roleId", { enumerable: true, get: function () { return roles_1.roleId; } });
 var client_1 = require("./client");
 Object.defineProperty(exports, "EdmaClient", { enumerable: true, get: function () { return client_1.EdmaClient; } });
+Object.defineProperty(exports, "canBeParticipant", { enumerable: true, get: function () { return client_1.canBeParticipant; } });
+Object.defineProperty(exports, "OP_STACK_PREDEPLOY_FIRST", { enumerable: true, get: function () { return client_1.OP_STACK_PREDEPLOY_FIRST; } });
+Object.defineProperty(exports, "OP_STACK_PREDEPLOY_LAST", { enumerable: true, get: function () { return client_1.OP_STACK_PREDEPLOY_LAST; } });
 var gate_1 = require("./gate");
 Object.defineProperty(exports, "GateClient", { enumerable: true, get: function () { return gate_1.GateClient; } });
 Object.defineProperty(exports, "simulateVerifyAs", { enumerable: true, get: function () { return gate_1.simulateVerifyAs; } });
@@ -151,6 +157,9 @@ Object.defineProperty(exports, "parseWithdrawals", { enumerable: true, get: func
 Object.defineProperty(exports, "withdrawalStatus", { enumerable: true, get: function () { return opstack_1.withdrawalStatus; } });
 var deployment_1 = require("./deployment");
 Object.defineProperty(exports, "DeploymentKeyError", { enumerable: true, get: function () { return deployment_1.DeploymentKeyError; } });
+Object.defineProperty(exports, "EdsdNotBridgedError", { enumerable: true, get: function () { return deployment_1.EdsdNotBridgedError; } });
+Object.defineProperty(exports, "closedLoopFromDeployment", { enumerable: true, get: function () { return deployment_1.closedLoopFromDeployment; } });
+Object.defineProperty(exports, "isEdsdBridged", { enumerable: true, get: function () { return deployment_1.isEdsdBridged; } });
 Object.defineProperty(exports, "deploymentAddress", { enumerable: true, get: function () { return deployment_1.deploymentAddress; } });
 Object.defineProperty(exports, "optionalDeploymentAddress", { enumerable: true, get: function () { return deployment_1.optionalDeploymentAddress; } });
 Object.defineProperty(exports, "edsdBridgeAddressesFromDeployment", { enumerable: true, get: function () { return deployment_1.edsdBridgeAddressesFromDeployment; } });

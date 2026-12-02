@@ -1,6 +1,9 @@
 # @edma/sdk
 
-TypeScript client (ethers v6) for the EDMA L2 contracts. Version 0.5.3 follows the hardening of
+TypeScript client (ethers v6) for the EDMA L2 contracts. Version 0.6.0 follows decision D-30:
+USDvf is a closed loop at launch (only participants can receive it until the default admin opens
+transfers for good); see [Changes in 0.6.0](#changes-in-060) and
+[The closed loop of USDvf](#the-closed-loop-of-usdvf-d-30). Version 0.5.3 follows the hardening of
 decision D-29 (new custom errors); see [Changes in 0.5.3](#changes-in-053). Version 0.5.2 follows
 the gas floors re-sized for Ethereum's Amsterdam fork; see [Changes in 0.5.2](#changes-in-052). Version 0.5.1
 follows the public rename of the settlement token to USD Verified (USDvf); see
@@ -15,7 +18,7 @@ and wallets: [Integrating USDvf on Ethereum](#integrating-usdvf-on-ethereum).
 | `signer.ts` | `AttestorSigner`: EIP-712 attestations in the gate's domain (`"EDMA PoV"`, version `"1"`), signed for ONE consumer contract; `attestationDigest`, `recoverAttestor`, `isSignedFor` |
 | `decode.ts` | Readable outcomes: `describeOutcome` (the `Outcome` enum + the `E_*` reason), `decodeError` (every custom error of every contract), `decodeLogs` (every event), `EdmaRevertError` |
 | `roles.ts` | `RoleAdmin`: the AccessControl roles of `EDSD`, TradeSettlement, FeeRouter, BurnReserve and EnergyApplication — `hasRole` / `grantRole` / `revokeRole` / `renounceRole` by role name, the two-step default-admin hand-over with its delay, and who holds what (`holdersOf`, `roleHolders`, `rolesOf`) |
-| `client.ts` | `EdmaClient`: TradeSettlement, `EDSD` (USDvf) and FeeRouter — order lifecycle, `settle` in one transaction, `simulateSettle` with the reason, locks (per controller), redemption, pause state, fee terms fixed at funding and fee quoting, fee-router administration, `settlementRoles` / `edsdRoles` / `feeRouterRoles()` |
+| `client.ts` | `EdmaClient`: TradeSettlement, `EDSD` (USDvf) and FeeRouter — order lifecycle, `settle` in one transaction, `simulateSettle` with the reason, locks (per controller), redemption, the closed loop (`transfersOpen`, `isParticipant`, `canReceive`, `checkTransfer`, participant administration, `openTransfers`), pause state, fee terms fixed at funding and fee quoting, fee-router administration, `settlementRoles` / `edsdRoles` / `feeRouterRoles()` |
 | `gate.ts` | `GateClient`: records and their attestors, pause / unpause, revoke, `checkRecordHash`, `simulateVerifyAs` (the gate's full result for a consumer contract) |
 | `registry.ts` | `RegistryClient`: applications (two-step transfer), consumers, schemas, attestors and their active period, guardian, shared fact types (allow-list, purposes, network-approved attestors) |
 | `burn.ts` | `BurnReserveClient`: buyback (open / close / cancel), burn, totals, the period limit and the price bound, preflight checks (`checkOpenBuyback`, `checkCloseBuyback`, `checkCancelBuyback`), `roles` |
@@ -23,7 +26,7 @@ and wallets: [Integrating USDvf on Ethereum](#integrating-usdvf-on-ethereum).
 | `export.ts` | `ExporterClient` (L2) and `MirrorClient` (L1): export a record and its attestors, find and send stale statuses (`isStatusStale`, `staleRecords`, `exportStaleStatuses`), read the mirrored record (`statusDetail`: reported and stored status at one block), recompute and check its hash |
 | `bridge.ts` | `EdsdBridgeClient`: USDvf between EDMA L2 and Ethereum (`EDSD` ↔ `L1EDSD`) through the canonical StandardBridge, every documented foot-gun refused before sending, escrow vs L1 supply (`supplyCheck`). `EdmClient`: L2EDM (balances, holder `burn` / `burnFrom`, counters, `reportBurned` with the gas floor read from chain) and the L1EDMBurnLedger (`burnedOnL2`, `escrowed`, `effectiveTotalSupply`), `checkConsistency` across the two chains |
 | `opstack.ts` | The OP Stack contracts the bridge tokens use (StandardBridge, CrossDomainMessenger, L2ToL1MessagePasser, OptimismPortal2; hand-written fragments, decoded like the EDMA ones); withdrawal hashing (`hashWithdrawal`, `parseWithdrawals`, `hashCrossDomainMessage`) and `withdrawalStatus`: the stage of an L2 withdrawal on L1 |
-| `deployment.ts` | Reading `deployments/<network>/addresses.json`: every client's `fromDeployment`, `DeploymentKeyError` naming a missing key |
+| `deployment.ts` | Reading `deployments/<network>/addresses.json`: every client's `fromDeployment`, `DeploymentKeyError` naming a missing key, the `closedLoop` section (`closedLoopFromDeployment`), `isEdsdBridged` / `EdsdNotBridgedError` for a deployment without L1EDSD |
 | `abis.ts` | The ABIs of the fifteen EDMA contracts (the twelve core ones and `L1EDSD`, `L2EDM`, `L1EDMBurnLedger`), generated from the compiled artifacts |
 | `types.ts` | The Solidity structs and enums as TypeScript types |
 
@@ -312,6 +315,43 @@ d.revocationDelivered;   // the record's own revocation reached L1
 d.revokedBySupersession; // REVOKED only because a later record of the subject is mirrored
 ```
 
+## The closed loop of USDvf (D-30)
+
+USDvf is deployed CLOSED: until the default admin of the `EDSD` contract calls the one-way
+`openTransfers`, only **participants** (an allow-list kept by that admin) can RECEIVE it — by
+`transfer`, `transferFrom`, `mintLocked`, the fees paid at `release`, a pull by the bridge or the
+burn reserve. Burns, the redemption escrow and the return of a rejected redemption are exempt.
+The sender is never checked: a removed participant keeps its balance and can still send to a
+participant or redeem. The OP Stack predeploys (0x4200…0000 – 0x4200…07ff, the L2StandardBridge
+among them) can never be admitted, so nothing can be bridged to Ethereum while closed, and the
+deploy script does not deploy L1EDSD then (`bridge.L1EDSD: null` in the address file).
+
+```ts
+const client = EdmaClient.fromDeployment(deployment, adminSigner);
+await client.transfersOpen();                       // false at deployment
+await client.admitParticipants([buyer, supplier]); // default admin; one ParticipantSet(account, true) each
+await client.isParticipant(supplier);              // true
+await client.canReceive(outsider);                 // transfersOpen() || isParticipant(outsider), one block (computed by the SDK)
+const t = await client.checkTransfer(outsider, amount, holder);
+t.errorName;                                       // "RecipientNotParticipant" — the transfer simulated as `holder`
+await client.removeParticipant(supplier);          // ParticipantSet(supplier, false); its balance stays
+await client.openTransfers();                      // TransfersOpened(by): for good, there is no way back
+closedLoopFromDeployment(deployment);              // { transfersOpen, participants } as deployed, or null
+```
+
+- `canBeParticipant(account, edsd?)` says locally whether `admitParticipant` would accept the
+  address (not zero, not the `EDSD` contract, not a predeploy).
+- The three new errors decode with a sentence (`DecodedError.explanation`, also appended to
+  `message`; the sentences are in `ERROR_EXPLANATIONS`): `RecipientNotParticipant(account)`,
+  `ParticipantNotAllowed(account)`, `TransfersAlreadyOpen()`. A `settle`, `fundOrder` or
+  `simulateSettle` whose supplier or fee recipient is not a participant reverts with the first.
+- `BurnReserveClient.checkOpenBuyback` reports `RecipientNotParticipant` for a desk that is not a
+  participant; `EdsdBridgeClient.checkBridgeToL1` reports it for every bridge-out while closed
+  (the L2StandardBridge cannot be admitted), and `checkBridgeToL2` warns when the L2 recipient is
+  not a participant (the release reverts until it is admitted or transfers open; replayable).
+- `EdsdBridgeClient.fromDeployment` on a deployment without L1EDSD throws `EdsdNotBridgedError`
+  (a `DeploymentKeyError`); `isEdsdBridged(deployment)` asks first. `EdmClient` is unaffected.
+
 ## Example: USDvf to Ethereum and back
 
 ```ts
@@ -339,6 +379,7 @@ the transfer would revert or be lost:
 | `UnsafeRecipient` | recipient is zero, the EDSD contract, L1EDSD or a bridge | zero: the mint / release on the other side reverts `ERC20InvalidReceiver` at every replay; the `EDSD` contract on the return leg: `InvalidRecipient`; the others: tokens stuck in the contract |
 | `InsufficientFreeBalance` / `ERC20InsufficientBalance` | more than the FREE balance (`freeBalanceOf`; locked USDvf cannot leave), or more L1EDSD than held | the same revert |
 | `EnforcedPause` | USDvf paused (out), L1EDSD paused (back) | the same revert |
+| `RecipientNotParticipant` | USDvf is in its closed loop (D-30) and the L2StandardBridge is not a participant (out) | the same revert: the bridge's pull is refused |
 | `Error` (onlyEOA) | `bridgeERC20` from a contract | "StandardBridge: function can only be called from an EOA"; give `to` (`bridgeERC20To`) |
 
 Not refused, reported in `warnings`: L1EDSD paused while bridging out (the mint fails on L1 and is
@@ -464,6 +505,37 @@ packages/sdk/scripts/build.sh
 `Abi.test.js` fails until this is done, naming the contract whose ABI moved.
 
 With a working `npm install` on the host, `npm run build` (`tsc`) and `npm run typecheck` do the same.
+
+## Changes in 0.6.0
+
+USDvf is a closed loop at launch (spec decision D-30). New API, nothing removed:
+
+- ABIs regenerated: `EDSD_ABI` has `admitParticipant(address)`, `admitParticipants(address[])`,
+  `removeParticipant(address)`, `removeParticipants(address[])`, `openTransfers()`, the views
+  `isParticipant(address)` and `transfersOpen()`, the events `ParticipantSet(address indexed
+  account, bool admitted)` and `TransfersOpened(address indexed by)`, and the errors
+  `RecipientNotParticipant(address account)`, `ParticipantNotAllowed(address account)`,
+  `TransfersAlreadyOpen()`.
+- `EdmaClient`: `transfersOpen()`, `isParticipant(account)`, `canReceive(account)` (client-side:
+  `transfersOpen || isParticipant`, one block), `closedLoopState(accounts)`,
+  `checkTransfer(to, amount, from?)` (views + simulation, names `RecipientNotParticipant`),
+  `admitParticipant`, `admitParticipants`, `removeParticipant`, `removeParticipants`,
+  `openTransfers`. Free function `canBeParticipant(account, edsd?)` and the constants
+  `OP_STACK_PREDEPLOY_FIRST` / `OP_STACK_PREDEPLOY_LAST`.
+- `decode.ts`: `ERROR_EXPLANATIONS` and `explainError(name)`; `DecodedError.explanation` (new,
+  optional) for the three closed-loop errors, whose `message` now ends with that sentence.
+- `deployment.ts`: the `closedLoop` section (`DeploymentFile.closedLoop`,
+  `closedLoopFromDeployment`); `bridge.L1EDSD` / `bridge.edsd` may be null: `isEdsdBridged`, and
+  `edsdBridgeAddressesFromDeployment` / `EdsdBridgeClient.fromDeployment` throw
+  `EdsdNotBridgedError` (a `DeploymentKeyError` with key `bridge.L1EDSD`, as before) instead of a
+  plain missing-key error.
+- `EdsdBridgeClient.checkBridgeToL1` refuses with `RecipientNotParticipant` while closed;
+  `checkBridgeToL2` warns about a recipient that is not a participant.
+- `BurnReserveClient.checkOpenBuyback` lists `RecipientNotParticipant` for a desk that is not a
+  participant.
+
+Behaviour to know: on a closed `EDSD`, every recipient of `fundOrder` (the supplier's lock),
+`settle` (supplier, treasury, burn reserve) and a buyback desk must be admitted first.
 
 ## Changes in 0.5.3
 

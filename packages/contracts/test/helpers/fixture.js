@@ -132,6 +132,12 @@ async function deployFixture() {
   await registry.connect(appOwner).admitAttestor(TRADE_APP, portLab.address, ORG_PORT, [ROLE_QA_LAB]);
 
   await edsd.connect(admin).grantRole(await edsd.CONTROLLER_ROLE(), await settlement.getAddress());
+  // USDvf is deployed closed (D-30): only participants can receive it. Admitted here: the two fee
+  // recipients, the two suppliers and the transfer recipient. Not admitted: stranger, attacker,
+  // the operator and the contracts — the tests that need an outsider use them.
+  await edsd.connect(admin).admitParticipants([
+    treasury.address, burnReserve.address, supplier.address, supplier2.address, recipient.address,
+  ]);
   await settlement.connect(admin).grantRole(await settlement.OPERATOR_ROLE(), operator.address);
 
   // Emergency stop (D-17): one fast "guardian" key can pause the gate, EDSD and the settlement

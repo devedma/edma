@@ -4,7 +4,8 @@
 //                attestors hash, the subjects and facts of the energy application
 //   signer.ts    EIP-712 attestations for the PoV gate
 //   decode.ts    verdicts (Outcome + E_* reason), custom errors and events of every contract
-//   client.ts    EdmaClient: TradeSettlement / EDSD / FeeRouter; `settle` is one transaction
+//   client.ts    EdmaClient: TradeSettlement / EDSD / FeeRouter; `settle` is one transaction;
+//                the closed loop of USDvf (D-30): participants, transfersOpen, canReceive
 //   roles.ts     RoleAdmin: grant / revoke / hasRole, default-admin hand-over, who holds what
 //   gate.ts      GateClient: records, attestors, pause, revoke, record-hash checks
 //   registry.ts  RegistryClient: applications, schemas, attestors, guardian, fact types
@@ -77,6 +78,8 @@ export {
   CONTRACT_NAMES,
   OP_STACK_CONTRACT_NAMES,
   REASONS,
+  ERROR_EXPLANATIONS,
+  explainError,
   EdmaRevertError,
   interfaceOf,
   outcomeName,
@@ -97,7 +100,14 @@ export {
 } from "./decode";
 export { ContractClient, contractOf, type Runner } from "./base";
 export { RoleAdmin, CONTRACT_ROLES, DEFAULT_ADMIN_ROLE, roleId } from "./roles";
-export { EdmaClient, type EdsdTotals, type SimulatedSettle } from "./client";
+export {
+  EdmaClient,
+  canBeParticipant,
+  OP_STACK_PREDEPLOY_FIRST,
+  OP_STACK_PREDEPLOY_LAST,
+  type EdsdTotals,
+  type SimulatedSettle,
+} from "./client";
 export { GateClient, simulateVerifyAs, type VerifyResult, type SimulatedVerify } from "./gate";
 export { RegistryClient, type SchemaInput, type AttestorContext } from "./registry";
 export {
@@ -166,6 +176,10 @@ export {
 } from "./opstack";
 export {
   DeploymentKeyError,
+  EdsdNotBridgedError,
+  closedLoopFromDeployment,
+  isEdsdBridged,
+  type ClosedLoopFromDeployment,
   deploymentAddress,
   optionalDeploymentAddress,
   edsdBridgeAddressesFromDeployment,

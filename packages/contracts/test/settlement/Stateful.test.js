@@ -3,13 +3,17 @@
 // the rules added after that review). Every run interleaves: funding, settling, cancelling and
 // freezing; pauses of TradeSettlement, EDSD and the gate; fee changes by the fee admin and rotation
 // of the fee recipients; redemptions (request / settle / reject); transfers; and buybacks from the
-// BurnReserve (open / close / cancel) with time passing. After EVERY step it checks
+// BurnReserve (open / close / cancel) with time passing; and the USDvf closed loop (D-30): the
+// admin admits and removes participants, and sometimes opens transfers for good. After EVERY step it checks
 //   - the EDSD invariants, and per funded order: still locked + net + fees + reclaimed == funded;
 //   - fees: the terms an order got when it was funded never change, and every settlement charges
 //     exactly what those terms give (computed here, independently), whatever the fee admin did since;
 //   - buybacks: in no span of `periodLength` does more than `periodCap` leave the reserve, the
 //     outstanding amount never passes the cap, every close met the price bound, and the reserve's
-//     accounting identities hold.
+//     accounting identities hold;
+//   - closed loop: while closed nothing reaches an address that was never admitted, a transfer to
+//     an outsider reverts RecipientNotParticipant, and nobody is trapped (every holder of free
+//     USDvf can request its redemption whenever the token is not paused, admitted or not).
 const { expect } = require("chai");
 const { ethers } = require("hardhat");
 const { loadFixture, time } = require("@nomicfoundation/hardhat-network-helpers");
@@ -97,6 +101,15 @@ describe("Stateful / orders, fees and buybacks under every interleaving of settl
     const burnChoices = [burnWallets[2], burnWallets[2], f.foreignCarrier, f.burnReserve];
     await f.settlement.connect(f.admin).setBurnReserve(reserveAddr);
     let treasury = f.treasury, burnWallet = burnWallets[2];
+    // Closed loop (D-30). The fixture admitted the treasury, the burn wallet, both suppliers and the
+    // recipient; the other fee recipients the admin may rotate to and the buyback desk are admitted
+    // here. stranger and attacker start as outsiders.
+    await edsd.connect(f.admin).admitParticipants([f.appBOwner.address, f.foreignCarrier.address, reserveAddr, buyer.address]);
+    const admitted = new Set();
+    const everAdmitted = new Set();
+    for (const a of holders) if (await edsd.isParticipant(a)) { admitted.add(a); everAdmitted.add(a); }
+    let open = false;
+    const canReceive = (a) => open || admitted.has(a);
     const paused = { ts: false, edsd: false, gate: false };
     const anyPaused = () => paused.ts || paused.edsd || paused.gate;
     const pendingRedemptions = new Map(); // id -> amount
@@ -104,7 +117,8 @@ describe("Stateful / orders, fees and buybacks under every interleaving of settl
     const counts = { fund: 0, settle: 0, settleBlocked: 0, cancelMilestone: 0, cancelOrder: 0, pause: 0, fee: 0,
       redeemReq: 0, redeemSettle: 0, redeemReject: 0, transfer: 0, cancelWhilePaused: 0, rejectWhilePaused: 0,
       settleOnOldTerms: 0, feeToReserve: 0, buybackOpen: 0, buybackClose: 0, buybackCancel: 0, buybackBelowBound: 0,
-      periodCapRefused: 0, overdueRefused: 0, timePassed: 0 };
+      periodCapRefused: 0, overdueRefused: 0, timePassed: 0, admit: 0, remove: 0, opened: 0, outsiderRefused: 0,
+      fundRefusedOutsider: 0, removedRedeemed: 0 };
 
     const orders = [];
     for (let i = 0; i < nOrders; i++) {
@@ -188,6 +202,21 @@ describe("Stateful / orders, fees and buybacks under every interleaving of settl
       for (const s of suppliers) expect(await edsd.lockedOf(s.address)).to.equal(lockedBy[s.address] ?? 0n);
       for (const a of [...sinks, ...treasuries, ...burnWallets]) expect(await edsd.lockedOf(a.address)).to.equal(0n);
 
+      // Closed loop (D-30): the model matches the chain; while closed, only an address that was
+      // admitted at some point holds USDvf; nobody with free USDvf is trapped.
+      expect(await edsd.transfersOpen(), `${label}: transfersOpen`).to.equal(open);
+      for (const a of holders) {
+        expect(await edsd.isParticipant(a), `${label}: isParticipant ${a}`).to.equal(admitted.has(a));
+        const bal = await edsd.balanceOf(a);
+        if (!open && bal > 0n) expect(everAdmitted.has(a), `${label}: ${a} holds USDvf but was never admitted`).to.equal(true);
+        const free = bal - (await edsd.lockedOf(a));
+        if (free > 0n && !paused.edsd) {
+          // the way out is always there: a redemption request of the whole free balance would pass
+          const signer = await ethers.getSigner(a).catch(() => null);
+          if (signer && a !== reserveAddr) await edsd.connect(signer).requestRedemption.staticCall(free, id("exit"));
+        }
+      }
+
       // Global conservation.
       expect(await edsd.totalReclaimed(), `${label}: reclaimed`).to.equal(reclaimedAll);
       expect(await edsd.totalRedeemed(), `${label}: redeemed`).to.equal(redeemed);
@@ -248,6 +277,12 @@ describe("Stateful / orders, fees and buybacks under every interleaving of settl
     for (let step = 0; step < nSteps; step++) {
       const label = `seed ${seed} step ${step}`;
       const roll = rnd();
+      if (seed === 31337 && step === 150 && !open) {
+        // one sequence certainly crosses the opening (D-30) and goes on open
+        await expect(edsd.connect(f.admin).openTransfers(), label).to.emit(edsd, "TransfersOpened");
+        open = true;
+        counts.opened++;
+      }
 
       if (roll < 0.58) {
         // ── an order action ──
@@ -262,7 +297,10 @@ describe("Stateful / orders, fees and buybacks under every interleaving of settl
           if (r2 < 0.8) {
             const tx = f.settlement.connect(f.operator).fundOrder(o.orderId, id(`pay-${step}`));
             if (paused.ts || paused.edsd) await expect(tx, label).to.be.reverted;
-            else {
+            else if (!canReceive(o.supplier.address)) {
+              await expect(tx, label).to.be.revertedWithCustomError(edsd, "RecipientNotParticipant").withArgs(o.supplier.address);
+              counts.fundRefusedOutsider++;
+            } else {
               await tx;
               o.funded = true;
               o.rate = currentRate; // the terms of this order, from now on
@@ -365,7 +403,7 @@ describe("Stateful / orders, fees and buybacks under every interleaving of settl
           await f.settlement.connect(f.admin).setBurnReserve(burnWallet.address);
         }
         counts.fee++;
-      } else if (roll < 0.86) {
+      } else if (roll < 0.83) {
         // ── redemption ──
         const r2 = rnd();
         if ((r2 < 0.5 && !paused.edsd) || pendingRedemptions.size === 0) {
@@ -380,6 +418,7 @@ describe("Stateful / orders, fees and buybacks under every interleaving of settl
               await edsd.connect(who).requestRedemption(amt, id("payout"));
               pendingRedemptions.set(await edsd.redemptionCount(), amt);
               counts.redeemReq++;
+              if (!admitted.has(who.address)) counts.removedRedeemed++;
             }
           }
         } else {
@@ -405,8 +444,27 @@ describe("Stateful / orders, fees and buybacks under every interleaving of settl
             await expect(edsd.connect(f.admin).rejectRedemption(rid, "again"), label).to.be.reverted;
           }
         }
+      } else if (roll < 0.86) {
+        // ── closed loop (D-30): the admin admits or removes a supplier or an outsider; rarely opens ──
+        const who = pick([...suppliers, ...sinks]).address;
+        const r2 = rnd();
+        if (!open && r2 < 0.04) {
+          await expect(edsd.connect(f.admin).openTransfers(), label).to.emit(edsd, "TransfersOpened");
+          await expect(edsd.connect(f.admin).openTransfers(), label).to.be.revertedWithCustomError(edsd, "TransfersAlreadyOpen");
+          open = true;
+          counts.opened++;
+        } else if (admitted.has(who)) {
+          await edsd.connect(f.admin).removeParticipant(who);
+          admitted.delete(who);
+          counts.remove++;
+        } else {
+          await edsd.connect(f.admin).admitParticipant(who);
+          admitted.add(who);
+          everAdmitted.add(who);
+          counts.admit++;
+        }
       } else if (roll < 0.95) {
-        // ── a buyback step: open / close / cancel / let time pass ──
+        // ── a buyback step (0.86 … 0.95): open / close / cancel / let time pass ──
         const r2 = rnd();
         const ids = [...openIds.keys()];
         if (r2 < 0.45 || ids.length === 0) {
@@ -468,8 +526,11 @@ describe("Stateful / orders, fees and buybacks under every interleaving of settl
         await expect(edsd.connect(s).transfer(edsdAddr, 1n), label).to.be.reverted;
         if (free > 0n) {
           const amt = 1n + (free * BigInt(int(1000))) / 1000n > free ? free : 1n + (free * BigInt(int(1000))) / 1000n;
-          if (paused.edsd) await expect(edsd.connect(s).transfer(to, amt), label).to.be.reverted;
-          else {
+          if (paused.edsd) await expect(edsd.connect(s).transfer(to, amt), label).to.be.revertedWithCustomError(edsd, "EnforcedPause");
+          else if (!canReceive(to)) {
+            await expect(edsd.connect(s).transfer(to, amt), label).to.be.revertedWithCustomError(edsd, "RecipientNotParticipant").withArgs(to);
+            counts.outsiderRefused++;
+          } else {
             await edsd.connect(s).transfer(to, amt);
             counts.transfer++;
           }
@@ -493,7 +554,7 @@ describe("Stateful / orders, fees and buybacks under every interleaving of settl
     for (const k of ["fund", "settle", "settleBlocked", "cancelMilestone", "cancelOrder", "pause", "fee", "redeemReq",
       "redeemSettle", "redeemReject", "transfer", "cancelWhilePaused", "rejectWhilePaused",
       "settleOnOldTerms", "feeToReserve", "buybackOpen", "buybackClose", "buybackCancel", "buybackBelowBound",
-      "periodCapRefused", "timePassed"]) {
+      "periodCapRefused", "timePassed", "admit", "remove", "opened", "outsiderRefused"]) {
       expect(total[k], k).to.be.greaterThan(0);
     }
     expect(total.settle).to.be.greaterThan(20);

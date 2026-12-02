@@ -22,16 +22,26 @@
 //              L1StandardBridge to the operator (the account that closes the buyback and pays the
 //              EDM), the close burns it for real (L2EDM supply falls, the sink stays empty), and
 //              L2EDM.reportBurned sends the new counter towards L1EDMBurnLedger;
-//            · the transfer recipient (a dev account with a key) bridges part of its free EDSD to
-//              L1EDSD on Ethereum; the withdrawal is left pending for the relayer (script/relay);
-//            · with one milestone still unsettled, the supplier tries to bridge its whole balance,
-//              locked part included, through the real L2StandardBridge: refused by EDSD.
+//            · USDvf open (and an L1EDSD in the section): the transfer recipient (a dev account with
+//              a key) bridges part of its free EDSD to L1EDSD on Ethereum; the withdrawal is left
+//              pending for the relayer (script/relay); with one milestone still unsettled, the
+//              supplier tries to bridge its whole balance, locked part included, through the real
+//              L2StandardBridge: refused by EDSD's lock;
+//            · USDvf closed: there is no L1EDSD; the recipient's bridge-out is simulated and must
+//              revert RecipientNotParticipant(L2StandardBridge): nothing goes to L1, nothing to relay.
 //            Without a bridge section the EDM is the fallback MockBridgedEDM (minted here, sunk).
+//   closed   the USDvf closed loop (decision D-30), read from chain (EDSD.transfersOpen()). While
+//   loop     closed, the signer, as EDSD's default admin, admits the supplier (before the order is
+//            funded), the transfer recipient and the off-ramp desk of the buyback as participants;
+//            first, the transfer to the not-yet-admitted recipient is shown to revert
+//            RecipientNotParticipant. Open: exactly the scenario above, nobody is admitted.
 //
-// Seven protections are shown live and asserted (summary.protections), eight with a bridge: each
-// is either a verdict recorded on-chain by a mined transaction, a revert of a call simulated
-// against the live state (eth_call; nothing is sent), or, for the fee terms, a mined settlement at
-// the old rate.
+// The protections are shown live and asserted (summary.protections): seven always; with USDvf open
+// and an L1EDSD in the bridge section one more (a locked balance bridged); with USDvf closed one
+// more (USDvf to an outsider) and, with a bridge section, another (USDvf bridged while closed).
+// So 7 / 8 open (no bridge / bridge), 8 / 9 closed. Each is a verdict recorded on-chain by a mined
+// transaction, a revert of a call simulated against the live state (eth_call; nothing is sent),
+// or, for the fee terms, a mined settlement at the old rate.
 const { ethers: E } = require("ethers");
 const B = require("../bridge/lib");
 const {
@@ -86,8 +96,17 @@ const PROTECTIONS = [
   "buyback beyond the period cap",
   "buyback closed below the price bound",
 ];
-// The protection added when the deployment has a bridge section.
+// The protection added when USDvf is open and the deployment has an L1EDSD to bridge to.
 const BRIDGE_PROTECTIONS = ["locked USDvf bridged to L1"];
+// The protections of the USDvf closed loop (D-30): always while closed, and with a bridge section.
+const CLOSED_PROTECTIONS = ["USDvf to an outsider (closed loop)"];
+const CLOSED_BRIDGE_PROTECTIONS = ["USDvf bridged to L1 while closed"];
+/// The protections a run must show, in order: transfersOpen (EDSD.transfersOpen()), hasBridge (a
+/// bridge section), edsdBridged (open and the section names an L1EDSD).
+function protectionsFor({ transfersOpen, hasBridge, edsdBridged }) {
+  if (transfersOpen) return [...PROTECTIONS, ...(edsdBridged ? BRIDGE_PROTECTIONS : [])];
+  return [...PROTECTIONS, ...CLOSED_PROTECTIONS, ...(hasBridge ? CLOSED_BRIDGE_PROTECTIONS : [])];
+}
 // How long the demo waits for the EDM deposit to arrive on L2 (devnet; default 10 minutes).
 const DEPOSIT_WAIT_MS = 600_000;
 
@@ -209,11 +228,20 @@ async function runDemo(hre, deployment, options = {}) {
   );
   // ERC-20 surface (+ mint for the mock, + the burn counters for L2EDM)
   const edm = await ethers.getContractAt(edmBridged ? "L2EDM" : "MockBridgedEDM", c.EDM);
+  // The USDvf closed loop (D-30), as the chain says now (not as the file says).
+  let transfersOpen;
+  try {
+    transfersOpen = await edsd.transfersOpen();
+  } catch (_) {
+    throw new Error(`the EDSD contract at ${c.EDSD} answers no transfersOpen(): it predates the closed loop (D-30) — deploy again`);
+  }
+  // USDvf crosses to L1EDSD only when it is open and the section names an L1EDSD.
+  const edsdBridged = Boolean(bridge && transfersOpen && E.isAddress(bridge.L1EDSD || ""));
   let l2Bridge = null;
   let l1Edm = null;
   if (bridge) {
-    if (!E.isAddress(bridge.l2StandardBridge || "") || !E.isAddress(bridge.L1EDSD || "")) {
-      throw new Error(`${addressFile}: its bridge section names no L2StandardBridge or L1EDSD — deploy again`);
+    if (!E.isAddress(bridge.l2StandardBridge || "")) {
+      throw new Error(`${addressFile}: its bridge section names no L2StandardBridge — deploy again`);
     }
     if ((await ethers.provider.getCode(bridge.l2StandardBridge)) === "0x") {
       throw new Error(`the L2StandardBridge ${bridge.l2StandardBridge} of ${addressFile} has no code on this chain`);
@@ -262,6 +290,15 @@ async function runDemo(hre, deployment, options = {}) {
   }
   if (!(await edsd.hasRole(await edsd.REDEEMER_ROLE(), deployer.address))) {
     throw new Error(`${deployer.address} is not a redeemer of USDvf`);
+  }
+  // Closed loop: the supplier, the transfer recipient and the off-ramp desk must be admitted as
+  // participants, which only EDSD's default admin can do.
+  if (!transfersOpen && !(await edsd.hasRole(await edsd.DEFAULT_ADMIN_ROLE(), deployer.address))) {
+    throw new Error(
+      `USDvf is closed (D-30) and ${deployer.address} is not the default admin of the EDSD contract ${c.EDSD}: the demo ` +
+        "admits the supplier, the transfer recipient and the off-ramp desk as participants, which only that admin can do. " +
+        "Run it with the key of the EDSD contract's admin (a deployment without ADMIN_ADDRESS), or open USDvf first (openTransfers())"
+    );
   }
   // The demo changes the fee rate and back, admits and approves attestors and revokes a record:
   // it needs the admin of FeeRouter, the network admin and the owner of both applications.
@@ -342,10 +379,13 @@ async function runDemo(hre, deployment, options = {}) {
   line(`  operator         ${deployer.address}  (signer #0, also application owner and redeemer)`);
   line(`  supplier         ${supplier.address}  (fresh random wallet, used for nothing else)`);
   line(`  producer         ${producer.address}  (fresh random wallet, owner of the demo device)`);
-  line(`  recipient        ${recipient}  (dev account #${RECIPIENT_INDEX}, receives a transfer${bridge ? " and bridges part of it to L1" : ""})`);
+  line(`  recipient        ${recipient}  (dev account #${RECIPIENT_INDEX}, receives a transfer${edsdBridged ? " and bridges part of it to L1" : ""})`);
+  line(`  USDvf            ${transfersOpen
+    ? "OPEN: any address may receive it"
+    : "CLOSED loop (D-30): only participants may receive it; the signer, as admin of the EDSD contract, admits the supplier, the recipient and the off-ramp desk"}`);
   if (bridge) {
     line(`  bridge           L2StandardBridge ${bridge.l2StandardBridge} ↔ L1StandardBridge ${bridge.l1StandardBridge} (L1 chain ${bridge.l1ChainId})`);
-    line(`                   USDvf → L1EDSD ${bridge.L1EDSD}; EDM ${edmBridged ? `= L2EDM, bridged from ${bridge.edm.l1Token}` : "not bridged in this deployment"}`);
+    line(`                   USDvf → ${edsdBridged ? `L1EDSD ${bridge.L1EDSD}` : transfersOpen ? "no L1EDSD in this deployment (USDvf is not bridged)" : "nothing: USDvf is closed, no L1EDSD"}; EDM ${edmBridged ? `= L2EDM, bridged from ${bridge.edm.l1Token}` : "not bridged in this deployment"}`);
   }
   line(`  treasury         ${treasury}`);
   line(`  order id         ${orderId}`);
@@ -368,7 +408,7 @@ async function runDemo(hre, deployment, options = {}) {
     edmOperator: await edm.balanceOf(deployer.address),
     edmTotalBurned: edmBridged ? await edm.totalBurned() : null,
     recipient: await edsd.balanceOf(recipient),
-    edsdEscrow: bridge ? await l2Bridge.deposits(c.EDSD, bridge.L1EDSD) : null,
+    edsdEscrow: edsdBridged ? await l2Bridge.deposits(c.EDSD, bridge.L1EDSD) : null,
     ettTotalMinted: await energyLedger.totalMinted(),
     ettTotalConsumed: await energyLedger.totalConsumed(),
     cleCount: await certificate.countOf(1),
@@ -418,7 +458,9 @@ async function runDemo(hre, deployment, options = {}) {
   // a mined transaction), "revert" (a call simulated against the live state) or "unchanged".
   const protections = [];
   const protection = (name, kind, ok, detail, extra = {}) => {
-    if (!PROTECTIONS.includes(name) && !BRIDGE_PROTECTIONS.includes(name)) throw new Error(`unknown protection: ${name}`);
+    if (![...PROTECTIONS, ...BRIDGE_PROTECTIONS, ...CLOSED_PROTECTIONS, ...CLOSED_BRIDGE_PROTECTIONS].includes(name)) {
+      throw new Error(`unknown protection: ${name}`);
+    }
     protections.push({ name, kind, ok: Boolean(ok), detail, ...extra });
     expect(`protection shown: ${name}`, ok, detail);
   };
@@ -449,8 +491,23 @@ async function runDemo(hre, deployment, options = {}) {
   // What the bridges did in this run (summary.bridge); the L2 transactions whose L2 → L1 message
   // the relayer must deliver are listed in bridgeInfo.toRelay.
   const bridgeInfo = bridge
-    ? { l1ChainId: bridge.l1ChainId, l2StandardBridge: bridge.l2StandardBridge, L1EDSD: bridge.L1EDSD, edmDeposit: null, edsdOut: null, lockedRefused: null, burn: null, toRelay: [] }
+    ? {
+      l1ChainId: bridge.l1ChainId, l2StandardBridge: bridge.l2StandardBridge, L1EDSD: bridge.L1EDSD ?? null, transfersOpen,
+      edmDeposit: null, edsdOut: null, lockedRefused: null, closedRefused: null, burn: null, toRelay: [],
+    }
     : null;
+  // The closed loop in this run (summary.closedLoop): who the signer admitted (or removed and
+  // admitted again), as EDSD's admin.
+  const closedLoop = { transfersOpen, admitted: [], removed: [] };
+  /// Closed loop: admit `who` as a USDvf participant (the signer is EDSD's admin), unless it is one.
+  const admitParticipant = async (who, label) => {
+    if (await edsd.isParticipant(who)) {
+      line(`   · ${label} ${who} is a USDvf participant already`);
+      return;
+    }
+    await send(`EDSD.admitParticipant(${who}) — ${label} (closed loop, D-30; by the admin of the EDSD contract)`, edsd.connect(deployer).admitParticipant(who));
+    closedLoop.admitted.push({ account: who, as: label });
+  };
 
   // ── 0. EDM for the buyback, from L1 ───────────────────────────────────────
   // Sent first so that it arrives on L2 while the rest of the demo runs.
@@ -567,6 +624,10 @@ async function runDemo(hre, deployment, options = {}) {
 
   // ── 4 ─────────────────────────────────────────────────────────────────────
   step("Fund the order: $100,000 minted as LOCKED USDvf in the supplier's wallet");
+  if (!transfersOpen) {
+    line("     USDvf is closed (D-30): the mint goes to the supplier, so the supplier is admitted first");
+    await admitParticipant(supplier.address, "the supplier");
+  }
   const paymentRef = id(`payment:SWIFT-MT103:${runTag}`);
   const termsAtStart = await feeRouter.feeTerms(corridorId, FEE_MILESTONE);
   await send(`fundOrder  paymentRef ${short(paymentRef)}`, settlement.fundOrder(orderId, paymentRef));
@@ -584,12 +645,14 @@ async function runDemo(hre, deployment, options = {}) {
   {
     const b = await showBalances("supplier", supplier.address);
     expect("supplier holds 100,000 USDvf, all locked, 0 free", b.total === ORDER_TOTAL && b.locked === ORDER_TOTAL && b.free === 0n);
+    // While closed the recipient is not a participant yet: the treasury (one) shows the lock alone.
+    const lockedTo = transfersOpen ? recipient : treasury;
     const reason = await mustRevert(
       "transfer of locked USDvf",
-      () => edsd.connect(supplier).transfer.staticCall(recipient, ethers.parseUnits("1", 6)),
+      () => edsd.connect(supplier).transfer.staticCall(lockedTo, ethers.parseUnits("1", 6)),
       known
     );
-    line(`     transfer of 1 locked USDvf (simulated, not sent) reverts: ${reason}`);
+    line(`     transfer of 1 locked USDvf to ${transfersOpen ? "the recipient" : "the treasury (a participant)"} (simulated, not sent) reverts: ${reason}`);
   }
   await send(`send ${ethers.formatEther(GAS_FUNDS)} ETH to the supplier for gas (used in step 9)`, deployer.sendTransaction({ to: supplier.address, value: GAS_FUNDS }));
 
@@ -736,9 +799,9 @@ async function runDemo(hre, deployment, options = {}) {
       { fixedRateBps: Number(fixedTerms.rateBps), changedRateBps: changedRate, fee: results.CUSTOMS ? results.CUSTOMS.fee.toString() : null, txHash: customsTx });
   }
 
-  step(bridge ? "Settle ARRIVAL_QA (two attestors, two organisations)" : "Settle ARRIVAL_QA (two attestors, two organisations) and DELIVERY");
+  step(edsdBridged ? "Settle ARRIVAL_QA (two attestors, two organisations)" : "Settle ARRIVAL_QA (two attestors, two organisations) and DELIVERY");
   await settleMilestone("ARRIVAL_QA");
-  if (bridge) {
+  if (edsdBridged) {
     step("DELIVERY is still unsettled: the supplier tries to bridge its LOCKED USDvf to Ethereum (must be refused)");
     const b = await balances(supplier.address);
     line(`     supplier: ${usd(b.free)} USDvf free (released tranches), ${usd(b.locked)} USDvf locked (the DELIVERY tranche)`);
@@ -796,8 +859,52 @@ async function runDemo(hre, deployment, options = {}) {
   // ── 8 ─────────────────────────────────────────────────────────────────────
   step("Free USDvf is an ordinary ERC-20: transfer part, redeem the rest");
   const freeAfterSettlement = (await balances(supplier.address)).free;
+  if (!transfersOpen) {
+    // The closed loop: the recipient is an outsider until the admin admits it.
+    line(`   USDvf is closed (D-30): the recipient ${recipient} must be a participant to receive it`);
+    if (await edsd.isParticipant(recipient)) {
+      // An earlier run admitted it: removed (and admitted again below) so the refusal can be shown.
+      await send(`EDSD.removeParticipant(${recipient}) — admitted by an earlier run; removed to show the refusal (by the admin of the EDSD contract)`,
+        edsd.connect(deployer).removeParticipant(recipient));
+      closedLoop.removed.push({ account: recipient, as: "the transfer recipient" });
+    }
+    const reason = await mustRevert(
+      "transfer to an outsider while closed",
+      () => edsd.connect(supplier).transfer.staticCall(recipient, TRANSFER_AMOUNT),
+      known
+    );
+    line(`     supplier → recipient, ${usd(TRANSFER_AMOUNT)} free USDvf, recipient not a participant (simulated, not sent) reverts: ${reason}`);
+    const expected = `RecipientNotParticipant(${recipient})`;
+    protection("USDvf to an outsider (closed loop)", "revert", reason === expected && !(await edsd.isParticipant(recipient)),
+      `expected ${expected}, got ${reason}`, { revert: reason, from: supplier.address, to: recipient, amount: TRANSFER_AMOUNT.toString() });
+    await admitParticipant(recipient, "the transfer recipient");
+  }
   await send(`supplier transfers ${usd(TRANSFER_AMOUNT)} USDvf to ${recipient}`, edsd.connect(supplier).transfer(recipient, TRANSFER_AMOUNT));
-  if (bridge) {
+  if (bridge && !transfersOpen) {
+    // No L1EDSD while closed; the L2StandardBridge (a predeploy) can never be a participant, so
+    // its pull of the recipient's USDvf reverts: nothing reaches L1, nothing to relay.
+    line(`   The recipient tries to bridge ${usd(BRIDGE_OUT_AMOUNT)} of its free USDvf to Ethereum while USDvf is closed (must be refused)`);
+    await send(`send ${ethers.formatEther(GAS_FUNDS)} ETH to the recipient for gas`, deployer.sendTransaction({ to: recipient, value: GAS_FUNDS }));
+    // The allowance is given, so the only thing that can stop the bridge's pull is the closed loop.
+    await send(`recipient approves the L2StandardBridge for ${usd(BRIDGE_OUT_AMOUNT)} USDvf`, edsd.connect(recipientWallet).approve(bridge.l2StandardBridge, BRIDGE_OUT_AMOUNT));
+    const recipientBefore = await edsd.balanceOf(recipient);
+    const bridgeHeldBefore = await edsd.balanceOf(bridge.l2StandardBridge);
+    const reason = await mustRevert(
+      "bridging USDvf while closed",
+      () => l2Bridge.connect(recipientWallet).bridgeERC20To.staticCall(c.EDSD, E.ZeroAddress, recipient, BRIDGE_OUT_AMOUNT, B.BRIDGE_GAS_LIMIT, "0x"),
+      known
+    );
+    line(`     L2StandardBridge.bridgeERC20To(USDvf, ${usd(BRIDGE_OUT_AMOUNT)} USDvf; no L1EDSD exists) from the recipient (simulated, not sent) reverts:`);
+    line(`       ${reason}`);
+    const expected = `RecipientNotParticipant(${E.getAddress(bridge.l2StandardBridge)})`;
+    const unchanged = (await edsd.balanceOf(recipient)) === recipientBefore && (await edsd.balanceOf(bridge.l2StandardBridge)) === bridgeHeldBefore;
+    bridgeInfo.closedRefused = {
+      from: recipient, amount: u(BRIDGE_OUT_AMOUNT), bridge: bridge.l2StandardBridge, revert: reason, balancesUnchanged: unchanged,
+    };
+    protection("USDvf bridged to L1 while closed", "revert", reason === expected && unchanged,
+      `expected ${expected} with nothing moved, got ${reason}`, { revert: reason, from: recipient, bridge: bridge.l2StandardBridge, amount: BRIDGE_OUT_AMOUNT.toString() });
+  }
+  if (edsdBridged) {
     // Free EDSD crosses to Ethereum: escrowed by the L2StandardBridge, minted as L1EDSD on L1 once
     // the withdrawal is proven and finalized there (the relayer's job; this demo leaves it pending).
     line(`   The recipient (dev account #${RECIPIENT_INDEX}) bridges ${usd(BRIDGE_OUT_AMOUNT)} of its free USDvf to L1EDSD on Ethereum`);
@@ -1017,6 +1124,10 @@ async function runDemo(hre, deployment, options = {}) {
   const buybackRef = id(`buyback:${runTag}`);
   const purchaseRef = id(`purchase:${runTag}`);
   line(`     reserve holds ${usd(await edsd.balanceOf(c.BurnReserve))} USDvf (+${usd(feesToReserve)} from this order's fees)`);
+  if (!transfersOpen) {
+    line("     USDvf is closed (D-30): the buyback sends the USDvf to the off-ramp desk, so the desk is admitted first");
+    await admitParticipant(offRamp, "the off-ramp desk of the buyback");
+  }
   await send(`openBuyback ${usd(feesToReserve)} USDvf → off-ramp ${offRamp}`, reserve.openBuyback(feesToReserve, offRamp, buybackRef));
   const buybackId = await reserve.buybackCount();
   {
@@ -1224,7 +1335,7 @@ async function runDemo(hre, deployment, options = {}) {
     edmOperator: await edm.balanceOf(deployer.address),
     edmSink: await reserve.burnedBalance(),
     edmTotalBurned: edmBridged ? await edm.totalBurned() : null,
-    edsdEscrow: bridge ? await l2Bridge.deposits(c.EDSD, bridge.L1EDSD) : null,
+    edsdEscrow: edsdBridged ? await l2Bridge.deposits(c.EDSD, bridge.L1EDSD) : null,
     ettProducer: await energyLedger.balanceOf(producer.address),
     ettMintedProducer: await energyLedger.mintedOf(producer.address),
     ettConsumedProducer: await energyLedger.consumedOf(producer.address),
@@ -1251,7 +1362,7 @@ async function runDemo(hre, deployment, options = {}) {
   const supplyDelta = after.totalSupply - before.totalSupply;
   const edmBurnedDelta = after.edmBurned - before.edmBurned;
   line(`   supplier        ${col(usd(after.supplier.total), 13)} USDvf  (received net ${usd(sumNet)}, transferred ${usd(TRANSFER_AMOUNT)}, redeemed ${usd(redeemAmount)})`);
-  line(`   recipient       ${col(usd(after.recipient), 13)} USDvf${bridge ? `  (${usd(BRIDGE_OUT_AMOUNT)} bridged to L1EDSD, escrowed by the L2StandardBridge: ${usd(after.edsdEscrow)} USDvf in all)` : ""}`);
+  line(`   recipient       ${col(usd(after.recipient), 13)} USDvf${edsdBridged ? `  (${usd(BRIDGE_OUT_AMOUNT)} bridged to L1EDSD, escrowed by the L2StandardBridge: ${usd(after.edsdEscrow)} USDvf in all)` : ""}`);
   line(`   treasury        ${col(usd(after.treasury), 13)} USDvf  (+${usd(treasuryDelta)} in this run)`);
   line(`   burn reserve    ${col(usd(after.burnReserve), 13)} USDvf  (+${usd(burnDelta)} fees in this run, −${usd(feesToReserve)} taken out by buyback #${buybackId})`);
   line(`   off-ramp        ${col(usd(after.offRamp), 13)} USDvf  (the buyback's USDvf, to be redeemed off-chain)`);
@@ -1287,15 +1398,15 @@ async function runDemo(hre, deployment, options = {}) {
   assertThat(`every milestone paid the fee fixed at funding (${(Number(fixedTerms.rateBps) / 100).toFixed(2)}%), also the one settled while the router said otherwise`,
     MILESTONES.every((m) => results[m.name].fee === (results[m.name].gross * BigInt(fixedTerms.rateBps)) / 10_000n));
   assertThat("four distinct uniqueness keys from ONE bill of lading (fact + purpose)", new Set(MILESTONES.map((m) => results[m.name].uniquenessKey)).size === 4);
-  const bridgedOut = bridge ? BRIDGE_OUT_AMOUNT : 0n;
-  assertThat(`supplier ends with 0 USDvf; the recipient gained the transfer${bridge ? ` less the ${usd(BRIDGE_OUT_AMOUNT)} USDvf it bridged to L1` : ""}`,
+  const bridgedOut = edsdBridged ? BRIDGE_OUT_AMOUNT : 0n;
+  assertThat(`supplier ends with 0 USDvf; the recipient gained the transfer${edsdBridged ? ` less the ${usd(BRIDGE_OUT_AMOUNT)} USDvf it bridged to L1` : ""}`,
     after.supplier.total === 0n && after.recipient - before.recipient === TRANSFER_AMOUNT - bridgedOut,
     `supplier ${after.supplier.total}, recipient +${after.recipient - before.recipient}`);
   assertThat("total supply changed by minted − redeemed", supplyDelta === ORDER_TOTAL - redeemAmount, `${supplyDelta} vs ${ORDER_TOTAL - redeemAmount}`);
   assertThat("exactly 4 receipts were added", (await settlement.receiptCount()) - before.receiptCount === 4n);
   assertThat("exactly 6 PoV records were added (4 milestones + 1 meter window + 1 serial binding)", (await gate.recordCount()) - before.recordCount === 6n);
   assertThat("five rejected claims were recorded on-chain and moved nothing", rejected.length === 5 && rejected.every((r) => r.outcome !== "PASS"));
-  const expectedProtections = bridge ? [...PROTECTIONS, ...BRIDGE_PROTECTIONS] : PROTECTIONS;
+  const expectedProtections = protectionsFor({ transfersOpen, hasBridge: Boolean(bridge), edsdBridged });
   assertThat(`all ${expectedProtections.length} protections were shown live: ${expectedProtections.join("; ")}`,
     protections.length === expectedProtections.length &&
       expectedProtections.every((name) => protections.filter((p) => p.name === name).length === 1 && protections.find((p) => p.name === name).ok),
@@ -1358,7 +1469,17 @@ async function runDemo(hre, deployment, options = {}) {
     assertThat("L2EDM.reportBurned sent the new totalBurned towards L1EDMBurnLedger (pending for the relayer)",
       bb.report.reported !== null && bb.report.reported.raw === after.edmTotalBurned.toString() && bb.report.lastReportedBurned.raw === after.edmTotalBurned.toString());
   }
-  if (bridge) {
+  if (!transfersOpen) {
+    assertThat("closed loop: the supplier, the recipient and the off-ramp desk are participants; the transfer reached the recipient only after it was admitted",
+      (await edsd.isParticipant(supplier.address)) && (await edsd.isParticipant(recipient)) && (await edsd.isParticipant(offRamp)) &&
+        !(await edsd.transfersOpen()) && protections.some((p) => p.name === "USDvf to an outsider (closed loop)" && p.ok));
+  }
+  if (bridge && !transfersOpen) {
+    assertThat("USDvf cannot leave EDMA L2 while closed: the L2StandardBridge's pull is refused, nothing escrowed, nothing to relay for USDvf",
+      bridgeInfo.closedRefused !== null && bridgeInfo.closedRefused.balancesUnchanged && bridgeInfo.edsdOut === null &&
+        !bridgeInfo.toRelay.some((x) => /USDvf/.test(x.what)) && protections.some((p) => p.name === "USDvf bridged to L1 while closed" && p.ok));
+  }
+  if (edsdBridged) {
     assertThat(`${usd(BRIDGE_OUT_AMOUNT)} USDvf bridged to L1EDSD: escrowed by the L2StandardBridge, withdrawal pending for the relayer`,
       bridgeInfo.edsdOut !== null && after.edsdEscrow - before.edsdEscrow === BRIDGE_OUT_AMOUNT && bridgeInfo.edsdOut.initiatedEvent);
     assertThat("a LOCKED balance cannot be bridged: the real L2StandardBridge's pull of the supplier's USDvf is refused by the lock",
@@ -1434,6 +1555,8 @@ async function runDemo(hre, deployment, options = {}) {
     export: exportInfo,
     // null without a bridge section in the deployment
     bridge: bridgeInfo,
+    // the USDvf closed loop (D-30): transfersOpen as read from chain, and who this run admitted
+    closedLoop,
     balances: {
       supplier: u(after.supplier.total), supplierLocked: u(after.supplier.locked), recipient: u(after.recipient),
       treasury: u(after.treasury), treasuryDelta: u(treasuryDelta), burnReserve: u(after.burnReserve), burnReserveDelta: u(burnDelta),
@@ -1456,5 +1579,6 @@ async function runDemo(hre, deployment, options = {}) {
 
 module.exports = {
   runDemo, describeRevert, ORDER_TOTAL, TRANSFER_AMOUNT, WINDOW_KWH, EDM_BOUGHT, MILESTONES, PROTECTIONS, BRIDGE_PROTECTIONS,
+  CLOSED_PROTECTIONS, CLOSED_BRIDGE_PROTECTIONS, protectionsFor,
   RECIPIENT_INDEX, BRIDGE_OUT_AMOUNT,
 };

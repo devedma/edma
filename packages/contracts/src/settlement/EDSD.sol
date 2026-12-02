@@ -26,6 +26,10 @@ import {PermanentAdmin} from "./PermanentAdmin.sol";
 ///         The contract makes no external calls except an optional `view` (STATICCALL) to the
 ///         holder verifier, so there is no reentrancy surface.
 ///
+///         Closed-loop invariants (D-30), while `transfersOpen` is false:
+///           - an address that never was a participant holds no EDSD (it can receive nothing)
+///           - no OP Stack predeploy (the L2StandardBridge among them) ever holds EDSD
+///
 ///         Administration (decision D-17: multisig + pause, no upgradeability). There is exactly
 ///         one default admin; it changes hands in two steps with a delay (OpenZeppelin
 ///         AccessControlDefaultAdminRules: `beginDefaultAdminTransfer`, wait `defaultAdminDelay`,
@@ -75,6 +79,18 @@ import {PermanentAdmin} from "./PermanentAdmin.sol";
 ///         again (`ControllerRetired`). The settlement contract was not told that its lock was
 ///         burned; giving it the role back would let it act on locks it no longer owns.
 ///         There is no admin release: free EDSD comes only from a controller's `release`.
+///
+///         Closed loop (decision D-30; see IEDSD). Deployed closed: until the default admin calls
+///         the one-way `openTransfers`, `_update` refuses any movement whose RECIPIENT is not a
+///         participant (`RecipientNotParticipant`). The check sits in `_update`, so it covers
+///         `transfer`, `transferFrom`, the fees of `release`, the mint of `mintLocked` and every
+///         pull by another contract. It skips burns (to == 0) and the redemption escrow
+///         (to == this contract, allowed by `_move` only while `requestRedemption` runs). The
+///         return of `rejectRedemption` calls `_move` directly and is not checked either: escrowed
+///         EDSD always goes back to the holder who sent it, admitted or not. The sender is never
+///         checked, so removing a participant only stops it receiving: it can still release,
+///         redeem and pay participants. The OP Stack predeploys can never be admitted, so while
+///         closed nothing reaches the L2StandardBridge.
 contract EDSD is ERC20, PermanentAdmin, Pausable, IEDSD {
     // ─── Roles ──────────────────────────────────────────────────────────────────
     /// @notice May call `mintLocked`, and `release` and `reclaim` on the locks it minted itself
@@ -118,7 +134,17 @@ contract EDSD is ERC20, PermanentAdmin, Pausable, IEDSD {
     /// @dev True only while `requestRedemption` moves EDSD into escrow.
     bool private _escrowing;
     /// @inheritdoc IEDSD
+    /// @dev Packed with `_escrowing`. False at deployment; set once by `openTransfers`, never cleared.
+    bool public transfersOpen;
+    /// @inheritdoc IEDSD
     uint256 public redemptionCount;
+    /// @dev Accounts that may receive EDSD while `transfersOpen` is false (D-30).
+    mapping(address account => bool) private _participant;
+
+    /// @dev The OP Stack predeploy range on L2 (L2StandardBridge, L2CrossDomainMessenger,
+    ///      L2ToL1MessagePasser, fee vaults, …): 0x4200…0000 to 0x4200…07ff. Never a participant.
+    uint160 private constant PREDEPLOY_FIRST = uint160(0x4200000000000000000000000000000000000000);
+    uint160 private constant PREDEPLOY_LAST = PREDEPLOY_FIRST + 0x7ff;
 
     /// @param admin      The default admin (grants the other roles, sets the verifier, unpauses).
     ///                   Must be non-zero (reverts AccessControlInvalidDefaultAdmin).
@@ -335,6 +361,61 @@ contract EDSD is ERC20, PermanentAdmin, Pausable, IEDSD {
         emit HolderVerifierSet(verifier);
     }
 
+    // ─── Closed loop (D-30) ─────────────────────────────────────────────────────
+
+    /// @inheritdoc IEDSD
+    function admitParticipant(address account) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        _admit(account);
+    }
+
+    /// @inheritdoc IEDSD
+    function admitParticipants(address[] calldata accounts) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        for (uint256 i = 0; i < accounts.length; ++i) {
+            _admit(accounts[i]);
+        }
+    }
+
+    /// @inheritdoc IEDSD
+    function removeParticipant(address account) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        _remove(account);
+    }
+
+    /// @inheritdoc IEDSD
+    function removeParticipants(address[] calldata accounts) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        for (uint256 i = 0; i < accounts.length; ++i) {
+            _remove(accounts[i]);
+        }
+    }
+
+    /// @inheritdoc IEDSD
+    /// @dev Works while paused (it moves nothing). There is deliberately no way to close again.
+    function openTransfers() external onlyRole(DEFAULT_ADMIN_ROLE) {
+        if (transfersOpen) revert TransfersAlreadyOpen();
+        transfersOpen = true;
+        emit TransfersOpened(msg.sender);
+    }
+
+    /// @inheritdoc IEDSD
+    function isParticipant(address account) external view returns (bool) {
+        return _participant[account];
+    }
+
+    function _admit(address account) private {
+        uint160 a = uint160(account);
+        if (account == address(0) || account == address(this) || (a >= PREDEPLOY_FIRST && a <= PREDEPLOY_LAST)) {
+            revert ParticipantNotAllowed(account);
+        }
+        if (_participant[account]) return;
+        _participant[account] = true;
+        emit ParticipantSet(account, true);
+    }
+
+    function _remove(address account) private {
+        if (!_participant[account]) return;
+        _participant[account] = false;
+        emit ParticipantSet(account, false);
+    }
+
     // ─── Emergency pause ────────────────────────────────────────────────────────
 
     /// @inheritdoc IEDSD
@@ -398,14 +479,21 @@ contract EDSD is ERC20, PermanentAdmin, Pausable, IEDSD {
     // ─── Transfer rule ──────────────────────────────────────────────────────────
 
     /// @dev The one function every transfer, `transferFrom`, mint and burn of ERC20 goes through:
-    ///      nothing moves while the token is paused.
+    ///      nothing moves while the token is paused, and while the token is closed (D-30) nothing
+    ///      reaches an address that is not a participant. Burns (to == 0) and the redemption
+    ///      escrow (to == this contract; `_move` admits it only during `requestRedemption`) are
+    ///      not subject to the participant rule. The sender is never checked.
     function _update(address from, address to, uint256 value) internal override {
         _requireNotPaused();
+        if (!transfersOpen && to != address(0) && to != address(this) && !_participant[to]) {
+            revert RecipientNotParticipant(to);
+        }
         _move(from, to, value);
     }
 
-    /// @dev `_update` without the pause check. Called directly only by `_reclaim` (`reclaim`,
-    ///      `reclaimFor`) and `rejectRedemption`, the movements that stay possible while paused.
+    /// @dev `_update` without the pause check and without the participant rule. Called directly
+    ///      only by `_reclaim` (`reclaim`, `reclaimFor`: a burn) and `rejectRedemption` (back to the
+    ///      holder who sent it), the movements that stay possible while paused.
     ///
     ///      Every debit (transfer, transferFrom, burn) must leave the sender's balance at or
     ///      above its locked amount. Mints (from == 0) are unaffected. With nothing locked the

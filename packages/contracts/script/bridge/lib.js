@@ -4,7 +4,9 @@
 //   bridgeRefusals(facts)            the safety rails: why a deployment on a public network is refused
 //   standInL1EdmAllowed(l1, l2, f)   may a stand-in L1 EDM be deployed on this L1?
 //   deployL1EDSD(hre, options)       L1EDSD on Ethereum (Part A): deployer first admin, guardian
-//                                    granted, hand-over to the admin started; checked (checkL1EDSD)
+//                                    granted, hand-over to the admin started; checked (checkL1EDSD).
+//                                    Refused while USDvf is closed (D-30: EDSD.transfersOpen() false)
+//   edsdTransfersOpen(provider, a)   EDSD.transfersOpen() of the L2 token (throws if it has none)
 //   deployEdmBridge(hre, options)    L1EDMBurnLedger on Ethereum + L2EDM on EDMA L2 (Part B), wired
 //   optionsFromEnv(hre, env)         the options of both, from environment variables
 //
@@ -243,7 +245,25 @@ async function checkL1EDSD(token, x) {
   return checks;
 }
 
+/// EDSD.transfersOpen() of the L2 token at `edsd` (decision D-30: USDvf is deployed closed and
+/// opened once, for good, by its admin). Throws when the token answers no transfersOpen().
+async function edsdTransfersOpen(l2Provider, edsd) {
+  const token = new E.Contract(edsd, ["function transfersOpen() view returns (bool)"], l2Provider);
+  try {
+    return await token.transfersOpen();
+  } catch (error) {
+    throw new Error(
+      `the L2 token ${edsd} answers no transfersOpen(): it is not USDvf as decided in D-30 (closed loop) ` +
+        `(${String(error?.shortMessage || error?.message || error).split("\n")[0]})`
+    );
+  }
+}
+
 /// Part A. Deploys L1EDSD on Ethereum and verifies it against both chains.
+///
+/// Refused while USDvf is closed (decision D-30): a closed USDvf can never reach the
+/// L2StandardBridge, so an L1EDSD would be a token nothing can mint. The admin opens it first
+/// (EDSD.openTransfers(), one-way), then this runs.
 ///
 /// As the main deployment (script/lib/deploy.js) does for every L2 contract: L1EDSD is deployed
 /// with the L1 DEPLOYER as its first default admin, the deployer grants PAUSER_ROLE to the
@@ -288,6 +308,12 @@ async function deployL1EDSD(hre, o) {
   const edsd = await expectToken(o.l2Provider, o.edsd, "USDvf (L2)", 6);
   for (const [iface, label] of [[IFACE_OPTIMISM_MINTABLE, "IOptimismMintableERC20"], [IFACE_LEGACY_MINTABLE, "ILegacyMintableERC20"]]) {
     if (await supports(edsd, iface)) throw new Error(`the L2 token ${o.edsd} claims ${label}: the L2 bridge would burn it instead of escrowing it. This is not USDvf`);
+  }
+  if (!(await edsdTransfersOpen(o.l2Provider, o.edsd))) {
+    throw new Error(
+      `refusing to deploy L1EDSD on L1 chain ${b.l1ChainId}: USDvf is closed (D-30): the admin must call openTransfers() first ` +
+        `(the EDSD contract ${o.edsd} on L2 chain ${b.l2ChainId}: transfersOpen() is false, so nothing could ever be bridged to an L1EDSD)`
+    );
   }
   const name = o.name || DEFAULT_L1_EDSD_NAME;
   const symbol = o.symbol || DEFAULT_L1_EDSD_SYMBOL;
@@ -508,5 +534,5 @@ module.exports = {
   BRIDGE_GAS_LIMIT, DEPOSIT_GAS_LIMIT, BURN_REPORT_GAS_LIMIT, DEFAULT_L1_EDSD_NAME, DEFAULT_L1_EDSD_SYMBOL,
   IFACE_OPTIMISM_MINTABLE, IFACE_LEGACY_MINTABLE, IFACE_ERC165, BRIDGE_ABI, TOKEN_ABI,
   devWallet, addressOption, isLocalPair, standInL1EdmAllowed, bridgeRefusals, checkBridges, supports, hasBurnSelector,
-  checkL1EDSD, failIfAny, deployL1EDSD, deployEdmBridge, optionsFromEnv, edsdFromDeployment, writeOut,
+  checkL1EDSD, failIfAny, deployL1EDSD, edsdTransfersOpen, deployEdmBridge, optionsFromEnv, edsdFromDeployment, writeOut,
 };

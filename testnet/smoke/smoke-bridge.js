@@ -2,10 +2,16 @@
 //   node smoke-bridge.js out    J: stand-in EDM deposited L1→L2 to the operator; EDSD from the
 //                                  supplier into the BurnReserve; a buyback opened and closed: the
 //                                  EDM is burned IN SUPPLY (BurnReserve's EDM is L2EDM)
-//                               I: the supplier sends EDSD L2→L1 through the L2StandardBridge
-//                                  (the withdrawal is then relayed by script/relay, source edsd-bridge)
-//   node smoke-bridge.js back   I: after the relay, L1EDSD is in the supplier's L1 wallet and backed
-//                                  by the L2 escrow; part of it goes back L1→L2 and arrives as EDSD
+//                               I: USDvf open (EDSD_TRANSFERS=open): the supplier sends EDSD L2→L1
+//                                  through the L2StandardBridge (the withdrawal is then relayed by
+//                                  script/relay, source edsd-bridge);
+//                                  USDvf closed (the default, decision D-30): there is no L1EDSD;
+//                                  the same bridge-out, simulated, must revert
+//                                  RecipientNotParticipant(L2StandardBridge) — nothing to relay
+//   node smoke-bridge.js back   I: (open only) after the relay, L1EDSD is in the supplier's L1 wallet
+//                                  and backed by the L2 escrow; part of it goes back L1→L2 and
+//                                  arrives as EDSD. Closed: nothing to do, says so
+// The mode is read from chain (EDSD.transfersOpen()) and must agree with the deployment file.
 // Writes /run/smoke/bridge.json (merged across both phases).
 const fs = require("fs");
 const { ethers, context, send, waitFor, readJson, writeJson, eventsOf, PREDEPLOYS } = require("./lib");
@@ -17,6 +23,11 @@ const ERC20 = [
   "function approve(address, uint256) returns (bool)",
   "function transfer(address, uint256) returns (bool)",
   "function lockedOf(address) view returns (uint256)",
+];
+const CLOSED_LOOP = [
+  "function transfersOpen() view returns (bool)",
+  "function isParticipant(address) view returns (bool)",
+  "error RecipientNotParticipant(address account)",
 ];
 const L2EDM = [...ERC20, "function totalBurned() view returns (uint256)", "function lastReportedBurned() view returns (uint256)", "function BURN_LEDGER() view returns (address)"];
 const BRIDGE = [
@@ -90,9 +101,30 @@ async function phaseOut(c, d, b, out) {
   };
   console.log(`     ✓ ${ethers.formatUnits(ev.args.edmBurned, 18)} EDM burned in supply; L2EDM.totalBurned ${ethers.formatUnits(out.buyback.totalBurned, 18)} (reported so far: ${ethers.formatUnits(out.buyback.lastReportedBurned, 18)}); the keeper reports it`);
 
-  console.log("[I1] USDvf L2→L1: the supplier bridges 100 USDvf to its own L1 address (L2StandardBridge.bridgeERC20To)");
   const l2Bridge = new ethers.Contract(PREDEPLOYS.L2StandardBridge, BRIDGE, supplierL2);
   const amt = ethers.parseUnits("100", 6);
+  if (!(await transfersOpen(c, d))) {
+    console.log("[I1] USDvf is CLOSED (D-30): no L1EDSD; a bridge-out of 100 USDvf must revert RecipientNotParticipant(L2StandardBridge)");
+    if (b.l1Edsd && b.l1Edsd.address) throw new Error(`USDvf is closed but bridge-addresses.json names an L1EDSD ${b.l1Edsd.address}`);
+    const loop = new ethers.Contract(d.contracts.EDSD, CLOSED_LOOP, c.l2);
+    if (await loop.isParticipant(l2Bridge.target)) throw new Error("the L2StandardBridge is a USDvf participant: the token must refuse it");
+    // With the allowance given, the only thing that can stop the bridge's pull is the closed loop.
+    await send("approve L2StandardBridge for 100 USDvf", edsd.approve(l2Bridge.target, amt));
+    const before = await edsd.balanceOf(supplier);
+    let revert = null;
+    try {
+      await l2Bridge.bridgeERC20To.staticCall(d.contracts.EDSD, ethers.ZeroAddress, supplier, amt, GAS_TO_L1, "0x");
+    } catch (e) {
+      revert = decodeRevert(e, loop.interface);
+    }
+    const expected = `RecipientNotParticipant(${ethers.getAddress(PREDEPLOYS.L2StandardBridge)})`;
+    if (revert !== expected) throw new Error(`the bridge-out of closed USDvf ${revert === null ? "did NOT revert" : `reverted ${revert}`}; expected ${expected}`);
+    if ((await edsd.balanceOf(supplier)) !== before) throw new Error("the supplier's USDvf balance changed");
+    out.edsdOut = { closed: true, simulated: true, amount: amt, revert, l2Escrow: await l2Bridge.deposits(d.contracts.EDSD, ethers.ZeroAddress) };
+    console.log(`     ✓ refused (simulated, not sent): ${revert}; nothing to relay for USDvf`);
+    return;
+  }
+  console.log("[I1] USDvf L2→L1: the supplier bridges 100 USDvf to its own L1 address (L2StandardBridge.bridgeERC20To)");
   await send("approve L2StandardBridge for 100 USDvf", edsd.approve(l2Bridge.target, amt));
   const w = await send("bridgeERC20To(USDvf → L1EDSD, 100)", l2Bridge.bridgeERC20To(d.contracts.EDSD, b.l1Edsd.address, supplier, amt, GAS_TO_L1, "0x"));
   out.edsdOut = { l2Tx: w.hash, l2Gas: w.gasUsed, amount: amt, escrow: await l2Bridge.deposits(d.contracts.EDSD, b.l1Edsd.address) };
@@ -100,6 +132,11 @@ async function phaseOut(c, d, b, out) {
 }
 
 async function phaseBack(c, d, b, out) {
+  if (!(await transfersOpen(c, d))) {
+    console.log("[I2/I3] USDvf is CLOSED (D-30): no L1EDSD, nothing was bridged out — nothing to bring back");
+    if (!out.edsdOut || out.edsdOut.closed !== true) throw new Error("phase out did not record the refused bridge-out of closed USDvf");
+    return;
+  }
   const supplier = c.address("TEST_SUPPLIER");
   const supplierL1 = c.wallet("TEST_SUPPLIER", c.l1);
   const l1Edsd = new ethers.Contract(b.l1Edsd.address, ERC20, supplierL1);
@@ -124,6 +161,28 @@ async function phaseBack(c, d, b, out) {
   console.log(`     ✓ 40 USDvf back on L2 after ${out.edsdBack.seconds} s; L1EDSD supply ${ethers.formatUnits(supply, 6)} = L2 escrow ${ethers.formatUnits(escrow, 6)}`);
 }
 
+/// EDSD.transfersOpen() on chain; it must agree with the deployment file (closedLoop, D-30).
+async function transfersOpen(c, d) {
+  const open = await new ethers.Contract(d.contracts.EDSD, CLOSED_LOOP, c.l2).transfersOpen();
+  const recorded = d.closedLoop ? d.closedLoop.transfersOpen : undefined;
+  if (open !== recorded) throw new Error(`USDvf transfersOpen() is ${open} on chain, the deployment file records ${JSON.stringify(d.closedLoop)}`);
+  return open;
+}
+
+/// "ErrorName(args)" of a failed eth_call, decoded with `iface`.
+function decodeRevert(e, iface) {
+  const inMessage = /return data: (0x[0-9a-fA-F]+)/.exec(String(e?.message || ""));
+  const data = [e?.data, e?.data?.data, e?.error?.data, e?.info?.error?.data, inMessage && inMessage[1]]
+    .find((x) => typeof x === "string" && x.startsWith("0x") && x.length >= 10);
+  if (!data) return String(e?.shortMessage || e?.message || e).split("\n")[0];
+  try {
+    const parsed = iface.parseError(data);
+    return `${parsed.name}(${parsed.args.join(", ")})`;
+  } catch (_) {
+    return `revert data ${data.slice(0, 74)}`;
+  }
+}
+
 async function main() {
   const phase = process.argv[2];
   if (!["out", "back"].includes(phase)) throw new Error("usage: smoke-bridge.js out|back");
@@ -133,7 +192,7 @@ async function main() {
   const out = fs.existsSync(OUT) ? readJson(OUT) : {};
   if (phase === "out") await phaseOut(c, d, b, out);
   else {
-    out.edsdOut.amount = BigInt(out.edsdOut.amount);
+    if (out.edsdOut) out.edsdOut.amount = BigInt(out.edsdOut.amount);
     await phaseBack(c, d, b, out);
   }
   writeJson(OUT, out);

@@ -726,6 +726,221 @@ describe("SDK EdmaClient: trade settlement, EDSD and fees", function () {
     });
   });
 
+  describe("closed loop of USDvf (D-30): participants, transfersOpen, canReceive", function () {
+    const ORDER = id("PO-sdk-closed");
+    const PREDEPLOY_LAST = "0x42000000000000000000000000000000000007fF";
+    const AFTER_PREDEPLOYS = "0x4200000000000000000000000000000000000800";
+
+    it("views: transfersOpen, isParticipant, canReceive and closedLoopState equal the contract's", async function () {
+      expect(await reader.transfersOpen()).to.equal(false);
+      expect(await reader.transfersOpen()).to.equal(await f.edsd.transfersOpen());
+      for (const who of [f.supplier, f.supplier2, f.recipient, f.treasury, f.burnReserve, f.stranger, f.operator, f.attacker]) {
+        const onChain = await f.edsd.isParticipant(who.address);
+        expect(await reader.isParticipant(who.address)).to.equal(onChain);
+        expect(await reader.canReceive(who.address)).to.equal(onChain); // closed: canReceive = isParticipant
+      }
+      expect(await reader.isParticipant(f.supplier.address)).to.equal(true);
+      expect(await reader.isParticipant(f.stranger.address)).to.equal(false);
+      expect(await reader.closedLoopState([f.supplier.address, f.stranger.address.toLowerCase()])).to.deep.equal({
+        transfersOpen: false,
+        accounts: [
+          { account: f.supplier.address, isParticipant: true, canReceive: true },
+          { account: f.stranger.address, isParticipant: false, canReceive: false },
+        ],
+      });
+      expect(await reader.closedLoopState()).to.deep.equal({ transfersOpen: false, accounts: [] });
+    });
+
+    it("admitParticipant(s) / removeParticipant(s): ParticipantSet decoded, idempotent, default admin only", async function () {
+      let tx = await asAdmin.admitParticipant(f.stranger.address);
+      expect(tx.events).to.have.length(1);
+      expect(tx.events[0]).to.include({ contract: "EDSD", name: "ParticipantSet", signature: "ParticipantSet(address,bool)" });
+      expect(tx.events[0].args).to.deep.equal({ account: f.stranger.address, admitted: true });
+      expect(await reader.isParticipant(f.stranger.address)).to.equal(true);
+      expect(await reader.canReceive(f.stranger.address)).to.equal(true);
+      // Idempotent: no event the second time.
+      expect((await asAdmin.admitParticipant(f.stranger.address)).events).to.deep.equal([]);
+
+      tx = await asAdmin.admitParticipants([f.attacker.address, f.stranger.address, f.operator.address]);
+      expect(tx.events.map((e) => [e.name, e.args.account, e.args.admitted])).to.deep.equal([
+        ["ParticipantSet", f.attacker.address, true],
+        ["ParticipantSet", f.operator.address, true],
+      ]);
+
+      tx = await asAdmin.removeParticipant(f.stranger.address);
+      expect(tx.events[0].args).to.deep.equal({ account: f.stranger.address, admitted: false });
+      expect((await asAdmin.removeParticipant(f.stranger.address)).events).to.deep.equal([]);
+      tx = await asAdmin.removeParticipants([f.attacker.address, f.operator.address]);
+      expect(tx.events.map((e) => [e.name, e.args.account, e.args.admitted])).to.deep.equal([
+        ["ParticipantSet", f.attacker.address, false],
+        ["ParticipantSet", f.operator.address, false],
+      ]);
+      expect((await reader.closedLoopState([f.stranger.address, f.attacker.address, f.operator.address])).accounts.map((a) => a.isParticipant))
+        .to.deep.equal([false, false, false]);
+
+      // Only the default admin.
+      for (const call of [
+        () => asStranger.admitParticipant(f.stranger.address),
+        () => asStranger.admitParticipants([f.stranger.address]),
+        () => asOperator.removeParticipant(f.supplier.address),
+        () => asOperator.removeParticipants([f.supplier.address]),
+        () => asGuardian.openTransfers(),
+      ]) {
+        const e = await revertOf(call);
+        expect(e.errorName).to.equal("AccessControlUnauthorizedAccount");
+        expect(e.method).to.match(/^EDSD\./);
+      }
+      // The read-only client says it needs a signer.
+      let thrown;
+      try {
+        await reader.admitParticipant(f.stranger.address);
+      } catch (e) {
+        thrown = e;
+      }
+      expect(thrown.message).to.contain("EDSD.admitParticipant needs a signer");
+    });
+
+    it("ParticipantNotAllowed: zero, the EDSD contract, every OP Stack predeploy — decoded with its sentence; canBeParticipant agrees", async function () {
+      const refused = [ethers.ZeroAddress, addresses.edsd, sdk.OP_STACK_PREDEPLOY_FIRST, sdk.L2_STANDARD_BRIDGE, sdk.L2_CROSS_DOMAIN_MESSENGER, PREDEPLOY_LAST];
+      for (const account of refused) {
+        expect(sdk.canBeParticipant(account, addresses.edsd), account).to.equal(false);
+        const e = await revertOf(() => asAdmin.admitParticipant(account));
+        expect(e.errorName).to.equal("ParticipantNotAllowed");
+        expect(e.errorArgs).to.deep.equal({ account: ethers.getAddress(account) });
+        expect(e.decoded.explanation).to.equal(sdk.ERROR_EXPLANATIONS.ParticipantNotAllowed);
+        expect(e.message).to.contain("OP Stack predeploy");
+      }
+      // All or nothing: one refused account in a batch admits nobody.
+      const batch = await revertOf(() => asAdmin.admitParticipants([f.stranger.address, sdk.L2_STANDARD_BRIDGE]));
+      expect(batch.errorName).to.equal("ParticipantNotAllowed");
+      expect(await reader.isParticipant(f.stranger.address)).to.equal(false);
+      // Just past the predeploy range: an ordinary address.
+      expect(sdk.OP_STACK_PREDEPLOY_LAST).to.equal(PREDEPLOY_LAST);
+      expect(sdk.canBeParticipant(AFTER_PREDEPLOYS, addresses.edsd)).to.equal(true);
+      expect(sdk.canBeParticipant(f.stranger.address)).to.equal(true);
+      expect(sdk.canBeParticipant(addresses.edsd)).to.equal(true); // without the token's address it cannot know
+      await asAdmin.admitParticipant(AFTER_PREDEPLOYS);
+      expect(await reader.isParticipant(AFTER_PREDEPLOYS)).to.equal(true);
+    });
+
+    it("closed: a transfer to an outsider reverts RecipientNotParticipant, decoded with its sentence; checkTransfer names it before sending", async function () {
+      await funded(ORDER);
+      const ev = await evidence(reader, ORDER, h.ON_BOARD);
+      await asStranger.settle(ORDER, h.ON_BOARD, ev.povHash, ev.factHash, ev.attestations);
+
+      const e = await revertOf(() => asSupplier.transfer(f.stranger.address, h.u(1)));
+      expect(e.method).to.equal("EDSD.transfer");
+      expect(e.errorName).to.equal("RecipientNotParticipant");
+      expect(e.errorArgs).to.deep.equal({ account: f.stranger.address });
+      expect(e.decoded.signature).to.equal("RecipientNotParticipant(address)");
+      expect(e.decoded.contracts).to.deep.equal(["EDSD"]);
+      expect(e.decoded.explanation).to.equal(sdk.ERROR_EXPLANATIONS.RecipientNotParticipant);
+      expect(e.decoded.message).to.equal(`RecipientNotParticipant(account=${f.stranger.address}): ${sdk.ERROR_EXPLANATIONS.RecipientNotParticipant}`);
+      expect(sdk.isRevert(e, "RecipientNotParticipant")).to.equal(true);
+      expect(sdk.explainError("RecipientNotParticipant")).to.contain("openTransfers");
+      expect(sdk.explainError("GatePaused")).to.equal(undefined);
+      // Errors without a sentence keep their plain message.
+      expect(sdk.decodeErrorData(f.edsd.interface.encodeErrorResult("ZeroAmount", [])).message).to.equal("ZeroAmount()");
+      expect(sdk.decodeErrorData(f.edsd.interface.encodeErrorResult("ZeroAmount", [])).explanation).to.equal(undefined);
+
+      // The preflight: simulated as the supplier, and from the views alone.
+      const check = await asSupplier.checkTransfer(f.stranger.address, h.u(1));
+      expect(check).to.include({ ok: false, errorName: "RecipientNotParticipant", simulated: true, from: f.supplier.address });
+      expect(check.simulationError.args).to.deep.equal({ account: f.stranger.address });
+      expect(check.reason).to.contain("is not a participant");
+      expect(check.problems[0].errorName).to.equal("RecipientNotParticipant");
+      expect(await reader.checkTransfer(f.stranger.address, h.u(1), f.supplier.address)).to.deep.equal(check);
+      const views = await reader.checkTransfer(f.stranger.address, h.u(1));
+      expect(views).to.include({ ok: false, simulated: false, errorName: "RecipientNotParticipant", from: null });
+      // Two problems at once: not a participant AND more than the free balance.
+      const both = await asSupplier.checkTransfer(f.stranger.address, h.u(1_000_000));
+      expect(both.problems.map((p) => p.errorName)).to.deep.equal(["RecipientNotParticipant", "InsufficientFreeBalance"]);
+      expect(both.errorName).to.equal("RecipientNotParticipant");
+      // To a participant: fine.
+      expect(await asSupplier.checkTransfer(f.recipient.address, h.u(1))).to.include({ ok: true, errorName: "", simulated: true });
+      // Paused: the pause comes first, as in the token.
+      await asGuardian.pauseEdsd();
+      expect((await asSupplier.checkTransfer(f.stranger.address, h.u(1))).problems.map((p) => p.errorName))
+        .to.deep.equal(["EnforcedPause", "RecipientNotParticipant"]);
+      expect((await asSupplier.checkTransfer(f.stranger.address, h.u(1))).errorName).to.equal("EnforcedPause");
+    });
+
+    it("closed: the sender is never checked — a removed participant still sends to a participant and redeems", async function () {
+      await funded(ORDER);
+      const ev = await evidence(reader, ORDER, h.ON_BOARD);
+      await asStranger.settle(ORDER, h.ON_BOARD, ev.povHash, ev.factHash, ev.attestations);
+      await asAdmin.removeParticipant(f.supplier.address);
+      expect(await reader.canReceive(f.supplier.address)).to.equal(false);
+      expect((await asSupplier.checkTransfer(f.recipient.address, h.u(5))).ok).to.equal(true);
+      await asSupplier.transfer(f.recipient.address, h.u(5));
+      // Redemption escrow and the return of a rejected redemption are exempt.
+      await f.edsd.connect(f.admin).grantRole(await f.edsd.REDEEMER_ROLE(), f.operator.address);
+      const r = await asSupplier.requestRedemption(h.u(10), id("iban"));
+      const before = await reader.freeBalanceOf(f.supplier.address);
+      await asOperator.rejectRedemption(r.redemptionId, "test");
+      expect(await reader.freeBalanceOf(f.supplier.address)).to.equal(before + h.u(10));
+      // But nothing can come back to it.
+      const e = await revertOf(() => new EdmaClient(addresses, f.recipient).transfer(f.supplier.address, h.u(1)));
+      expect(e.errorName).to.equal("RecipientNotParticipant");
+    });
+
+    it("closed: funding an order whose supplier is not a participant reverts RecipientNotParticipant (the lock is minted to it)", async function () {
+      const other = id("PO-sdk-outsider");
+      await asOperator.createOrder(other, f.stranger.address, h.CORRIDOR, h.PO_TOTAL, h.standardMilestones());
+      const e = await revertOf(() => asOperator.fundOrder(other, id("pay")));
+      expect(e.method).to.equal("TradeSettlement.fundOrder");
+      expect(e.errorName).to.equal("RecipientNotParticipant");
+      expect(e.errorArgs).to.deep.equal({ account: f.stranger.address });
+      await asAdmin.admitParticipant(f.stranger.address);
+      await asOperator.fundOrder(other, id("pay"));
+      expect((await reader.balancesOf(f.stranger.address)).locked).to.equal(h.PO_TOTAL);
+    });
+
+    it("open: openTransfers is one-way (TransfersOpened, then TransfersAlreadyOpen); anyone can receive", async function () {
+      await funded(ORDER);
+      const ev = await evidence(reader, ORDER, h.ON_BOARD);
+      await asStranger.settle(ORDER, h.ON_BOARD, ev.povHash, ev.factHash, ev.attestations);
+
+      const opened = await asAdmin.openTransfers();
+      expect(opened.events).to.have.length(1);
+      expect(opened.events[0]).to.include({ contract: "EDSD", name: "TransfersOpened", signature: "TransfersOpened(address)" });
+      expect(opened.events[0].args).to.deep.equal({ by: f.admin.address });
+      expect(await reader.transfersOpen()).to.equal(true);
+      expect(await reader.isParticipant(f.stranger.address)).to.equal(false);
+      expect(await reader.canReceive(f.stranger.address)).to.equal(true); // the list is no longer read
+      expect(await reader.closedLoopState([f.stranger.address])).to.deep.equal({
+        transfersOpen: true,
+        accounts: [{ account: f.stranger.address, isParticipant: false, canReceive: true }],
+      });
+      expect(await asSupplier.checkTransfer(f.stranger.address, h.u(3))).to.include({ ok: true, simulated: true });
+      const tx = await asSupplier.transfer(f.stranger.address, h.u(3));
+      expect(tx.events[0].args).to.deep.equal({ from: f.supplier.address, to: f.stranger.address, value: h.u(3) });
+
+      const again = await revertOf(() => asAdmin.openTransfers());
+      expect(again.errorName).to.equal("TransfersAlreadyOpen");
+      expect(again.decoded.explanation).to.equal(sdk.ERROR_EXPLANATIONS.TransfersAlreadyOpen);
+      expect(again.message).to.contain("one-way");
+      // The list can still be kept (it no longer matters).
+      expect((await asAdmin.admitParticipant(f.stranger.address)).events[0].name).to.equal("ParticipantSet");
+    });
+
+    it("works while paused; the decoder knows the new events and errors by signature", async function () {
+      await asGuardian.pauseEdsd();
+      await asAdmin.openTransfers();
+      expect(await reader.transfersOpen()).to.equal(true);
+      expect(sdk.eventSignatures("EDSD")).to.include.members(["ParticipantSet(address,bool)", "TransfersOpened(address)"]);
+      expect(sdk.knownErrorSignatures()).to.include.members([
+        "RecipientNotParticipant(address)", "ParticipantNotAllowed(address)", "TransfersAlreadyOpen()",
+      ]);
+      // A raw log, decoded without an address book.
+      const iface = f.edsd.interface;
+      const log = iface.encodeEventLog("ParticipantSet", [f.stranger.address, true]);
+      const decoded = sdk.decodeLog({ address: addresses.edsd, topics: log.topics, data: log.data }, "EDSD");
+      expect(decoded).to.include({ name: "ParticipantSet", contract: "EDSD" });
+      expect(decoded.args).to.deep.equal({ account: f.stranger.address, admitted: true });
+    });
+  });
+
   describe("simulateSettle: the outcome AND its reason, for every reason code", function () {
     const ORDER = id("PO-sdk-sim");
     const ORDER_2 = id("PO-sdk-sim-2");

@@ -119,6 +119,12 @@ const quiet = () => {};
     await settlement.connect(operator).createOrder(...order);
     await expect(settlement.connect(deployer).fundOrder(order[0], id("no wire ever arrived")))
       .to.be.revertedWithCustomError(settlement, "AccessControlUnauthorizedAccount");
+    // USDvf is closed (D-30): the supplier is admitted first, by the admin Safe — never by the deployer.
+    await expect(edsd.connect(deployer).admitParticipant(supplier.address))
+      .to.be.revertedWithCustomError(edsd, "AccessControlUnauthorizedAccount");
+    await expect(edsd.connect(deployer).openTransfers())
+      .to.be.revertedWithCustomError(edsd, "AccessControlUnauthorizedAccount");
+    await edsd.connect(multisig).admitParticipant(supplier.address);
     await settlement.connect(operator).fundOrder(order[0], id("wire"));
     await expect(settlement.connect(deployer).cancelOrder(order[0], id("r2.cancel")))
       .to.be.revertedWithCustomError(settlement, "AccessControlUnauthorizedAccount");

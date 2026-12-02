@@ -4,7 +4,9 @@
 //   B. an L2 transaction is included, its batch lands on L1 (the safe head passes its block) and
 //      the proposer publishes a dispute game that covers it;
 //   C. an attestor is admitted through the admin path (the Safe: application owner + network admin);
-//   D. one trade order is created, funded and settled through PoV;
+//   D. one trade order is created, funded and settled through PoV; while USDvf is closed (decision
+//      D-30, EDSD_TRANSFERS=closed, read from chain) the Safe — EDSD's admin after step 6 — first
+//      admits TEST_SUPPLIER as a participant, since funding mints the order's USDvf to it;
 //   E. the record and its attestor list are exported (PoVExporter → L2 messenger).
 // Writes /run/smoke/smoke.json. Fails loudly (exit 1) at the first thing that does not hold.
 const { ethers, context, waitFor, send, opNode, safeExec, readJson, writeJson, readEnvFile, L2_CHAIN_ID } = require("./lib");
@@ -42,7 +44,11 @@ const FACTORY = [
   "function gameAtIndex(uint256) view returns (uint32 gameType, uint64 timestamp, address proxy)",
 ];
 const GAME = ["function l2SequenceNumber() view returns (uint256)", "function rootClaim() view returns (bytes32)", "function status() view returns (uint8)"];
-const EDSD = ["function balanceOf(address) view returns (uint256)", "function lockedOf(address) view returns (uint256)"];
+const EDSD = [
+  "function balanceOf(address) view returns (uint256)", "function lockedOf(address) view returns (uint256)",
+  "function transfersOpen() view returns (bool)", "function isParticipant(address) view returns (bool)",
+  "function admitParticipant(address account)",
+];
 
 async function main() {
   const c = await context();
@@ -129,6 +135,21 @@ async function main() {
   const tag = `rehearsal-${Date.now()}`;
   const orderId = common.id(`order:${tag}`);
   const total = ethers.parseUnits("1000", 6);
+  out.closedLoop = { transfersOpen: await edsd.transfersOpen(), supplierAdmitted: null };
+  if (out.closedLoop.transfersOpen !== Boolean(d.closedLoop && d.closedLoop.transfersOpen)) {
+    throw new Error(`USDvf transfersOpen() is ${out.closedLoop.transfersOpen} on chain, the deployment recorded ${JSON.stringify(d.closedLoop)}`);
+  }
+  if (!out.closedLoop.transfersOpen && !(await edsd.isParticipant(supplier))) {
+    // Closed loop: fundOrder mints the order's USDvf to the supplier, which must be a participant.
+    const admitted = await safeExec(`Safe: USDvf admitParticipant(TEST_SUPPLIER ${supplier}) (closed loop, D-30)`, safe,
+      [{ to: d.contracts.EDSD, data: new ethers.Interface(EDSD).encodeFunctionData("admitParticipant", [supplier]) }],
+      ["SAFE_OWNER_2", "SAFE_OWNER_3"].map((r) => new ethers.Wallet(keys[r])), c.wallet("SAFE_OWNER_1", c.l2), L2_CHAIN_ID);
+    if (!(await edsd.isParticipant(supplier))) throw new Error("the Safe's admitParticipant did not admit the supplier");
+    out.closedLoop.supplierAdmitted = { safeTx: admitted.hash, gasUsed: admitted.gasUsed };
+    console.log(`     ✓ USDvf is closed: the Safe admitted the supplier ${supplier} as a participant`);
+  } else {
+    console.log(`     · USDvf ${out.closedLoop.transfersOpen ? "is open: no admission needed" : "is closed; the supplier is a participant already"}`);
+  }
   await send("createOrder  1,000 USDvf, one milestone ON_BOARD 100 %", settlement.createOrder(
     orderId, supplier, common.id("corridor:rehearsal"), total,
     [{ milestoneId: common.PURPOSES.ON_BOARD, weightBps: 10000, schemaId: common.SCHEMA_IDS.ON_BOARD }]));

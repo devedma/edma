@@ -179,6 +179,9 @@ const L1_BRIDGE_ABI = [
   "function finalizeBridgeETH(address _from, address _to, uint256 _amount, bytes _extraData) payable",
   "function deposits(address localToken, address remoteToken) view returns (uint256)",
 ];
+/// The USDvf closed loop of the EDSD contract (decision D-30): while transfersOpen() is false
+/// nothing can be bridged (the L2StandardBridge is never a participant).
+const EDSD_CLOSED_LOOP_ABI = ["function transfersOpen() view returns (bool)"];
 const L2_EDM_ABI = [
   "event BurnReported(uint256 totalBurned, address indexed ledger, uint32 minGasLimit)",
   "function reportBurned(uint32 minGasLimit) returns (uint256 reported)",
@@ -727,6 +730,7 @@ module.exports = {
   L2_BRIDGE_ABI,
   L1_BRIDGE_ABI,
   L2_EDM_ABI,
+  EDSD_CLOSED_LOOP_ABI,
   BURN_LEDGER_ABI,
   ERC20_ABI,
   l2BridgeInterface,

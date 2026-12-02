@@ -56,8 +56,12 @@ async function callRevert(from, to, data) {
   }
 }
 
-/** Two messengers, two bridges, the real EDSD, L1EDSD, a stand-in L1 EDM, the ledger and L2EDM. */
-async function deployBridges() {
+/**
+ * Two messengers, two bridges, the real EDSD, L1EDSD, a stand-in L1 EDM, the ledger and L2EDM.
+ * Bridging USDvf is open-mode behaviour: transfers are opened (D-30) unless `closed`, in which
+ * case only alice and bob are admitted as participants.
+ */
+async function deployBridges({ closed = false } = {}) {
   const [admin, guardian, minter, alice, bob, carol, stranger] = await ethers.getSigners();
   const deploy = async (name, ...args) => {
     const c = await (await ethers.getContractFactory(name)).deploy(...args);
@@ -76,6 +80,8 @@ async function deployBridges() {
   const edsd = await deploy("EDSD", admin.address, 0);
   await edsd.connect(admin).grantRole(await edsd.CONTROLLER_ROLE(), minter.address);
   await edsd.connect(admin).grantRole(await edsd.PAUSER_ROLE(), guardian.address);
+  if (closed) await edsd.connect(admin).admitParticipants([alice.address, bob.address]);
+  else await edsd.connect(admin).openTransfers();
   const l1Edsd = await deploy("L1EDSD", await l1Bridge.getAddress(), await edsd.getAddress(), "USD Verified (bridged)", "USDvf", admin.address, ADMIN_DELAY);
   await l1Edsd.connect(admin).grantRole(await l1Edsd.PAUSER_ROLE(), guardian.address);
 
@@ -115,6 +121,9 @@ async function deployBridges() {
   return f;
 }
 
+const deployOpenBridges = () => deployBridges();
+const deployClosedBridges = () => deployBridges({ closed: true });
+
 describe("SDK bridge tokens: EdsdBridgeClient, EdmClient, withdrawalStatus", function () {
   let f;
   const addresses = () => ({ edsd: f.addr.edsd, l1Edsd: f.addr.l1Edsd, l2Bridge: f.addr.l2Bridge, l1Bridge: f.addr.l1Bridge });
@@ -123,7 +132,7 @@ describe("SDK bridge tokens: EdsdBridgeClient, EdmClient, withdrawalStatus", fun
     new EdmClient({ l2Edm: f.addr.l2Edm, ...(ledger ? { ledger: f.addr.ledger } : {}) }, { l2: signer, l1: signer });
 
   beforeEach(async function () {
-    f = await loadFixture(deployBridges);
+    f = await loadFixture(deployOpenBridges);
   });
 
   describe("EdsdBridgeClient", function () {
@@ -766,6 +775,49 @@ describe("SDK bridge tokens: EdsdBridgeClient, EdmClient, withdrawalStatus", fun
       expect(() => sdk.RegistryClient.fromDeployment(null, p)).to.throw("not a deployment file");
     });
 
+    it("a deployment made closed (D-30): bridge.L1EDSD and bridge.edsd null, a closedLoop section — EdsdNotBridgedError, the EDM client still builds", function () {
+      const p = ethers.provider;
+      const d = deploymentFile();
+      d.bridge.L1EDSD = null;
+      d.bridge.edsd = null;
+      d.closedLoop = { transfersOpen: false, participants: [f.alice.address.toLowerCase(), f.bob.address] };
+      expect(sdk.isEdsdBridged(d)).to.equal(false);
+      expect(sdk.isEdsdBridged(deploymentFile())).to.equal(true);
+      let err;
+      try {
+        EdsdBridgeClient.fromDeployment(d, { l2: p, l1: p });
+      } catch (e) {
+        err = e;
+      }
+      expect(err).to.be.instanceOf(sdk.EdsdNotBridgedError);
+      expect(err).to.be.instanceOf(sdk.DeploymentKeyError); // existing handlers keep working
+      expect(err.name).to.equal("EdsdNotBridgedError");
+      expect(err.key).to.equal("bridge.L1EDSD");
+      expect(err.transfersOpen).to.equal(false);
+      expect(err.message).to.contain("L1EDSD (USDvf on Ethereum)");
+      expect(err.message).to.contain("closed loop (D-30");
+      expect(() => sdk.edsdBridgeAddressesFromDeployment(d)).to.throw(sdk.EdsdNotBridgedError);
+      // Without the closedLoop section the error still says why L1EDSD may be missing.
+      delete d.closedLoop;
+      expect(() => EdsdBridgeClient.fromDeployment(d, { l2: p })).to.throw(sdk.EdsdNotBridgedError, "closed loop (D-30)");
+      // Everything else builds: the trade clients and EDM.
+      expect(EdmClient.fromDeployment(d, { l2: p, l1: p }).addresses).to.deep.equal({ l2Edm: f.addr.l2Edm, ledger: f.addr.ledger });
+      expect(sdk.EdmaClient.fromDeployment(d, p).addresses.edsd).to.equal(f.addr.edsd);
+    });
+
+    it("closedLoopFromDeployment: the section checked and checksummed; null when absent; a malformed section is an error", function () {
+      const d = deploymentFile();
+      expect(sdk.closedLoopFromDeployment(d)).to.equal(null);
+      expect(sdk.closedLoopFromDeployment({ ...d, closedLoop: null })).to.equal(null);
+      d.closedLoop = { transfersOpen: false, participants: [f.alice.address.toLowerCase(), f.bob.address] };
+      expect(sdk.closedLoopFromDeployment(d)).to.deep.equal({ transfersOpen: false, participants: [f.alice.address, f.bob.address] });
+      expect(sdk.closedLoopFromDeployment({ ...d, closedLoop: { transfersOpen: true } })).to.deep.equal({ transfersOpen: true, participants: [] });
+      expect(() => sdk.closedLoopFromDeployment({ ...d, closedLoop: { participants: [] } })).to.throw("closedLoop.transfersOpen");
+      expect(() => sdk.closedLoopFromDeployment({ ...d, closedLoop: { transfersOpen: false, participants: "0x1" } })).to.throw("closedLoop.participants");
+      expect(() => sdk.closedLoopFromDeployment({ ...d, closedLoop: { transfersOpen: false, participants: ["nope"] } })).to.throw("closedLoop.participants[0]");
+      expect(() => sdk.closedLoopFromDeployment(null)).to.throw("not a deployment file");
+    });
+
     it("the devnet's address file: every client either builds or names the key it lacks", function () {
       const file = path.join(__dirname, "..", "..", "..", "..", "deployments", "devnet", "addresses.json");
       if (!fs.existsSync(file)) this.skip();
@@ -799,5 +851,69 @@ describe("SDK bridge tokens: EdsdBridgeClient, EdmClient, withdrawalStatus", fun
         expect(builders[name], name).to.not.throw();
       }
     });
+  });
+});
+
+describe("SDK bridge tokens while USDvf is closed (D-30)", function () {
+  let f;
+  const addresses = () => ({ edsd: f.addr.edsd, l1Edsd: f.addr.l1Edsd, l2Bridge: f.addr.l2Bridge, l1Bridge: f.addr.l1Bridge });
+  const edsdAs = (signer) => new EdsdBridgeClient(addresses(), { l2: signer, l1: signer });
+
+  beforeEach(async function () {
+    f = await loadFixture(deployClosedBridges);
+  });
+
+  it("every bridge-out is refused with RecipientNotParticipant (the bridge cannot receive), as the chain reverts; open: it goes through", async function () {
+    expect(await f.edsd.transfersOpen()).to.equal(false);
+    const alice = edsdAs(f.alice);
+    const check = await alice.checkBridgeToL1(u(10));
+    expect(check).to.include({ ok: false, errorName: "RecipientNotParticipant", from: f.alice.address });
+    expect(check.reason).to.contain("closed loop (D-30)");
+    expect(check.reason).to.contain(f.addr.l2Bridge);
+    const refused = await refusalOf(() => alice.bridgeToL1(u(10)));
+    expect(refused.errorName).to.equal("RecipientNotParticipant");
+    expect(refused.message).to.contain("bridgeToL1 refused before sending: RecipientNotParticipant");
+    // Sent anyway: the bridge's pull reverts with exactly that error.
+    const e = await revertOf(() => alice.bridgeToL1(u(10), { skipChecks: true }));
+    expect(e.errorName).to.equal("RecipientNotParticipant");
+    expect(e.errorArgs).to.deep.equal({ account: f.addr.l2Bridge });
+    expect(e.decoded.explanation).to.equal(sdk.ERROR_EXPLANATIONS.RecipientNotParticipant);
+    expect(await alice.escrow()).to.equal(0n);
+
+    // The real L2StandardBridge is a predeploy: it can never be admitted.
+    expect(sdk.canBeParticipant(sdk.L2_STANDARD_BRIDGE)).to.equal(false);
+    const iface = sdk.interfaceOf("EDSD");
+    const notAllowed = await callRevert(f.admin.address, f.addr.edsd, iface.encodeFunctionData("admitParticipant", [sdk.L2_STANDARD_BRIDGE]));
+    expect(notAllowed.name).to.equal("ParticipantNotAllowed");
+    expect(notAllowed.explanation).to.equal(sdk.ERROR_EXPLANATIONS.ParticipantNotAllowed);
+
+    // Opened for good: the same bridge-out passes the checks and is escrowed.
+    await f.edsd.connect(f.admin).openTransfers();
+    expect((await alice.checkBridgeToL1(u(10))).ok).to.equal(true);
+    await alice.bridgeToL1(u(10));
+    expect(await alice.escrow()).to.equal(u(10));
+  });
+
+  it("the check reads the chain: a (test) bridge that is a participant passes while closed", async function () {
+    // The mock bridge of this test is an ordinary contract, so it can be admitted; the predeploy cannot.
+    expect(sdk.canBeParticipant(f.addr.l2Bridge, f.addr.edsd)).to.equal(true);
+    await f.edsd.connect(f.admin).admitParticipant(f.addr.l2Bridge);
+    expect((await edsdAs(f.alice).checkBridgeToL1(u(10))).ok).to.equal(true);
+  });
+
+  it("bridging back warns when the L2 recipient is not a participant (the release would revert until admitted or opened)", async function () {
+    const back = edsdAs(f.alice);
+    const toStranger = await back.checkBridgeToL2(0n, { to: f.stranger.address });
+    expect(toStranger.warnings.some((w) => w.includes("closed loop (D-30)") && w.includes(f.stranger.address))).to.equal(true);
+    const toBob = await back.checkBridgeToL2(0n, { to: f.bob.address });
+    expect(toBob.warnings.some((w) => w.includes("closed loop"))).to.equal(false);
+    await f.edsd.connect(f.admin).openTransfers();
+    expect((await back.checkBridgeToL2(0n, { to: f.stranger.address })).warnings.some((w) => w.includes("closed loop"))).to.equal(false);
+  });
+
+  it("EDM is not affected by the closed loop", async function () {
+    const edm = new EdmClient({ l2Edm: f.addr.l2Edm, ledger: f.addr.ledger }, { l2: f.alice, l1: f.alice });
+    expect(await edm.balanceOf(f.alice.address)).to.equal(e18(10_000));
+    expect((await edm.checkBurn(e18(1))).ok).to.equal(true);
   });
 });

@@ -2,7 +2,9 @@
 // reference `weeklyChecks()` (test/ops/06-weekly-checks.drill.test.js), with the same messages
 // and in the runbook's order, plus what the drill leaves out: actual role holders (item 2),
 // L1EDSD pause, bridge supplies (item 4), burn ledger (item 7), balances of operational keys
-// (item 8), stranded controllers, the buyback period allowance.
+// (item 8), stranded controllers, the buyback period allowance, the USDvf closed loop (D-30:
+// open or closed, treasury and BurnReserve admitted, ParticipantSet / TransfersOpened since a block).
+// A deployment without L1EDSD (closed loop: `bridge.L1EDSD` null) skips every L1EDSD check.
 //
 // `weeklyChecksForDrill(f, dep)` is the drill's function on top of this one implementation: it
 // takes the drill fixture and returns the list of messages the drill asserts on.
@@ -10,6 +12,7 @@ const { ethers } = require("ethers");
 const { findings, same, isAddr, msg, getLogsChunked, scanStart } = require("./core");
 const { runVerifyWiring } = require("./verify");
 const { expectedDeployment, rolePicture, roleFindings, expectedRoles } = require("./roles");
+const participants = require("./participants");
 
 const DAY = 24 * 3600;
 /// Default thresholds (ETH) of the operational keys found in the deployment file. Batcher,
@@ -17,7 +20,8 @@ const DAY = 24 * 3600;
 /// or with --key name=address[@l1|@l2][:min].
 const DEFAULT_MIN_BALANCE = { guardian: "0.05", operator: "0.1", redeemer: "0.05" };
 
-/// Run every check. opts: { fromBlock, chunk, deliveryGraceDays (8), keys: { name: { address, chain, min } }, now }
+/// Run every check. opts: { fromBlock, chunk, deliveryGraceDays (8), keys: { name: { address, chain, min } }, now,
+/// participantsSince (list ParticipantSet / TransfersOpened from that block) }
 async function weeklyChecks(ctx, expected, opts = {}) {
   const f = findings();
   const report = {};
@@ -58,6 +62,11 @@ async function weeklyChecks(ctx, expected, opts = {}) {
         report.paused.push(n);
       }
     }
+  });
+
+  // 3b. the USDvf closed loop (D-30)
+  await step("closed-loop", async () => {
+    report.closedLoop = await participants.closedLoopChecks(ctx, expected, f, { ...opts, eventsSince: opts.participantsSince });
   });
 
   // 4. EDSD supply invariants, stranded controllers
@@ -150,17 +159,23 @@ async function bridgeChecks(ctx, f, report) {
   const B = new ethers.Interface(["function deposits(address, address) view returns (uint256)"]);
   const deposits = (provider, bridge, a, c) => new ethers.Contract(bridge, B, provider).deposits(a, c);
   report.bridge = {};
+  // No L1EDSD (the closed loop of D-30: it is deployed only after EDSD.openTransfers): no USDvf
+  // on Ethereum, nothing to check for it.
+  const hasL1Edsd = isAddr(b.L1EDSD);
+  const hasEdm = isAddr(b.L2EDM) && isAddr(b.L1EDM);
+  if (!hasL1Edsd) report.bridge.edsd = "no L1EDSD in the deployment (USDvf closed loop): not checked";
+  if (!hasL1Edsd && !hasEdm) return;
   if (!ctx.l1) {
-    f.error("bridge", `bridge: L1 not readable (${ctx.l1Error || "no L1 RPC"}): L1EDSD and EDM supplies not checked`);
+    f.error("bridge", `bridge: L1 not readable (${ctx.l1Error || "no L1 RPC"}): ${[hasL1Edsd && "L1EDSD", hasEdm && "EDM"].filter(Boolean).join(" and ")} supplies not checked`);
     return;
   }
-  if (isAddr(b.L1EDSD)) {
+  if (hasL1Edsd) {
     const supply = await ctx.c.L1EDSD.totalSupply();
     const escrow = await deposits(ctx.l2, b.l2StandardBridge, ctx.dep.contracts.EDSD, b.L1EDSD);
     report.bridge.edsd = { l1Supply: supply, l2Escrow: escrow };
     if (supply > escrow) f.error("bridge", `bridge: L1EDSD.totalSupply ${supply} > L2StandardBridge.deposits(EDSD, L1EDSD) ${escrow} (EdmaBridgeSupplyInvariantViolated)`);
   }
-  if (isAddr(b.L2EDM) && isAddr(b.L1EDM)) {
+  if (hasEdm) {
     const token = ctx.c.L2EDM;
     const [supply, burned, escrow] = [await token.totalSupply(), await token.totalBurned(), await deposits(ctx.l1, b.l1StandardBridge, b.L1EDM, b.L2EDM)];
     report.bridge.edm = { l2Supply: supply, l2Burned: burned, l1Escrow: escrow };
@@ -212,6 +227,10 @@ function render(res, out, ctx) {
   if (r.wiring) out(`  1. wiring: ${r.wiring.total - r.wiring.failed} of ${r.wiring.total} checks passed`);
   if (r.roles) out(`  2. role holders: ${r.roles.events} role events since block ${r.roles.scanFrom}; ${r.roles.differences} difference(s) from the expected holders; ${r.roles.pending} pending hand-over(s)`);
   if (r.paused) out(`  3. pauses: ${r.paused.length ? r.paused.join(", ") : "nothing paused"}`);
+  if (r.closedLoop) {
+    out(`     USDvf closed loop (D-30): ${participants.renderState(r.closedLoop)}`);
+    participants.renderEvents(r.closedLoop, out, "       ");
+  }
   if (r.edsd) out(`  4. USDvf: supply ${r.edsd.totalSupply}, locked ${r.edsd.totalLocked} (by listed controllers ${r.edsd.byController}), pending redemptions ${r.edsd.pendingRedemptions}; stranded controllers ${r.stranded.length}`);
   if (r.bridge) out(`     bridges: ${JSON.stringify(r.bridge, (k, v) => (typeof v === "bigint" ? v.toString() : v))}`);
   if (r.burn) out(`  5. BurnReserve: balance ${r.burn.balance}, outstanding ${r.burn.outstanding}, overdue [${r.burn.overdue.join(",")}], period allowance ${r.burn.periodAllowance} (smallest buyback ${r.burn.minBuyback})`);

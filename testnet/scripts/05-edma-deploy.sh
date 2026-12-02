@@ -10,10 +10,15 @@
 #                         so smoke/l1-edm.js deploys it first and the script gets L1_EDM_ADDRESS.
 #   c) script/Deploy.s.js --network edma_testnet: admin = the Safe, OPERATOR_ADDRESS and
 #      REDEEMER_ADDRESS two accounts that are not the deployer, EDM_ADDRESS = L2EDM, PoVMirror on
-#      L1 against the chain's L1CrossDomainMessenger; the deployer renounces everything at the end
-#   d) script/bridge/deploy-l1-edsd.js: L1EDSD on L1 against EDSD — the deployer is its first admin,
-#      grants PAUSER_ROLE to the EDMA guardian, and starts the hand-over to the L1 admin; the run
-#      fails if L1EDSD ends with no pauser
+#      L1 against the chain's L1CrossDomainMessenger; the deployer renounces everything at the end.
+#      EDSD_TRANSFERS (lib.sh: closed by default, or open) goes to the script unchanged: the
+#      treasury and BurnReserve are admitted as USDvf participants in both modes; open also calls
+#      openTransfers() before the hand-over (decision D-30, the USDvf closed loop)
+#   d) EDSD_TRANSFERS=open only: script/bridge/deploy-l1-edsd.js: L1EDSD on L1 against EDSD — the
+#      deployer is its first admin, grants PAUSER_ROLE to the EDMA guardian, and starts the
+#      hand-over to the L1 admin; the run fails if L1EDSD ends with no pauser. Closed (the default):
+#      skipped — while USDvf is closed the script itself refuses ("USDvf is closed (D-30)"), and
+#      nothing could ever be bridged to an L1EDSD
 # Nothing under script/** is edited. The hardhat container joins this Compose network
 # (scripts/docker-hardhat.sh --network) and uses the service names.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -95,7 +100,7 @@ L2_EDM="$(jq -r .edm.l2Edm.address "$RUN_DIR/edma/bridge-addresses.json")"
 step_end edma-edm
 took "$T" "05b-edma-edm"; T=$(t0)
 
-say "5c. script/Deploy.s.js on edma_testnet (rails on): admin = Safe $SAFE_ADDRESS, EDM = L2EDM $L2_EDM"
+say "5c. script/Deploy.s.js on edma_testnet (rails on): admin = Safe $SAFE_ADDRESS, EDM = L2EDM $L2_EDM, USDvf $EDSD_TRANSFERS (EDSD_TRANSFERS)"
 step_begin edma-deploy
 clean_env
 export EDMA_L1_MESSENGER="$L1_MESSENGER"
@@ -118,13 +123,26 @@ step_end edma-deploy
 grep -E "^\[|REFUSED|FAILED|✗|Deployment complete|final admin|admin delay|EDM token|L1 mirror|renounce|retire" "$RUN_DIR/edma/deploy.log" | cut -c1-220 | tail -30
 jq '{chainId, deployer, admin: .accounts.admin, pendingAdmin: .accounts.pendingAdmin, operator: .accounts.operator, redeemer: .accounts.redeemer,
      guardian: .accounts.guardian, deployerRetires: .config.deployerRetires, adminDelay: .config.adminDelay, edm: .burn.edm,
-     edmIsMock: .burn.edmIsMock, mirror: .export.mirror, l1: .export.l1.chainId}' "$RUN_DIR/edma/addresses.json"
+     edmIsMock: .burn.edmIsMock, mirror: .export.mirror, l1: .export.l1.chainId, closedLoop}' "$RUN_DIR/edma/addresses.json"
 [ "$(jq -r '.burn.edm' "$RUN_DIR/edma/addresses.json" | tr A-F a-f)" = "$(echo "$L2_EDM" | tr A-F a-f)" ] || die "BurnReserve's EDM is not L2EDM"
+# The deployment must be in the mode asked for (an existing one of an earlier run may not be).
+RECORDED_OPEN="$(transfers_open "$RUN_DIR/edma/addresses.json")"
+case "$EDSD_TRANSFERS:$RECORDED_OPEN" in
+  closed:false|open:true) echo "   ✓ USDvf $EDSD_TRANSFERS as asked (closedLoop.transfersOpen = $RECORDED_OPEN)" ;;
+  *) die "EDSD_TRANSFERS=$EDSD_TRANSFERS, but .run/edma/addresses.json records closedLoop.transfersOpen = $RECORDED_OPEN (a deployment of an earlier run in the other mode, or one older than D-30): run with the same EDSD_TRANSFERS, or start from a fresh .run" ;;
+esac
 took "$T" "05c-edma-deploy"; T=$(t0)
 
-say "5d. L1EDSD on L1 (script/bridge/deploy-l1-edsd.js)"
+say "5d. L1EDSD on L1 (script/bridge/deploy-l1-edsd.js) — EDSD_TRANSFERS=open only"
 step_begin edma-l1edsd
-if [ "$(jq -r '.l1Edsd.address // empty' "$RUN_DIR/edma/bridge-addresses.json")" != "" ]; then
+if [ "$EDSD_TRANSFERS" = "closed" ]; then
+  # Closed loop (D-30): no L1EDSD. deploy-l1-edsd.js would refuse anyway ("USDvf is closed (D-30):
+  # the admin must call openTransfers() first"); step 7 asserts that a bridge-out reverts.
+  [ "$(jq -r '.l1Edsd.address // empty' "$RUN_DIR/edma/bridge-addresses.json")" = "" ] \
+    || die "USDvf is closed (EDSD_TRANSFERS=closed) but .run/edma/bridge-addresses.json names an L1EDSD of an earlier run"
+  echo "   · skipped: USDvf is closed (EDSD_TRANSFERS=closed, decision D-30): no L1EDSD while closed."
+  echo "     To open later: the Safe (admin of the EDSD contract) calls openTransfers(), then this step deploys L1EDSD (EDSD_TRANSFERS=open)."
+elif [ "$(jq -r '.l1Edsd.address // empty' "$RUN_DIR/edma/bridge-addresses.json")" != "" ]; then
   echo "   · L1EDSD already deployed: $(jq -r .l1Edsd.address "$RUN_DIR/edma/bridge-addresses.json")"
 else
   clean_env

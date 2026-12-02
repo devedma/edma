@@ -600,15 +600,20 @@ describe("TradeSettlement", function () {
       expect(await f.edsd.balanceOf(f.attacker.address)).to.equal(0n);
     });
 
-    it("the supplier can transfer released EDSD to any address, and only the released part", async function () {
+    it("the supplier can transfer released EDSD to any participant (any address once open, D-30), and only the released part", async function () {
       const f = await loadFixture(funded);
       await settleOk(f, ORDER, ON_BOARD);
       const net = u(89550);
+      const anyAddress = ethers.Wallet.createRandom().address;
+      // closed (D-30): an address that was not admitted receives nothing …
+      await expect(f.edsd.connect(f.supplier).transfer(anyAddress, u(1)))
+        .to.be.revertedWithCustomError(f.edsd, "RecipientNotParticipant").withArgs(anyAddress);
+      // … once the admin opens transfers, any address can (E-6 as before D-30)
+      await f.edsd.connect(f.admin).openTransfers();
       await expect(f.edsd.connect(f.supplier).transfer(f.recipient.address, net + 1n)).to.be.revertedWithCustomError(
         f.edsd,
         "InsufficientFreeBalance"
       );
-      const anyAddress = ethers.Wallet.createRandom().address;
       await f.edsd.connect(f.supplier).transfer(anyAddress, u(50000));
       await f.edsd.connect(f.supplier).transfer(f.recipient.address, net - u(50000));
       expect(await f.edsd.balanceOf(anyAddress)).to.equal(u(50000));
@@ -625,6 +630,9 @@ describe("TradeSettlement", function () {
       await settleOk(f, ORDER, ON_BOARD);
       await f.settlement.connect(f.admin).setTreasury(f.recipient.address);
       await f.settlement.connect(f.admin).setBurnReserve(f.stranger.address);
+      // closed (D-30): a new fee recipient must be a participant, or settle reverts
+      await expect(settleOk(f, ORDER, CUSTOMS)).to.be.revertedWithCustomError(f.edsd, "RecipientNotParticipant").withArgs(f.stranger.address);
+      await f.edsd.connect(f.admin).admitParticipant(f.stranger.address);
       await settleOk(f, ORDER, CUSTOMS);
       expect(await f.edsd.balanceOf(f.treasury.address)).to.equal(u(225));
       expect(await f.edsd.balanceOf(f.burnReserve.address)).to.equal(u(225));
@@ -1393,6 +1401,7 @@ describe("TradeSettlement", function () {
       // order reaches its final state, time passes, the contract is paused …
       await f.settlement.connect(f.admin).setTreasury(f.recipient.address);
       await f.settlement.connect(f.admin).setBurnReserve(f.stranger.address);
+      await f.edsd.connect(f.admin).admitParticipant(f.stranger.address); // closed loop (D-30)
       await settleOk(f, ORDER, CUSTOMS);
       await f.settlement.connect(f.operator).cancelMilestone(ORDER, ARRIVAL_QA, REFUND);
       expect((await f.settlement.getOrder(ORDER)).status).to.equal(OrderStatus.COMPLETED);

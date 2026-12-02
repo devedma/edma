@@ -4,7 +4,7 @@
 //   node script/ops/cli.js <tool> [options]
 //   script/ops/run.sh <tool> -- [options]        (in a container on the devnet's Docker network)
 //
-// Tools: verify-deployment, pause-all, unpause-all, records-by-attestor, weekly-checks.
+// Tools: verify-deployment, pause-all, unpause-all, records-by-attestor, weekly-checks, participants.
 // See script/ops/README.md for every option, the exit codes and what each tool reads and sends.
 //
 // `main(argv, deps)` is also called in-process by test/ops-tools with deps = { l2, l1, abis,
@@ -18,8 +18,9 @@ const verify = require("./lib/verify");
 const weekly = require("./lib/weekly");
 const pause = require("./lib/pause");
 const records = require("./lib/records");
+const participants = require("./lib/participants");
 
-const TOOLS = ["verify-deployment", "pause-all", "unpause-all", "records-by-attestor", "weekly-checks"];
+const TOOLS = ["verify-deployment", "pause-all", "unpause-all", "records-by-attestor", "weekly-checks", "participants"];
 
 const COMMON = {
   help: "bool", json: "bool", strict: "bool",
@@ -31,10 +32,11 @@ const COMMON = {
 const WRITE = { "dry-run": "bool", "safe-batch": "string", send: "bool", "key-env": "string", keystore: "string", "l1-key-env": "string", "l1-keystore": "string" };
 const SPECS = {
   "verify-deployment": { ...COMMON, "write-current": "string" },
-  "weekly-checks": { ...COMMON, key: "list", "delivery-grace-days": "string" },
+  "weekly-checks": { ...COMMON, key: "list", "delivery-grace-days": "string", "participants-since": "string" },
   "pause-all": { ...COMMON, ...WRITE, only: "list" },
   "unpause-all": { ...COMMON, ...WRITE, only: "list", decision: "string" },
   "records-by-attestor": { ...COMMON, ...WRITE, attestor: "string", app: "string", "to-block": "string", "revoke-plan": "bool", incident: "string", records: "list" },
+  participants: { ...COMMON, ...WRITE, admit: "list", remove: "list", "open-transfers": "bool", decision: "string", force: "bool" },
 };
 
 const USAGE = `usage: cli.js <tool> [options]   tools: ${TOOLS.join(", ")}
@@ -44,11 +46,13 @@ expected holders (default: the deployment file):  --expected <expected-roles.jso
          --admin --pending-admin --app-owner --operator --redeemer --guardian --treasury --controller --l1-admin --l1-guardian
 write tools:  --dry-run (default)  --safe-batch <file>  --send  [--key-env NAME | --keystore <file>] [--l1-key-env NAME | --l1-keystore <file>]
 verify-deployment:   --write-current <file>
-weekly-checks:       --key name=0xaddr[@l1|@l2][:minEth] (repeatable)  --delivery-grace-days <n>
+weekly-checks:       --key name=0xaddr[@l1|@l2][:minEth] (repeatable)  --delivery-grace-days <n>  --participants-since <block>
 pause-all:           --only <Contract,...>  (EDSD, PoVGate, TradeSettlement, EnergyApplication, BurnReserve, L1EDSD)
 unpause-all:         --only <Contract,...>  --decision <incident decision ref>   (refused while a precondition fails)
 records-by-attestor: <attestor> | --attestor <addr>  --app trade|energy|<appId>  --to-block <n>
                      --revoke-plan --incident <INC-n> [--records <id,...>]
+participants:        (no action: the USDvf closed loop as it is)  --admit <0xaddr,...>  --remove <0xaddr,...> [--force]
+                     --open-transfers --decision <owner's decision ref>      (default admin of the EDSD contract: the admin Safe)
 exit codes: 0 clean/done, 1 findings (or something left undone), 2 usage, 3 chain/runtime error, 4 refused`;
 
 async function main(argv, deps = {}) {
@@ -76,6 +80,7 @@ async function main(argv, deps = {}) {
       case "pause-all": return await runPause(ctx, expected, args, opts, out, human, deps);
       case "unpause-all": return await runUnpause(ctx, expected, args, opts, out, human, deps);
       case "records-by-attestor": return await runRecords(ctx, expected, args, opts, out, human, deps);
+      case "participants": return await runParticipants(ctx, expected, args, opts, out, human, deps);
     }
   } catch (e) {
     if (e instanceof UsageError) { out(`${tool}: ${e.message}`); return EXIT.USAGE; }
@@ -121,6 +126,12 @@ async function runVerify(ctx, expected, args, opts, out, human) {
 }
 
 // ─── weekly-checks ───────────────────────────────────────────────────────────
+function blockArg(v, what) {
+  if (v === undefined || v === null || v === "") return undefined;
+  if (!/^[0-9]+$/.test(String(v))) throw new UsageError(`${what}: not a block number: ${v}`);
+  return Number(v);
+}
+
 function parseKeys(list) {
   const keys = {};
   for (const item of list || []) {
@@ -134,6 +145,7 @@ function parseKeys(list) {
 async function runWeekly(ctx, expected, args, opts, out, human) {
   const res = await weekly.weeklyChecks(ctx, expected, {
     ...opts, keys: parseKeys(args.key), deliveryGraceDays: args["delivery-grace-days"] ? Number(args["delivery-grace-days"]) : undefined,
+    participantsSince: blockArg(args["participants-since"], "--participants-since"),
   });
   if (args.json) {
     out(toJson({ tool: "weekly-checks", network: ctx.networkName, chainId: ctx.chainId, l2Block: ctx.latest, l1ChainId: ctx.l1ChainId || null, expected, report: res.report, findings: [...res.findings] }));
@@ -282,6 +294,69 @@ async function runRecords(ctx, expected, args, opts, out, human, deps) {
   }
   if (args.json) out(toJson({ ...json, findings: [...f] }));
   else verify.renderFindings(f, human);
+  return core.exitFor(f, args.strict);
+}
+
+// ─── participants ────────────────────────────────────────────────────────────
+async function runParticipants(ctx, expected, args, opts, out, human, deps) {
+  const list = (xs, what) => xs.map((x) => core.addressArg(x, what));
+  const admit = list(args.admit, "--admit");
+  const remove = list(args.remove, "--remove");
+  const open = Boolean(args["open-transfers"]);
+  if (open && (admit.length || remove.length)) throw new UsageError("--open-transfers stands alone: admit or remove in a separate plan");
+  const both = admit.filter((a) => remove.some((r) => r === a));
+  if (both.length) throw new UsageError(`in both --admit and --remove: ${both.join(", ")}`);
+  if (args.force && !remove.length) throw new UsageError("--force applies to --remove only");
+  if (!open && !admit.length && !remove.length) {
+    if (args.send || args["safe-batch"]) throw new UsageError("nothing to send: give --admit, --remove or --open-transfers");
+    return runParticipantsStatus(ctx, expected, args, opts, out, human);
+  }
+  const mode = writeMode(args);
+  const plan = await participants.planParticipants(ctx, expected, { admit, remove, open, decision: args.decision, force: Boolean(args.force) });
+  human(`participants — ${ctx.networkName} (chain ${ctx.chainId}); EDSD contract ${ctx.dep.contracts.EDSD}; transfers ${plan.state.transfersOpen ? "OPEN" : "CLOSED"}; sender: the admin Safe ${expected.admin}`);
+  for (const line of plan.explain) human(`  ${line}`);
+  for (const w of plan.warnings) human(`  ${w}`);
+  for (const n of plan.notes) human(`  NOTE: ${n}`);
+  for (const s of plan.skipped) human(`  skip ${s.action} ${s.account}: ${s.reason}`);
+  const ex = await execute(ctx, plan.calls, args, mode, out, human, deps, { name: open ? "EDMA USDvf: open transfers (D-30, one-way)" : "EDMA USDvf participants", pipeline: false });
+  const json = {
+    tool: "participants", mode: mode.send ? "send" : mode.safeBatch ? "safe-batch" : "dry-run", transfersOpen: plan.state.transfersOpen,
+    calls: plan.calls.map(callJson), skipped: plan.skipped, notes: plan.notes, warnings: plan.warnings, explain: plan.explain, safeBatches: ex.written,
+  };
+  const f = core.findings();
+  for (const w of plan.warnings) f.warn("participants", w);
+  if (mode.send) {
+    const v = await participants.verifyParticipants(ctx, plan, { open });
+    f.push(...v.findings);
+    for (const u of ex.unsent) f.error("participants", `${u.call.contract}.${u.call.fn} not sent: ${u.reason}`);
+    json.results = ex.results.map(resultJson);
+    json.after = v.after;
+    human("  after:");
+    human(`    EDSD.transfersOpen(): ${v.after.transfersOpen}`);
+    for (const a of v.after.accounts) human(`    EDSD.isParticipant(${a.account}): ${a.participant}`);
+  }
+  if (open) human("  next: deploy L1EDSD (script/bridge/deploy-l1-edsd.js), record it and closedLoop.transfersOpen in the address file, then start the bridge monitoring (routine-participants.md)");
+  if (args.json) out(toJson({ ...json, findings: [...f] }));
+  else verify.renderFindings(f, human);
+  return core.exitFor(f, args.strict);
+}
+
+async function runParticipantsStatus(ctx, expected, args, opts, out, human) {
+  const f = core.findings();
+  const report = await participants.closedLoopChecks(ctx, expected, f, { ...opts, eventsSince: "scan" });
+  if (args.json) {
+    out(toJson({ tool: "participants", network: ctx.networkName, chainId: ctx.chainId, l2Block: ctx.latest, closedLoop: report, findings: [...f] }));
+  } else {
+    human(`participants — ${ctx.networkName} (chain ${ctx.chainId}), L2 block ${ctx.latest}; EDSD contract ${ctx.dep.contracts.EDSD}`);
+    human(`  closed loop (D-30): ${participants.renderState(report)}`);
+    if (report.supported && !report.transfersOpen) {
+      for (const r of report.feeRecipients) human(`    ${r.who} ${r.address} (${r.source}): ${r.participant ? "participant" : "NOT a participant"}`);
+      human(`    participants now (ParticipantSet since block ${report.scan.from}, confirmed with isParticipant): ${report.participants.length ? "" : "none"}`);
+      for (const a of report.participants) human(`      ${a}`);
+    }
+    participants.renderEvents(report, human);
+    verify.renderFindings(f, human);
+  }
   return core.exitFor(f, args.strict);
 }
 

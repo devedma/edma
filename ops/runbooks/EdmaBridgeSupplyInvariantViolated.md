@@ -10,6 +10,15 @@ excess counts. The keeper checks the same identity (`KeeperBridgeAlert.md`, kind
 **Drill:** `test/ops/02-pause-everything.drill.test.js` — "L1EDSD pause on Ethereum" (the pause and
 the replay afterwards).
 
+**Only after USDvf is opened.** At launch USDvf is closed (decision D-30,
+`routine-participants.md`): nothing can be bridged, no L1EDSD exists (`bridge.L1EDSD` null in the
+address file) and the identity has nothing to compare; the chain exporter is given an L1EDSD
+address only after `EDSD.openTransfers()` and the L1EDSD deployment. If this alert fires while
+`EDSD.transfersOpen()` is false, the exporter reads a wrong address: treat it as
+`EdmaContractReadFailing.md` and check the exporter's configuration — and check
+`TransfersOpened` events of the `EDSD` contract in case the loop was opened without the procedure
+(`emergency-admin-safe.md`).
+
 ## Impact
 
 Holders of USDvf on Ethereum (`L1EDSD`) could bridge back more USDvf than the L2 bridge holds: the last ones would find

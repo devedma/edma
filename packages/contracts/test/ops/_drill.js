@@ -8,6 +8,9 @@
 // of contracts on the same Hardhat chain: PoVMirror behind a MockCrossDomainMessenger pair
 // (src/export/test/MockCrossDomainMessenger.sol), deployed by deployAll's own `l1` step.
 //
+// USDvf is closed (D-30): after the hand-over the Safe admits the supplier and the buyback desk
+// as participants (see below), as routine-participants.md has it.
+//
 // What differs from a public network, and so is NOT drilled here: the admin is an EOA, not a
 // Safe (a Safe executes the same calls); the L2→L1 path is a mock messenger without proofs or the
 // 7-day delay; EDM is the fallback MockBridgedEDM (no L1 bridge), so BurnReserve moves bought EDM
@@ -98,6 +101,17 @@ async function deployProduction() {
   await f.registry.connect(k.safe).acceptNetworkAdmin();
   await f.registry.connect(k.safe).acceptApplication(f.TRADE_APP);
   await f.registry.connect(k.safe).acceptApplication(f.ENERGY_APP);
+
+  // USDvf is deployed closed (decision D-30; ops/runbooks/routine-participants.md): only
+  // participants can receive it. The deployment admits the treasury and the BurnReserve
+  // (`closedLoop.participants` of the address file); the Safe then admits, after KYC, the
+  // supplier (before its first order is funded) and the buyback desk (the operator's off-ramp
+  // wallet, the `to` of BurnReserve.openBuyback). Nobody else — the stranger stays an outsider.
+  // A deploy script from before D-30 writes no `closedLoop` and admits nobody: the fee recipients
+  // are then admitted here too, so the drills describe the same system either way.
+  const admitted = [k.supplier.address, k.operator.address];
+  if (!deployment.closedLoop) admitted.push(k.treasury.address, c.BurnReserve);
+  await f.edsd.connect(k.safe).admitParticipants(admitted);
 
   // The address file as it must be rewritten after the hand-over (README, "After the hand-over").
   f.accepted = structuredClone(deployment);

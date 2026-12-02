@@ -78,6 +78,8 @@ describe("SDK parity with the contracts", function () {
     await registry.setConsumer(APP, consumer.address, true);
     await edsd.grantRole(await edsd.CONTROLLER_ROLE(), await settlement.getAddress());
     await settlement.grantRole(await settlement.OPERATOR_ROLE(), admin.address);
+    // USDvf is deployed closed (D-30): the supplier and the two fee recipients must be participants.
+    await edsd.admitParticipants([supplier.address, treasury.address, burnReserve.address]);
   });
 
   const sampleClaim = (n = 1) => ({

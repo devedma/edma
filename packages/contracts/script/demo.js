@@ -19,12 +19,20 @@
 //            (five L2→L1 messages for script/relay to deliver)
 //   bridges  with a `bridge` section in the address file: the buyback's EDM is deposited from L1
 //            through the StandardBridge and burned for real (L2EDM supply falls; the burn counter is
-//            reported towards L1EDMBurnLedger); the transfer recipient (dev account #17) bridges
-//            5,000 USDvf to L1EDSD; a LOCKED balance is refused by the real bridge. The bridge
-//            withdrawal and the burn report are two more L2→L1 messages for script/relay
+//            reported towards L1EDMBurnLedger). USDvf open with an L1EDSD: the transfer recipient
+//            (dev account #17) bridges 5,000 USDvf to L1EDSD; a LOCKED balance is refused by the
+//            real bridge; the bridge withdrawal and the burn report are two more L2→L1 messages
+//            for script/relay. USDvf closed: no L1EDSD; the recipient's bridge-out reverts
+//            RecipientNotParticipant(L2StandardBridge) — only the burn report goes to L1
+//   closed   USDvf is closed by default (decision D-30; read from chain, EDSD.transfersOpen()).
+//   loop     Then the signer, as EDSD's default admin, admits the supplier (before funding), the
+//            transfer recipient and the buyback's off-ramp desk as participants, after showing
+//            that the transfer to the not-yet-admitted recipient reverts RecipientNotParticipant.
+//            Protections shown: 7 (open), 8 (open, with L1EDSD), 8 (closed), 9 (closed, bridges)
 //
 // The signer must be the operator, the admin of FeeRouter, the network admin and the owner of
-// both applications (it is, on a deployment without ADMIN_ADDRESS). A 16-attestor export is a
+// both applications, and — while USDvf is closed — the default admin of EDSD (it is all of these
+// on a deployment without ADMIN_ADDRESS). A 16-attestor export is a
 // separate script: script/demo-export-max.js.
 //
 // Safe to run repeatedly on the same chain: every run uses a fresh order, bill of lading, device,

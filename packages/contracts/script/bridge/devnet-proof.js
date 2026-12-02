@@ -117,6 +117,14 @@ async function main() {
   };
 
   line(`── step ${STEP} — account ${me} (dev #${process.env.BRIDGE_DEV_INDEX || B.DEFAULT_DEV_INDEX}), L1 bridge ${o.l1Bridge}`);
+  // USDvf crosses the bridge only once it is open (decision D-30): on a devnet deployed closed (the
+  // default) neither the borrowed USDvf nor the bridge-out could reach this account or the bridge.
+  if (!(await B.edsdTransfersOpen(l2, edsdAddr))) {
+    throw new Error(
+      "USDvf is closed (D-30): the admin must call openTransfers() first. This proof bridges USDvf, so it needs a devnet " +
+        "deployed with EDSD_TRANSFERS=open (or the admin's openTransfers() on this one). Nothing was sent."
+    );
+  }
 
   if (STEP === "setup") {
     if (state.steps.setup) throw new Error("setup was already run (bridge-proof.json exists): use a fresh --out directory");

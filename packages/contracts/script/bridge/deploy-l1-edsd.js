@@ -6,6 +6,9 @@
 // ADMIN_ADDRESS is someone else starts the two-step hand-over to it; the deployer never holds
 // PAUSER_ROLE and its admin leaves it when ADMIN_ADDRESS calls acceptDefaultAdminTransfer() on L1.
 // The run FAILS (exit 1) if, at the end, L1EDSD has no pauser — on every network.
+// It is REFUSED, before anything is sent, while USDvf is closed (decision D-30: EDSD is deployed
+// with transfersOpen() false and the L2StandardBridge can never receive it): the EDSD admin calls
+// openTransfers() (one-way) first, then this script deploys L1EDSD.
 // Reads everything back and writes bridge-addresses.json into the --out directory. Deploys
 // nothing on L2 and changes nothing that exists.
 //
@@ -22,6 +25,10 @@ async function main() {
   const o = await B.optionsFromEnv(hre);
   const edsd = o.edsd || B.edsdFromDeployment(o.l2ChainId);
   if (!edsd) throw new Error("EDSD_ADDRESS is required: USDvf on the L2 (no deployment file for this chain was found)");
+  // Also checked inside deployL1EDSD; said here first, in the operator's terms.
+  if (!(await B.edsdTransfersOpen(o.l2Provider, edsd))) {
+    throw new Error(`USDvf is closed (D-30): the admin must call openTransfers() first (the EDSD contract ${edsd}: transfersOpen() is false). Nothing was sent.`);
+  }
   const result = await B.deployL1EDSD(hre, {
     l1Signer: o.l1Signer, l2Provider: o.l2Provider, l1Bridge: o.l1Bridge, l2Bridge: o.l2Bridge, edsd,
     name: o.l1EdsdName, symbol: o.l1EdsdSymbol, admin: o.admin, adminDelay: o.adminDelay, guardian: o.guardian,

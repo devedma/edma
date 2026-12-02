@@ -501,6 +501,9 @@ describe("Security regression", function () {
       const f = await loadFixture(twoFundedOrders);
       const s = f.supplier;
       const edsd = f.edsd;
+      // The worst case for the lock: the attacker is an admitted participant (D-30), so only the
+      // lock rule stands between it and the locked USDvf.
+      await edsd.connect(f.admin).admitParticipant(f.attacker.address);
       const before = await moneyState(f, [ORDER1, ORDER2]);
 
       for (const amount of [1n, u(90000), PO_TOTAL]) {
@@ -548,6 +551,7 @@ describe("Security regression", function () {
 
     it("after one milestone settles only its net is movable; the rest stays locked", async function () {
       const f = await loadFixture(twoFundedOrders);
+      await f.edsd.connect(f.admin).admitParticipant(f.attacker.address); // worst case, as above (D-30)
       await settleOk(f, ORDER1, ON_BOARD);
       const net = u(89550);
       await expect(f.edsd.connect(f.supplier).transfer(f.recipient.address, net + 1n)).to.be.revertedWithCustomError(
@@ -654,6 +658,9 @@ describe("Security regression", function () {
       const pick = (arr) => arr[int(arr.length)];
       const suppliers = [f.supplier, f.supplier2, f.recipient];
       const sinks = [f.stranger, f.attacker];
+      // The transfers of this run go to the two sinks: admitted (D-30), so that the accounting is what
+      // is tested here. The closed loop under random sequences is in test/settlement/Stateful.test.js.
+      await f.edsd.connect(f.admin).admitParticipants(sinks.map((x) => x.address));
       const holders = [...suppliers, ...sinks, f.treasury, f.burnReserve].map((x) => x.address);
 
       // Orders with random totals (deliberately not round), 1–5 milestones, random weights.
@@ -1145,6 +1152,69 @@ describe("Security regression", function () {
       expect(await f.edsd.lockedOf(f.supplier.address)).to.equal(PO_TOTAL - u(90000));
       expect(await f.edsd.balanceOf(f.attacker.address)).to.equal(0n);
       expect(await f.edsd.balanceOf(await f.attackerContract.getAddress())).to.equal(0n);
+    });
+  });
+
+  describe("18. USDvf cannot leave the closed loop (D-30), and nobody is trapped in it", function () {
+    async function settledOnce() {
+      const f = await twoFundedOrders();
+      await settleOk(f, ORDER1, ON_BOARD);
+      return f;
+    }
+
+    it("an outsider gets nothing by any path: transfer, approval + transferFrom, a contract pulling, a fee, a lock", async function () {
+      const f = await loadFixture(settledOnce);
+      const attackerContract = await f.attackerContract.getAddress();
+      const before = await moneyState(f, [ORDER1, ORDER2]);
+      await expect(f.edsd.connect(f.supplier).transfer(f.attacker.address, u(1)))
+        .to.be.revertedWithCustomError(f.edsd, "RecipientNotParticipant").withArgs(f.attacker.address);
+      await f.edsd.connect(f.supplier).approve(f.attacker.address, ethers.MaxUint256);
+      await expect(f.edsd.connect(f.attacker).transferFrom(f.supplier.address, f.attacker.address, u(1)))
+        .to.be.revertedWithCustomError(f.edsd, "RecipientNotParticipant");
+      await expect(f.edsd.connect(f.attacker).transferFrom(f.supplier.address, attackerContract, u(1)))
+        .to.be.revertedWithCustomError(f.edsd, "RecipientNotParticipant");
+      // the admin pointing a fee at an outsider stops settlements; it does not pay the outsider
+      await f.settlement.connect(f.admin).setTreasury(f.attacker.address);
+      await expect(settleOk(f, ORDER1, CUSTOMS)).to.be.revertedWithCustomError(f.edsd, "RecipientNotParticipant");
+      await f.settlement.connect(f.admin).setTreasury(f.treasury.address);
+      // an order for the attacker cannot be funded
+      await createOrder(f, id("PO-attacker"), { supplier: f.attacker.address });
+      await expect(f.settlement.connect(f.operator).fundOrder(id("PO-attacker"), id("pay")))
+        .to.be.revertedWithCustomError(f.edsd, "RecipientNotParticipant");
+      // the attacker cannot admit itself or open the token
+      await expect(f.edsd.connect(f.attacker).admitParticipant(f.attacker.address)).to.be.revertedWithCustomError(f.edsd, "AccessControlUnauthorizedAccount");
+      await expect(f.edsd.connect(f.operator).openTransfers()).to.be.revertedWithCustomError(f.edsd, "AccessControlUnauthorizedAccount");
+      expect(await f.edsd.balanceOf(f.attacker.address)).to.equal(0n);
+      expect(await f.edsd.balanceOf(attackerContract)).to.equal(0n);
+      expect(JSON.stringify(await moneyState(f, [ORDER1, ORDER2]))).to.equal(JSON.stringify(before));
+    });
+
+    it("the L2StandardBridge predeploy can never hold USDvf while closed", async function () {
+      const f = await loadFixture(settledOnce);
+      const bridge = ethers.getAddress("0x4200000000000000000000000000000000000010");
+      await expect(f.edsd.connect(f.admin).admitParticipant(bridge)).to.be.revertedWithCustomError(f.edsd, "ParticipantNotAllowed");
+      await expect(f.edsd.connect(f.supplier).transfer(bridge, u(1))).to.be.revertedWithCustomError(f.edsd, "RecipientNotParticipant");
+      expect(await f.edsd.balanceOf(bridge)).to.equal(0n);
+    });
+
+    it("removing every participant traps nobody: each holder still redeems its whole free balance; the invariants hold", async function () {
+      const f = await loadFixture(settledOnce);
+      await f.edsd.connect(f.admin).grantRole(await f.edsd.REDEEMER_ROLE(), f.admin.address);
+      const holders = [f.supplier, f.supplier2, f.treasury, f.burnReserve];
+      await f.edsd.connect(f.admin).removeParticipants([...holders, f.recipient].map((x) => x.address));
+      for (const who of holders) {
+        expect(await f.edsd.balanceOf(who.address) >= await f.edsd.lockedOf(who.address)).to.equal(true);
+        const free = await f.edsd.freeBalanceOf(who.address);
+        if (free === 0n) continue;
+        await f.edsd.connect(who).requestRedemption(free, id("exit"));
+        await f.edsd.connect(f.admin).settleRedemption(await f.edsd.redemptionCount());
+        expect(await f.edsd.freeBalanceOf(who.address)).to.equal(0n);
+      }
+      // what is still locked is unwound the usual way (reclaim through the settlement contract)
+      await f.settlement.connect(f.operator).cancelOrder(ORDER1, REFUND);
+      await f.settlement.connect(f.operator).cancelOrder(ORDER2, REFUND);
+      expect(await f.edsd.totalLocked()).to.equal(0n);
+      expect(await f.edsd.totalSupply()).to.equal(0n);
     });
   });
 });

@@ -360,6 +360,37 @@ describe("keeper: wave-8 duties (storedStatusOf, EDM burn reports, bridge alerts
   });
 });
 
+describe("keeper: USDvf closed loop (D-30) — no L1EDSD", function () {
+  it("loadAddresses: a deployment whose bridge section has L1EDSD null (and edsd null) loads; l1Edsd stays null, the EDM leg is kept", function () {
+    const { loadAddresses } = require("../../script/keeper/keeper");
+    const a = (n) => "0x" + String(n).repeat(40);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "keeper-closed-"));
+    const file = path.join(dir, "addresses.json");
+    fs.writeFileSync(file, JSON.stringify({
+      chainId: 741, blockNumber: 5, contracts: { EDSD: a(1), PoVGate: a(2), BurnReserve: a(3) },
+      export: { exporter: a(4), mirror: a(5), l1: { messenger: a(6), chainId: 900 } },
+      bridge: { L1EDSD: null, edsd: null, L1EDM: a(7), L2EDM: a(8), L1EDMBurnLedger: a(9), l2StandardBridge: "0x4200000000000000000000000000000000000010" },
+      closedLoop: { transfersOpen: false, participants: [a(3)] },
+    }));
+    const got = loadAddresses({ ...K.loadConfig({}), deployment: file });
+    expect(got.bridge).to.include({ l1Edsd: null, edsd: a(1), l2Edm: a(8), burnReserve: a(3) });
+  });
+
+  it("a keeper without L1EDSD ticks cleanly: no supply check (null in bridge.check), no alert, health ok; an EDM withdrawal is still watched", async function () {
+    const f = await loadFixture(deployAll);
+    const { b } = f;
+    const { keeper, w } = await start(f, { bridge: { l1Edsd: null } });
+    expect(keeper.l1Edsd).to.equal(null);
+    await w.sync();
+    await keeper.tick();
+    expect(keeper.state.alerts).to.deep.equal([]);
+    expect(keeper.state.bridgeCheck).to.include({ l1EdsdSupply: null, escrow: null, failed: 0 });
+    expect(keeper.health().status).to.equal("ok");
+    expect(keeper.health().bridge.alerts).to.deep.equal([]);
+    expect(b.addr.l1Edsd).to.be.a("string"); // the fixture has one; the keeper was simply not told
+  });
+});
+
 describe("keeper lib: burn reports and bridge alerts (pure)", function () {
   it("burnReportDue: only when triggered and the counter is ahead", function () {
     expect(K.burnReportDue({ totalBurned: 5n, lastReportedBurned: 4n, triggered: true })).to.equal(true);

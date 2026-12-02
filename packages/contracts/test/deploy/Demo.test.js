@@ -179,12 +179,13 @@ describeWithScripts("demo: script/lib/demo.js on a fresh deployment", function (
       expect(await f.gate.recordCount()).to.equal(6n);
     });
 
-    it("protections: all seven are observed, each as a recorded verdict, a revert or an unchanged fee", async function () {
+    it("protections: all eight are observed (USDvf closed by default), each as a recorded verdict, a revert or an unchanged fee", async function () {
       const f = await loadFixture(ranOnce);
       const s = f.summary;
       const c = f.deployment.contracts;
-      expect(s.protections.map((p) => p.name)).to.have.members(demoLib.PROTECTIONS);
-      expect(s.protections.length).to.equal(7);
+      expect(s.protections.map((p) => p.name)).to.have.members([...demoLib.PROTECTIONS, ...demoLib.CLOSED_PROTECTIONS]);
+      expect(demoLib.protectionsFor({ transfersOpen: false, hasBridge: false, edsdBridged: false })).to.have.lengthOf(8);
+      expect(s.protections.length).to.equal(8);
       expect(s.protections.filter((p) => !p.ok)).to.deep.equal([]);
       const by = (name) => s.protections.find((p) => p.name === name);
       const failedTopic = f.gate.interface.getEvent("ClaimFailed").topicHash;
@@ -514,7 +515,14 @@ describeWithScripts("demo: script/lib/demo.js on a fresh deployment", function (
       expect(await f.reserve.totalEdmBurned()).to.equal(edmUnits(2000));
       expect(await f.gate.recordCount()).to.equal(12n);
       expect(second.protections.filter((p) => !p.ok)).to.deep.equal([]);
-      expect(second.protections.length).to.equal(7);
+      expect(second.protections.length).to.equal(8);
+      // closed loop: the recipient, admitted by the first run, was removed to show the refusal again
+      // and admitted again; the new supplier and off-ramp desk were admitted
+      expect(second.closedLoop.removed.map((x) => x.account)).to.deep.equal([second.addresses.recipient]);
+      expect(second.closedLoop.admitted.map((x) => x.account)).to.deep.equal([second.order.supplier, second.addresses.recipient, second.addresses.offRamp]);
+      expect(second.protections.find((p) => p.name === "USDvf to an outsider (closed loop)").revert)
+        .to.equal(`RecipientNotParticipant(${second.addresses.recipient})`);
+      expect(await f.edsd.balanceOf(second.addresses.recipient)).to.equal(usd(50000));
       // the period cap counts both runs' buybacks: 500 of 10,000 used
       expect(await f.reserve.withdrawnInPeriod()).to.equal(usd(500));
       expect(second.protections.find((p) => p.name === "buyback beyond the period cap").revert)
@@ -546,8 +554,8 @@ describeWithScripts("demo: script/lib/demo.js on a fresh deployment", function (
       expect(summary.export.revoked).to.equal(null);
       expect(summary.export.records).to.deep.equal([]);
       for (const m of summary.milestones) expect(await f.gate.isValid(m.recordId), m.milestone).to.equal(true);
-      // the seven protections do not depend on the mirror
-      expect(summary.protections.map((p) => p.ok)).to.deep.equal([true, true, true, true, true, true, true]);
+      // the eight protections (USDvf closed) do not depend on the mirror
+      expect(summary.protections.map((p) => p.ok)).to.deep.equal([true, true, true, true, true, true, true, true]);
       expect(await f.edsd.balanceOf(f.signers[5].address)).to.equal(usd(250));
       expect(await f.reserve.totalEdmBurned()).to.equal(edmUnits(1000));
       expect(await f.energyLedger.balanceOf(summary.energy.device.producer)).to.equal(25n);
@@ -566,6 +574,70 @@ describeWithScripts("demo: script/lib/demo.js on a fresh deployment", function (
       expect(await f.registry.isFactTypeAttestor(common.ENERGY_FACT_TYPES.METER_WINDOW, s[7].address)).to.equal(true);
       expect(await f.registry.isFactTypeAttestor(common.ENERGY_FACT_TYPES.REGISTRY_SERIAL, s[9].address)).to.equal(true);
       expect(await f.registry.isFactTypeAttestor(common.FACT_TYPES.BILL_OF_LADING, common.devWallet(16).address)).to.equal(false);
+    });
+  });
+
+  describe("the USDvf closed loop (D-30)", function () {
+    async function ranOnce() {
+      const f = await mirroredFixture();
+      const lines = [];
+      const summary = await demoLib.runDemo(hre, f.deployment, { log: (s) => lines.push(s), l1Provider: ethers.provider });
+      return { ...f, summary, lines };
+    }
+
+    it("closed (default): the transfer to the outsider reverts RecipientNotParticipant; the admin admits supplier, recipient and off-ramp desk", async function () {
+      const f = await loadFixture(ranOnce);
+      const s = f.summary;
+      expect(s.ok).to.equal(true);
+      expect(await f.edsd.transfersOpen()).to.equal(false);
+      expect(s.closedLoop.transfersOpen).to.equal(false);
+      expect(s.closedLoop.removed).to.deep.equal([]);
+      expect(s.closedLoop.admitted.map((x) => [x.account, x.as])).to.deep.equal([
+        [s.order.supplier, "the supplier"], [s.addresses.recipient, "the transfer recipient"], [s.addresses.offRamp, "the off-ramp desk of the buyback"],
+      ]);
+      for (const who of [s.order.supplier, s.addresses.recipient, s.addresses.offRamp]) expect(await f.edsd.isParticipant(who), who).to.equal(true);
+      const p = s.protections.find((x) => x.name === "USDvf to an outsider (closed loop)");
+      expect(p).to.include({ kind: "revert", ok: true, revert: `RecipientNotParticipant(${s.addresses.recipient})`, to: s.addresses.recipient });
+      // the order of the steps: supplier admitted before the funding, recipient after the refusal, desk before the buyback
+      const at = (re) => s.transactions.findIndex((t) => re.test(t.label));
+      expect(at(/admitParticipant\(.*the supplier/)).to.be.lessThan(at(/^fundOrder/));
+      expect(at(/admitParticipant\(.*the transfer recipient/)).to.be.lessThan(at(/^supplier transfers/));
+      expect(at(/admitParticipant\(.*the off-ramp desk/)).to.be.lessThan(at(/^openBuyback/));
+      expect(f.lines.join("\n")).to.match(/recipient not a participant \(simulated, not sent\) reverts: RecipientNotParticipant\(/);
+      // the money still reconciles: fees to the two system participants, the transfer to the admitted recipient
+      expect(await f.edsd.balanceOf(s.addresses.recipient)).to.equal(usd(25000));
+      expect(await f.edsd.balanceOf(s.addresses.offRamp)).to.equal(usd(250));
+      expect(await f.edsd.balanceOf(f.deployment.accounts.treasury)).to.equal(usd(250));
+    });
+
+    it("open (EDSD_TRANSFERS=open): exactly the scenario before D-30 — seven protections, nobody admitted", async function () {
+      const { deployment } = await deployLib.deployAll(hre, { log: quiet, edsdTransfers: "open" });
+      const f = await contractsOf(deployment);
+      const summary = await demoLib.runDemo(hre, deployment, { log: quiet });
+      expect(summary.failures).to.deep.equal([]);
+      expect(summary.closedLoop).to.deep.equal({ transfersOpen: true, admitted: [], removed: [] });
+      expect(summary.protections.map((p) => p.name)).to.deep.equal(demoLib.protectionsFor({ transfersOpen: true, hasBridge: false, edsdBridged: false }));
+      expect(summary.protections.map((p) => p.name)).to.have.members(demoLib.PROTECTIONS);
+      expect(summary.transactions.some((t) => /Participant/.test(t.label))).to.equal(false);
+      for (const who of [summary.order.supplier, summary.addresses.recipient, summary.addresses.offRamp]) {
+        expect(await f.edsd.isParticipant(who), who).to.equal(false);
+      }
+      expect(await f.edsd.balanceOf(summary.addresses.recipient)).to.equal(usd(25000));
+    });
+
+    it("closed: refuses to start, sending nothing, when the signer is not EDSD's default admin", async function () {
+      const f = await loadFixture(plainFixture);
+      await f.edsd.beginDefaultAdminTransfer(f.signers[14].address);
+      await f.edsd.connect(f.signers[14]).acceptDefaultAdminTransfer();
+      const block = await ethers.provider.getBlockNumber();
+      await expect(demoLib.runDemo(hre, f.deployment, { log: quiet }))
+        .to.be.rejectedWith(/USDvf is closed \(D-30\) and 0x[0-9a-fA-F]{40} is not the default admin of the EDSD contract/);
+      expect(await ethers.provider.getBlockNumber()).to.equal(block);
+      // once the (new) admin opens USDvf, the signer no longer needs to be its admin
+      await f.edsd.connect(f.signers[14]).openTransfers();
+      const summary = await demoLib.runDemo(hre, f.deployment, { log: quiet });
+      expect(summary.failures).to.deep.equal([]);
+      expect(summary.protections).to.have.lengthOf(7);
     });
   });
 

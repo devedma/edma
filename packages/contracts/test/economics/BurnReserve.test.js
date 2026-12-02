@@ -75,6 +75,12 @@ describe("BurnReserve", function () {
     // mechanics, so it uses the weakest bound there is; the bound itself is tested in
     // BurnReserveLimits.test.js.
     await reserve.connect(admin).setMinEdmPerEdsd(MIN_EDM_PER_EDSD);
+    // USDvf is deployed closed (D-30): admit everyone these tests pay USDvf to — the reserve, the
+    // holder that funds it, the off-ramp desk, both operators and the treasury. `stranger` stays an
+    // outsider; the closed-loop rules for buybacks are tested in test/settlement/EDSDClosedLoop.test.js.
+    await edsd.connect(admin).admitParticipants([
+      await reserve.getAddress(), holder.address, offRamp.address, operator.address, operator2.address, treasury.address,
+    ]);
     const sink = await ethers.getContractAt("EdmSink", await reserve.sink());
     const OPERATOR_ROLE = await reserve.OPERATOR_ROLE();
     const PAUSER_ROLE = await reserve.PAUSER_ROLE();
@@ -414,6 +420,8 @@ describe("BurnReserve", function () {
       const reserveAddr = await reserve.getAddress();
       await t.settlement.connect(t.admin).setBurnReserve(reserveAddr);
       expect(await t.settlement.burnReserve()).to.equal(reserveAddr);
+      // closed loop (D-30): the new reserve and the buyback desk must be participants
+      await t.edsd.connect(t.admin).admitParticipants([reserveAddr, t.stranger.address]);
 
       const ORDER = id("PO-burn-1");
       await h.createAndFund(t, ORDER);

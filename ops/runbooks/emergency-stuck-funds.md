@@ -6,6 +6,13 @@
 "stuck funds, USDvf bridged out with a wrong remote token", "stuck funds, USDvf paused when a deposit from L1 lands"
 (and `test/ops/02-pause-everything.drill.test.js` — "L1EDSD pause on Ethereum" for the L1 replay).
 
+**§1 and §2 apply only after USDvf is opened.** At launch USDvf is closed (decision D-30,
+`routine-participants.md`): the L2StandardBridge can never receive it (the bridge's pull reverts
+`RecipientNotParticipant`), no L1EDSD exists and no USDvf can be bridged — neither with the right
+nor with a wrong remote token. While closed, a failed bridge message can only be an EDM one (§2).
+A USDvf payment that reverts `RecipientNotParticipant` is not stuck: nothing moved; admit the
+recipient (after KYC) or pay a participant.
+
 ## 1. USDvf bridged out with a wrong remote token — PERMANENT
 
 A holder called `L2StandardBridge.bridgeERC20(EDSD, <wrong L1 address>, …)` or
@@ -26,14 +33,15 @@ bridging back to the EDSD contract or to the zero address.
 ## 2. A failed bridge message
 
 The keeper alerts `bridge_message_failed`. Typical causes: L1EDSD paused when a withdrawal was
-finalized; `EDSD` paused when a deposit landed on L2. Nothing is lost: the message is recorded as
+finalized; `EDSD` paused when a deposit landed on L2 (both only once USDvf is open and L1EDSD
+exists; while closed, only EDM messages can fail). Nothing is lost: the message is recorded as
 failed in the receiving messenger.
 1. Remove the cause (unpause by the respective Safe: `L1EDSD.unpause()`, `EDSD.unpause()`).
 2. Anyone replays with the original six arguments:
    `L1CrossDomainMessenger.relayMessage(…)` on Ethereum, `L2CrossDomainMessenger.relayMessage(…)`
    on L2. The relayer's stage 5 replays L2→L1 messages; for L1→L2 deposits build the call from the
    `SentMessage` event on L1.
-3. Verify `L1EDSD.totalSupply()` ≤ `L2StandardBridge.deposits(<EDSD>, <L1EDSD>)`, equal when
+3. For USDvf: verify `L1EDSD.totalSupply()` ≤ `L2StandardBridge.deposits(<EDSD>, <L1EDSD>)`, equal when
    nothing is in transit (keeper check `l1edsd_supply_exceeds_escrow`).
 [Replay drilled on mock messengers only; on op-contracts v9 no message failed in the rehearsal.]
 

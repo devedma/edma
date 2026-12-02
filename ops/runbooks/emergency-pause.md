@@ -15,7 +15,7 @@ and "pause one contract: TradeSettlement alone", "pause the gate alone", "L1EDSD
 | `TradeSettlement` | `TradeSettlement.createOrder`, `TradeSettlement.fundOrder`, `TradeSettlement.settle` | `TradeSettlement.setFrozen`, `TradeSettlement.cancelMilestone`, `TradeSettlement.cancelOrder` | `EnforcedPause()` |
 | `EnergyApplication` | `EnergyApplication.submitMeterWindow`, `EnergyApplication.mintCLE`, `EnergyApplication.bindSerial`, `EnergyApplication.submitCarbonClaim` | device configuration by the operator, admin configuration; certificates transfer and retire (`EnergyCertificate` has no pause) | `EnforcedPause()` |
 | `BurnReserve` | `BurnReserve.openBuyback` only | `BurnReserve.closeBuyback`, `BurnReserve.burnStray`, `BurnReserve.sweepAfterCap`; `BurnReserve.cancelBuyback` only if `EDSD` is not paused (it moves USDvf) | `EnforcedPause()` |
-| `L1EDSD` (Ethereum) | every movement: transfers, the bridge's mint and burn | approvals, views | `EnforcedPause()`; a withdrawal finalized meanwhile **fails and is kept** for replay |
+| `L1EDSD` (Ethereum; exists only once USDvf is open, `routine-participants.md`) | every movement: transfers, the bridge's mint and burn | approvals, views | `EnforcedPause()`; a withdrawal finalized meanwhile **fails and is kept** for replay |
 
 `FeeRouter`, `EnergyLedger`, `EnergyCertificate`, `PoVExporter`, `PoVMirror`, `L2EDM` and
 `L1EDMBurnLedger` cannot be paused. Buyback deadlines keep running through a pause of `EDSD` (an open
@@ -39,7 +39,8 @@ guardian (exit 4, nothing sent), checks step 6's `PAUSER_ROLE` before planning `
 then reads every switch back and names each one that remains unpaused and why (exit 1). Without
 an L1 key the L2 pauses are sent and `L1EDSD` is reported as not sent: send it separately. The
 tool needs the L1 RPC for step 6 (`--l1-rpc` or `EDMA_L1_RPC_URL`); `--no-l1` skips L1EDSD and
-says so.
+says so. While USDvf is closed (decision D-30) the deployment has no L1EDSD (`bridge.L1EDSD` null):
+the tool plans the five L2 switches only and reports nothing missing; `unpause-all` has no U5.
 
 **Fallback, by hand** (tool not available): send the five L2 transactions back to back (do not
 wait for one to confirm before sending the next; use consecutive nonces), in this order — money
@@ -50,7 +51,8 @@ first, then verification, then the rest:
 3. `TradeSettlement.pause()`
 4. `EnergyApplication.pause()` — also stops `mintCLE`, which does not use the gate.
 5. `BurnReserve.pause()`
-6. On Ethereum, if USDvf on Ethereum could be affected (e.g. a controller minted free USDvf and bridged
+6. On Ethereum — only once USDvf is open and L1EDSD deployed; while closed there is nothing on
+   Ethereum to pause — if USDvf on Ethereum could be affected (e.g. a controller minted free USDvf and bridged
    it): the L1EDSD guardian sends `L1EDSD.pause()`. **Check first that the L1 guardian holds
    `PAUSER_ROLE`** (`L1EDSD.hasRole(L1EDSD.PAUSER_ROLE(), <guardian>)`): the deploy leaves this
    grant to the L1 Safe and the rehearsal never made it.
@@ -100,7 +102,7 @@ one with ✓ / ✗:
 | U2 | each switch | the expected admin will send it: `PoVRegistry.networkAdmin()` is the expected admin (gate); `<C>.defaultAdmin()` is the expected admin (EDSD, TradeSettlement, EnergyApplication, BurnReserve); `L1EDSD.defaultAdmin()` is the expected L1 admin |
 | U3 | all | `PoVRegistry.guardian()` is the expected guardian **and** nobody else holds `PAUSER_ROLE` on `EDSD`, `TradeSettlement`, `EnergyApplication`, `BurnReserve` or `L1EDSD` (from the `RoleGranted` / `RoleRevoked` scan): a stolen guardian key is rotated first (`emergency-guardian-key.md`) |
 | U4 | `EDSD` | the sum of `EDSD.lockedByController(<c>)` over the controllers that hold `CONTROLLER_ROLE` now = `EDSD.totalLocked()` ≤ `EDSD.totalSupply()`, and `EDSD.pendingRedemptions()` = the USDvf balance of the EDSD contract (no stranded locks; `routine-weekly-checks.md`, "When a supply identity … does not hold") |
-| U5 | L1EDSD | `L1EDSD.totalSupply()` ≤ `L2StandardBridge.deposits(<EDSD>, <L1EDSD>)` (`EdmaBridgeSupplyInvariantViolated.md`) |
+| U5 | L1EDSD (only a deployment with L1EDSD: USDvf open) | `L1EDSD.totalSupply()` ≤ `L2StandardBridge.deposits(<EDSD>, <L1EDSD>)` (`EdmaBridgeSupplyInvariantViolated.md`) |
 
 "Expected" is the deployment file plus `--expected <expected-roles.json>` or flags such as
 `--after-handover`, `--admin <Safe>`, `--guardian <new guardian>` (after a rotation): see

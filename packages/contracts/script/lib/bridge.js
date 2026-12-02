@@ -46,6 +46,11 @@ const LEDGER_ABI = [
   "function escrowed() view returns (uint256)",
   "function effectiveTotalSupply() view returns (uint256)",
 ];
+// The options of L1EDSD in the `bridge` option, with the variable each comes from.
+const L1EDSD_OPTIONS = [
+  ["l1EdsdName", "L1_EDSD_NAME"], ["l1EdsdSymbol", "L1_EDSD_SYMBOL"], ["l1EdsdAdmin", "L1_EDSD_ADMIN_ADDRESS"],
+  ["l1EdsdGuardian", "L1_EDSD_GUARDIAN_ADDRESS"], ["l1EdsdAdminDelay", "L1_EDSD_ADMIN_DELAY"],
+];
 const L1EDSD_ABI = [
   ...B.TOKEN_ABI,
   "function bridge() view returns (address)",
@@ -139,6 +144,9 @@ async function inspectGivenEdm(provider, address, l2Bridge) {
 ///   l1Messenger      options.l1.messenger    l2Messenger   the exporter's L2 messenger
 ///   bridge           the `bridge` option     edmGiven   options.edm (an existing L2 token) or null
 ///   finalAdmin, guardian, adminDelay, allowEoaAdmin   of the L2 deployment (defaults of L1EDSD)
+///   deploysL1Edsd    false when USDvf stays closed (D-30, EDSD_TRANSFERS=closed): no L1EDSD is
+///                    deployed, its rails do not apply, and an L1EDSD option given anyway is refused
+///                    (default true)
 async function resolveBridge(hre, f) {
   const o = f.bridge;
   const l1Provider = f.l1Signer.provider;
@@ -166,22 +174,33 @@ async function resolveBridge(hre, f) {
   const l1EdsdGuardian = o.l1EdsdGuardian ? B.addressOption(o.l1EdsdGuardian, "L1EDSD guardian") : f.guardian;
   const l1EdsdAdminDelay = BigInt(o.l1EdsdAdminDelay ?? f.adminDelay);
   // On every chain (bridgeRefusals says the same on a public one, in its own words).
-  if (local && same(l1EdsdGuardian, l1EdsdAdmin)) {
+  if (f.deploysL1Edsd !== false && local && same(l1EdsdGuardian, l1EdsdAdmin)) {
     refusals.push("the guardian of L1EDSD equals its admin: the guardian is a separate, fast key that can only pause");
   }
   // L1EDSD is deployed with the L1 deployer as first admin, which grants the guardian and hands
   // the admin over (deployL1EDSD): a deployer that is also the guardian would keep PAUSER_ROLE.
-  if (local && !same(l1EdsdAdmin, l1Deployer) && same(l1EdsdGuardian, l1Deployer)) {
+  if (f.deploysL1Edsd !== false && local && !same(l1EdsdAdmin, l1Deployer) && same(l1EdsdGuardian, l1Deployer)) {
     refusals.push(`the guardian of L1EDSD is the L1 deployer ${l1Deployer}: the deployer's key must end the run with no power of its own`);
   }
   const add = (list) => { for (const why of list) if (!refusals.includes(why)) refusals.push(why); };
-  add(B.bridgeRefusals({
-    what: "l1edsd", l1ChainId, l2ChainId: f.chainId, adminDelay: l1EdsdAdminDelay, admin: l1EdsdAdmin,
-    adminHasCode: local ? true : (await l1Provider.getCode(l1EdsdAdmin)) !== "0x", allowEoaAdmin: f.allowEoaAdmin,
-    guardian: l1EdsdGuardian, nameGiven: Boolean(o.l1EdsdName), symbolGiven: Boolean(o.l1EdsdSymbol),
-    // In this flow both keys are the network's own (hardhat.config.js): never a default dev key.
-    l1KeyGiven: true, deployer: l1Deployer,
-  }));
+  const deploysL1Edsd = f.deploysL1Edsd !== false;
+  if (deploysL1Edsd) {
+    add(B.bridgeRefusals({
+      what: "l1edsd", l1ChainId, l2ChainId: f.chainId, adminDelay: l1EdsdAdminDelay, admin: l1EdsdAdmin,
+      adminHasCode: local ? true : (await l1Provider.getCode(l1EdsdAdmin)) !== "0x", allowEoaAdmin: f.allowEoaAdmin,
+      guardian: l1EdsdGuardian, nameGiven: Boolean(o.l1EdsdName), symbolGiven: Boolean(o.l1EdsdSymbol),
+      // In this flow both keys are the network's own (hardhat.config.js): never a default dev key.
+      l1KeyGiven: true, deployer: l1Deployer,
+    }));
+  } else {
+    const given = L1EDSD_OPTIONS.filter(([key]) => o[key] !== undefined).map(([, envName]) => envName);
+    if (given.length > 0) {
+      refusals.push(
+        `${given.join(", ")} given, but USDvf stays closed (EDSD_TRANSFERS=closed, decision D-30): L1EDSD is not deployed in ` +
+          "this run. Unset them, or deploy with EDSD_TRANSFERS=open"
+      );
+    }
+  }
 
   // EDM: deployed here (L2EDM, and the stand-in L1 token on local chains), or given.
   let givenEdm = null;
@@ -207,13 +226,14 @@ async function resolveBridge(hre, f) {
     refusals, local, l1ChainId, l2ChainId: f.chainId, l1Bridge, l2Bridge, l1Messenger: pair.l1Messenger, l2Messenger: pair.l2Messenger,
     l1Deployer, l1EdsdAdmin, l1EdsdGuardian, l1EdsdAdminDelay, l1EdsdName: o.l1EdsdName, l1EdsdSymbol: o.l1EdsdSymbol,
     l1Edm: o.l1Edm, l2EdmName: o.l2EdmName, l2EdmSymbol: o.l2EdmSymbol, withLedger: o.withLedger, givenEdm,
-    deploysEdm: !f.edmGiven,
+    deploysEdm: !f.edmGiven, deploysL1Edsd,
   };
 }
 
 /// The `bridge` section of the address file.
 ///   plan     of resolveBridge       edsd   L2 EDSD address
-///   l1Edsd   result of deployL1EDSD
+///   l1Edsd   result of deployL1EDSD, or null: not deployed (USDvf closed, D-30) — then L1EDSD and
+///            edsd are null and the section describes the EDM leg only
 ///   edm      result of deployEdmBridge, or null     given   plan.givenEdm with l1TokenHasBurnSelector, or null
 function bridgeSection(plan, { edsd, l1Edsd, edm, given, limits }) {
   let edmPart = null;
@@ -243,11 +263,11 @@ function bridgeSection(plan, { edsd, l1Edsd, edm, given, limits }) {
     l1Messenger: E.getAddress(plan.l1Messenger),
     l2Messenger: E.getAddress(plan.l2Messenger),
     // The four token-side contracts by name (null: not part of this deployment).
-    L1EDSD: l1Edsd.address,
+    L1EDSD: l1Edsd ? l1Edsd.address : null,
     L1EDM: edmPart ? edmPart.l1Token : null,
     L2EDM: edmPart ? edmPart.l2Token : null,
     L1EDMBurnLedger: edmPart ? edmPart.ledger : null,
-    edsd: {
+    edsd: l1Edsd ? {
       l2Token: E.getAddress(edsd), l1Token: l1Edsd.address, name: l1Edsd.name, symbol: l1Edsd.symbol, decimals: 6,
       // admin: the default admin now (the L1 deployer while a hand-over is pending, as
       // accounts.admin of the L2 contracts); pendingAdmin: the final admin until it accepts.
@@ -255,7 +275,7 @@ function bridgeSection(plan, { edsd, l1Edsd, edm, given, limits }) {
       guardianGranted: Boolean(l1Edsd.guardianTx),
       pending: [...l1Edsd.pending], deployer: l1Edsd.deployer, deployTx: l1Edsd.deployTx, deployBlock: l1Edsd.deployBlock,
       guardianTx: l1Edsd.guardianTx,
-    },
+    } : null,
     edm: edmPart,
     gasLimits: {
       bridgeMessage: B.BRIDGE_GAS_LIMIT,
@@ -316,15 +336,18 @@ async function verifyBridge(hre, deployment, t) {
   const { check, read, eq, isTrue, isFalse } = t;
   const l2 = t.l2Provider;
   const addr = (x) => E.isAddress(x || "");
+  // No L1EDSD: USDvf was closed when this was deployed (D-30); the section describes the EDM leg.
+  const hasL1Edsd = b.L1EDSD !== null && b.L1EDSD !== undefined;
 
-  check("bridge section: bridges, messengers and L1EDSD are addresses", [b.l1StandardBridge, b.l2StandardBridge, b.l1Messenger, b.l2Messenger, b.L1EDSD].every(addr));
+  check(hasL1Edsd ? "bridge section: bridges, messengers and L1EDSD are addresses" : "bridge section: bridges and messengers are addresses (no L1EDSD: USDvf closed)",
+    [b.l1StandardBridge, b.l2StandardBridge, b.l1Messenger, b.l2Messenger, ...(hasL1Edsd ? [b.L1EDSD] : [])].every(addr));
   check("bridge section is for this L2 chain", Number(b.l2ChainId) === t.chainId, `the file says ${b.l2ChainId}`);
   check("bridge section agrees with itself (flat addresses == detailed entries)",
-    same(b.L1EDSD, b.edsd?.l1Token) && same(b.edsd?.l2Token, c.EDSD) &&
+    (hasL1Edsd ? same(b.L1EDSD, b.edsd?.l1Token) && same(b.edsd?.l2Token, c.EDSD) : b.edsd === null) &&
       (b.edm ? same(b.L2EDM, b.edm.l2Token) && same(b.L1EDM, b.edm.l1Token) && same(b.L1EDMBurnLedger || E.ZeroAddress, b.edm.ledger || E.ZeroAddress)
         : b.L2EDM === null && b.L1EDM === null && b.L1EDMBurnLedger === null));
   check("bridge messages: gas limits recorded", Number(b.gasLimits?.bridgeMessage) >= 100_000 && Number(b.gasLimits?.burnReport) >= 100_000);
-  if (![b.l1StandardBridge, b.l2StandardBridge, b.l1Messenger, b.l2Messenger, b.L1EDSD].every(addr)) return;
+  if (![b.l1StandardBridge, b.l2StandardBridge, b.l1Messenger, b.l2Messenger, ...(hasL1Edsd ? [b.L1EDSD] : [])].every(addr)) return;
 
   // ── L2 side ───────────────────────────────────────────────────────────────
   const l2Bridge = new E.Contract(b.l2StandardBridge, B.BRIDGE_ABI, l2);
@@ -395,57 +418,64 @@ async function verifyBridge(hre, deployment, t) {
   await eq("the L1 messenger's counterpart is this L2's messenger (messages of this rollup only)",
     () => otherMessengerOf(l1, b.l1Messenger), b.l2Messenger);
 
-  // L1EDSD
-  const s = b.edsd || {};
-  const l1Edsd = new E.Contract(b.L1EDSD, L1EDSD_ABI, l1);
-  await read(`L1EDSD has code on L1 at ${b.L1EDSD}`, () => l1.getCode(b.L1EDSD), (code) => code !== "0x", "contract code");
-  await eq("L1EDSD.bridge == L1StandardBridge", () => l1Edsd.bridge(), b.l1StandardBridge);
-  await eq("L1EDSD.remoteToken == USDvf on L2", () => l1Edsd.remoteToken(), c.EDSD);
-  await read("L1EDSD has 6 decimals, as USDvf", () => l1Edsd.decimals(), (d) => Number(d) === 6, 6);
-  await isTrue("L1EDSD answers ERC-165 IOptimismMintableERC20 (the L1 bridge mints and burns it)", () => B.supports(l1Edsd, B.IFACE_OPTIMISM_MINTABLE));
-  await isFalse("L1EDSD does not answer ILegacyMintableERC20 (the bridge pairs it through remoteToken)", () => B.supports(l1Edsd, B.IFACE_LEGACY_MINTABLE));
-  await read(`L1EDSD name and symbol are "${s.name}" / ${s.symbol}`, async () => [await l1Edsd.name(), await l1Edsd.symbol()],
-    ([n, sym]) => n === s.name && sym === s.symbol, `${s.name} / ${s.symbol}`);
-  // As the L2 contracts in verifyWiring: `admin` is the default admin now, `pendingAdmin` the
-  // final admin while it has not accepted the hand-over the deployer started.
-  const finalL1Admin = s.pendingAdmin || s.admin;
-  await eq("L1EDSD.defaultAdmin == its recorded admin", () => l1Edsd.defaultAdmin(), s.admin);
-  await read(`L1EDSD.defaultAdminDelay == ${s.adminDelay} s`, () => l1Edsd.defaultAdminDelay(), (d) => Number(d) === Number(s.adminDelay), s.adminDelay);
-  await read(`L1EDSD.pendingDefaultAdmin == ${s.pendingAdmin || "none"}`, () => l1Edsd.pendingDefaultAdmin(),
-    (p) => same(p[0], s.pendingAdmin || E.ZeroAddress), s.pendingAdmin || "none");
-  check("L1EDSD: a guardian is recorded and is not the admin", addr(s.guardian) && !same(s.guardian, s.admin) && !same(s.guardian, finalL1Admin),
-    `guardian ${s.guardian}`);
-  // L1EDSD must have a pauser on every network: a guardian without PAUSER_ROLE is a failure,
-  // never a "to do" for the admin.
-  check("L1EDSD: the guardian's PAUSER_ROLE was granted in the deployment", s.guardianGranted === true && Boolean(s.guardianTx),
-    "bridge.edsd.guardianGranted is not true: L1EDSD was deployed without a pauser");
-  if (addr(s.guardian)) {
-    await isTrue("L1EDSD: guardian holds PAUSER_ROLE", async () => l1Edsd.hasRole(await l1Edsd.PAUSER_ROLE(), s.guardian));
-    await isFalse("L1EDSD: guardian does not hold DEFAULT_ADMIN_ROLE", async () => l1Edsd.hasRole(await l1Edsd.DEFAULT_ADMIN_ROLE(), s.guardian));
-  }
-  await isFalse("L1EDSD: admin does not hold PAUSER_ROLE", async () => l1Edsd.hasRole(await l1Edsd.PAUSER_ROLE(), finalL1Admin));
-  await isFalse("L1EDSD is not paused", () => l1Edsd.paused());
-  if (t.publicChain || s.pendingAdmin || (s.deployer && !same(s.deployer, finalL1Admin))) {
-    await isFalse("L1EDSD: its deployer does not hold PAUSER_ROLE", async () => l1Edsd.hasRole(await l1Edsd.PAUSER_ROLE(), s.deployer));
-    // The default admin cannot be renounced: either it has left the deployer already, or its
-    // hand-over to the final admin is pending (listed in bridge.edsd.pending).
-    await read(`L1EDSD: its deployer is not the default admin (or its hand-over to ${s.pendingAdmin || "the final admin"} is pending)`,
-      async () => [await l1Edsd.defaultAdmin(), (await l1Edsd.pendingDefaultAdmin())[0]],
-      ([current, next]) => !same(current, s.deployer) || (Boolean(s.pendingAdmin) && same(next, s.pendingAdmin) &&
-        Array.isArray(s.pending) && s.pending.some((p) => p.includes("acceptDefaultAdminTransfer"))),
-      "another admin, or a pending hand-over");
-  }
-  if (t.publicChain) {
-    check("L1EDSD: the admin delay is not zero (public network)", Number(s.adminDelay) > 0);
-    await read("L1EDSD: the admin has code on L1 (or a single key was accepted explicitly)", () => l1.getCode(finalL1Admin),
-      (code) => code !== "0x" || Boolean(deployment.config?.allowEoaAdmin), "contract code");
-  }
-  // Supply: one L1EDSD for every EDSD the L2 bridge holds for the pair, never more (less while a
-  // withdrawal is on its way to L1).
-  await read("L1EDSD.totalSupply ≤ L2StandardBridge.deposits(EDSD, L1EDSD) (never more on L1 than escrowed on L2)",
-    async () => [await l1Edsd.totalSupply(), await l2Bridge.deposits(c.EDSD, b.L1EDSD)], ([supply, escrow]) => supply <= escrow, "supply ≤ escrow");
+  if (hasL1Edsd) await verifyL1Edsd();
+  else t.log("     · no L1EDSD in the bridge section: USDvf was closed at deployment (D-30); the EDM leg is checked alone");
+  if (edm) await verifyL1Edm();
+  return;
 
-  if (edm) {
+  async function verifyL1Edsd() {
+    // L1EDSD
+    const s = b.edsd || {};
+    const l1Edsd = new E.Contract(b.L1EDSD, L1EDSD_ABI, l1);
+    await read(`L1EDSD has code on L1 at ${b.L1EDSD}`, () => l1.getCode(b.L1EDSD), (code) => code !== "0x", "contract code");
+    await eq("L1EDSD.bridge == L1StandardBridge", () => l1Edsd.bridge(), b.l1StandardBridge);
+    await eq("L1EDSD.remoteToken == USDvf on L2", () => l1Edsd.remoteToken(), c.EDSD);
+    await read("L1EDSD has 6 decimals, as USDvf", () => l1Edsd.decimals(), (d) => Number(d) === 6, 6);
+    await isTrue("L1EDSD answers ERC-165 IOptimismMintableERC20 (the L1 bridge mints and burns it)", () => B.supports(l1Edsd, B.IFACE_OPTIMISM_MINTABLE));
+    await isFalse("L1EDSD does not answer ILegacyMintableERC20 (the bridge pairs it through remoteToken)", () => B.supports(l1Edsd, B.IFACE_LEGACY_MINTABLE));
+    await read(`L1EDSD name and symbol are "${s.name}" / ${s.symbol}`, async () => [await l1Edsd.name(), await l1Edsd.symbol()],
+      ([n, sym]) => n === s.name && sym === s.symbol, `${s.name} / ${s.symbol}`);
+    // As the L2 contracts in verifyWiring: `admin` is the default admin now, `pendingAdmin` the
+    // final admin while it has not accepted the hand-over the deployer started.
+    const finalL1Admin = s.pendingAdmin || s.admin;
+    await eq("L1EDSD.defaultAdmin == its recorded admin", () => l1Edsd.defaultAdmin(), s.admin);
+    await read(`L1EDSD.defaultAdminDelay == ${s.adminDelay} s`, () => l1Edsd.defaultAdminDelay(), (d) => Number(d) === Number(s.adminDelay), s.adminDelay);
+    await read(`L1EDSD.pendingDefaultAdmin == ${s.pendingAdmin || "none"}`, () => l1Edsd.pendingDefaultAdmin(),
+      (p) => same(p[0], s.pendingAdmin || E.ZeroAddress), s.pendingAdmin || "none");
+    check("L1EDSD: a guardian is recorded and is not the admin", addr(s.guardian) && !same(s.guardian, s.admin) && !same(s.guardian, finalL1Admin),
+      `guardian ${s.guardian}`);
+    // L1EDSD must have a pauser on every network: a guardian without PAUSER_ROLE is a failure,
+    // never a "to do" for the admin.
+    check("L1EDSD: the guardian's PAUSER_ROLE was granted in the deployment", s.guardianGranted === true && Boolean(s.guardianTx),
+      "bridge.edsd.guardianGranted is not true: L1EDSD was deployed without a pauser");
+    if (addr(s.guardian)) {
+      await isTrue("L1EDSD: guardian holds PAUSER_ROLE", async () => l1Edsd.hasRole(await l1Edsd.PAUSER_ROLE(), s.guardian));
+      await isFalse("L1EDSD: guardian does not hold DEFAULT_ADMIN_ROLE", async () => l1Edsd.hasRole(await l1Edsd.DEFAULT_ADMIN_ROLE(), s.guardian));
+    }
+    await isFalse("L1EDSD: admin does not hold PAUSER_ROLE", async () => l1Edsd.hasRole(await l1Edsd.PAUSER_ROLE(), finalL1Admin));
+    await isFalse("L1EDSD is not paused", () => l1Edsd.paused());
+    if (t.publicChain || s.pendingAdmin || (s.deployer && !same(s.deployer, finalL1Admin))) {
+      await isFalse("L1EDSD: its deployer does not hold PAUSER_ROLE", async () => l1Edsd.hasRole(await l1Edsd.PAUSER_ROLE(), s.deployer));
+      // The default admin cannot be renounced: either it has left the deployer already, or its
+      // hand-over to the final admin is pending (listed in bridge.edsd.pending).
+      await read(`L1EDSD: its deployer is not the default admin (or its hand-over to ${s.pendingAdmin || "the final admin"} is pending)`,
+        async () => [await l1Edsd.defaultAdmin(), (await l1Edsd.pendingDefaultAdmin())[0]],
+        ([current, next]) => !same(current, s.deployer) || (Boolean(s.pendingAdmin) && same(next, s.pendingAdmin) &&
+          Array.isArray(s.pending) && s.pending.some((p) => p.includes("acceptDefaultAdminTransfer"))),
+        "another admin, or a pending hand-over");
+    }
+    if (t.publicChain) {
+      check("L1EDSD: the admin delay is not zero (public network)", Number(s.adminDelay) > 0);
+      await read("L1EDSD: the admin has code on L1 (or a single key was accepted explicitly)", () => l1.getCode(finalL1Admin),
+        (code) => code !== "0x" || Boolean(deployment.config?.allowEoaAdmin), "contract code");
+    }
+    // Supply: one L1EDSD for every EDSD the L2 bridge holds for the pair, never more (less while a
+    // withdrawal is on its way to L1).
+    await read("L1EDSD.totalSupply ≤ L2StandardBridge.deposits(EDSD, L1EDSD) (never more on L1 than escrowed on L2)",
+      async () => [await l1Edsd.totalSupply(), await l2Bridge.deposits(c.EDSD, b.L1EDSD)], ([supply, escrow]) => supply <= escrow, "supply ≤ escrow");
+  }
+
+  async function verifyL1Edm() {
     const l1Edm = new E.Contract(edm.l1Token, B.TOKEN_ABI, l1);
     const token = new E.Contract(edm.l2Token, L2EDM_ABI, l2);
     await read(`EDM (L1) has code at ${edm.l1Token}`, () => l1.getCode(edm.l1Token), (code) => code !== "0x", "contract code");
@@ -475,6 +505,6 @@ async function verifyBridge(hre, deployment, t) {
 }
 
 module.exports = {
-  L2EDM_ABI, LEDGER_ABI, L1EDSD_ABI,
+  L2EDM_ABI, LEDGER_ABI, L1EDSD_ABI, L1EDSD_OPTIONS,
   bridgeOptionsFromEnv, resolveBridge, inspectGivenEdm, bridgeSection, verifyBridge, holderBurnReachable, revertDataOf, otherMessengerOf,
 };

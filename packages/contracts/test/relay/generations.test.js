@@ -267,6 +267,58 @@ describe("relay generations: --all-pending sources", function () {
     expect(R.pendingSources({ sources: ["edm-burn"], l2Edm }).filters).to.have.length(1);
   });
 
+  it("USDvf closed loop (D-30): edsd-bridge is skipped as closed — not an error, also when named — while the other sources scan", function () {
+    const closed = R.pendingSources({ exporter, edsd, l2Edm, edsdClosed: true });
+    expect(closed.filters.map((f) => f.source)).to.deep.equal(["export", "edm-burn"]);
+    expect(closed.skipped).to.have.length(1);
+    expect(closed.skipped[0]).to.include({ source: "edsd-bridge", closed: true });
+    expect(closed.skipped[0].why).to.match(/EDSD.transfersOpen\(\) is false, decision D-30/);
+    // open, or unknown (an EDSD from before D-30): scanned as before
+    for (const edsdClosed of [false, null]) expect(R.pendingSources({ edsd, edsdClosed }).filters.map((f) => f.source)).to.deep.equal(["edsd-bridge"]);
+  });
+
+  it("USDvf closed loop: knownTokens reads EDSD.transfersOpen() on L2 and tolerates L1EDSD null in the bridge section; collectTxHashes passes over a closed edsd-bridge even when named", async function () {
+    const sel = (sig) => ethers.id(sig).slice(0, 10);
+    const coder = ethers.AbiCoder.defaultAbiCoder();
+    /// An L2 that answers transfersOpen() with `open` (or reverts for an EDSD from before D-30) and reverts everything else.
+    const l2 = (open) => ({
+      provider: null,
+      call: async (tx) => {
+        if (tx.data.startsWith(sel("transfersOpen()")) && open !== undefined) return coder.encode(["bool"], [open]);
+        throw noSuchFunction();
+      },
+    });
+    const dep = {
+      contracts: { EDSD: edsd, EDM: l2Edm },
+      bridge: { L1EDSD: null, edsd: null, L2EDM: null, L1EDMBurnLedger: null, edm: null },
+    };
+    const closed = await R.knownTokens({}, dep, l2(false));
+    expect(closed).to.include({ edsd, l1Edsd: null, edsdClosed: true });
+    expect((await R.knownTokens({}, dep, l2(true))).edsdClosed).to.equal(false);
+    expect((await R.knownTokens({}, dep, l2(undefined))).edsdClosed).to.equal(null);
+    expect((await R.knownTokens({}, { contracts: {} }, l2(false))).edsdClosed).to.equal(null); // no EDSD address: nothing read
+
+    const logs = [];
+    const realLog = console.log;
+    console.log = (...a) => logs.push(a.join(" "));
+    try {
+      const ctx = {
+        o: { txs: [], allPending: true, sources: ["edsd-bridge"] }, known: closed, exporter: null, deployment: { json: null },
+        l2: { getBlockNumber: async () => 10, getLogs: async () => { throw new Error("must not scan"); } },
+      };
+      expect(await R.collectTxHashes(ctx)).to.deep.equal([]);
+      ctx.o.sources = null;
+      ctx.exporter = { getAddress: async () => exporter };
+      let scanned = 0;
+      ctx.l2.getLogs = async (filter) => { scanned++; expect(filter.address).to.equal(exporter); return []; };
+      expect(await R.collectTxHashes(ctx)).to.deep.equal([]);
+      expect(scanned).to.equal(1);
+    } finally {
+      console.log = realLog;
+    }
+    expect(logs.join("\n")).to.match(/source edsd-bridge: skipped — USDvf is closed/);
+  });
+
   it("the rehearsal's EDSD withdrawal matches the edsd-bridge filter", function () {
     const f = R.pendingSources({ edsd: v9Bridge.bridge.l2Token }).filters[0];
     const log = v9Bridge.l2Receipt.logs.find((l) => l.address.toLowerCase() === f.address.toLowerCase() && l.topics[0] === f.topics[0]);

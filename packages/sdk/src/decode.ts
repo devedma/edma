@@ -108,6 +108,26 @@ export function describeOutcome(outcome: number | bigint, reason: string): Verdi
 
 // ─── Errors ───────────────────────────────────────────────────────────────────
 
+/**
+ * A sentence for the custom errors whose name alone does not tell an operator what happened
+ * or what to do. `decodeErrorData` puts it in `DecodedError.explanation` and appends it to
+ * `message`. (SDK 0.6.0: the closed loop of USDvf, decision D-30.)
+ */
+export const ERROR_EXPLANATIONS: { readonly [errorName: string]: string } = {
+  RecipientNotParticipant:
+    "USDvf is in its closed loop (D-30): only participants can receive it, and this recipient is not one. " +
+    "The default admin of the EDSD contract admits it (admitParticipant), or ends the closed loop for good (openTransfers). " +
+    "While closed nothing can be bridged to Ethereum (the L2StandardBridge is a predeploy and can never be admitted)",
+  ParticipantNotAllowed:
+    "this address can never be a participant of the USDvf closed loop: the zero address, the EDSD contract itself or an OP Stack predeploy (0x4200…0000 – 0x4200…07ff)",
+  TransfersAlreadyOpen: "USDvf transfers are already open: openTransfers is one-way and was called before",
+};
+
+/** The sentence `ERROR_EXPLANATIONS` has for an error name, or undefined. */
+export function explainError(errorName: string): string | undefined {
+  return ERROR_EXPLANATIONS[errorName];
+}
+
 interface KnownError {
   fragment: ethers.ErrorFragment;
   contracts: string[];
@@ -222,15 +242,18 @@ export function decodeErrorData(data: Hex): DecodedError | null {
     const shown = Object.keys(args)
       .map((k) => `${k}=${show(args[k])}`)
       .join(", ");
-    return {
+    const explanation = ERROR_EXPLANATIONS[known.fragment.name];
+    const decoded: DecodedError = {
       name: known.fragment.name,
       signature: known.fragment.format("sighash"),
       selector,
       args,
       contracts: [...known.contracts],
-      message: `${known.fragment.name}(${shown})`,
+      message: `${known.fragment.name}(${shown})${explanation ? `: ${explanation}` : ""}`,
       data,
     };
+    if (explanation) decoded.explanation = explanation;
+    return decoded;
   } catch {
     return null;
   }

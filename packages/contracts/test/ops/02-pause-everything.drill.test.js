@@ -113,7 +113,7 @@ describeDrill("DRILL emergency-pause", function () {
     await settlement.connect(operator).setFrozen(f.open, f.purposes.CUSTOMS, false, "incident closed");
     await settleOk(f, f.open, f.purposes.CUSTOMS);
     expect((await settlement.getMilestone(f.open, f.purposes.CUSTOMS)).status).to.equal(MilestoneStatus.SETTLED);
-    await edsd.connect(supplier).transfer(stranger.address, u(1));
+    await edsd.connect(supplier).transfer(f.treasury.address, u(1)); // to a participant (USDvf is closed, D-30)
     expect((await settlement.getOrder(f.open)).status).to.equal(OrderStatus.FUNDED);
     const v = await f.verify();
     expect(v.filter((c) => !c.ok)).to.deep.equal([]);
@@ -125,7 +125,8 @@ describeDrill("DRILL emergency-pause", function () {
     await settlement.connect(guardian).pause();
     const ev = await tradeEvidence(f, f.open, f.purposes.ON_BOARD);
     await expect(settle(f, f.open, f.purposes.ON_BOARD, ev)).to.be.revertedWithCustomError(settlement, "EnforcedPause");
-    await edsd.connect(supplier).transfer(stranger.address, u(1));
+    await edsd.connect(supplier).transfer(f.treasury.address, u(1)); // to a participant (USDvf is closed, D-30)
+    await expect(edsd.connect(supplier).transfer(stranger.address, u(1))).to.be.revertedWithCustomError(edsd, "RecipientNotParticipant").withArgs(stranger.address);
     await edsd.connect(supplier).requestRedemption(u(1), id("payout:2"));
     await settlement.connect(safe).unpause();
     await settle(f, f.open, f.purposes.ON_BOARD, ev);

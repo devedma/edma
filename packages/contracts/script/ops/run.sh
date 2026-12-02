@@ -10,7 +10,7 @@
 # Usage:
 #   script/ops/run.sh [wrapper options] <tool> [wrapper options] -- <tool options>
 #
-#   tools: verify-deployment, pause-all, unpause-all, records-by-attestor, weekly-checks
+#   tools: verify-deployment, pause-all, unpause-all, records-by-attestor, weekly-checks, participants
 #
 # Wrapper options:
 #   --out <host-dir>     mounted writable at /out: give the tool /out/<file> for --write-current
@@ -32,6 +32,8 @@
 #   EDMA_OPS_KEY=… script/ops/run.sh pause-all -- --send
 #   script/ops/run.sh --out /tmp/ops unpause-all -- --decision INC-7 --safe-batch /out/unpause.json
 #   script/ops/run.sh records-by-attestor -- 0x<key> --revoke-plan --incident INC-7 --dry-run
+#   script/ops/run.sh participants
+#   script/ops/run.sh --out /tmp/ops participants -- --admit 0x<supplier> --safe-batch /out/admit.json
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -44,7 +46,7 @@ TOOL=""
 
 usage() {
   echo "usage: $0 [--out <host-dir>] [--keys <host-dir>] [--network <docker network>] [--env NAME=VALUE]... <tool> -- <tool options>" >&2
-  echo "tools: verify-deployment pause-all unpause-all records-by-attestor weekly-checks" >&2
+  echo "tools: verify-deployment pause-all unpause-all records-by-attestor weekly-checks participants" >&2
   exit 2
 }
 
@@ -76,7 +78,7 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$TOOL" ] || usage
 case "$TOOL" in
-  verify-deployment|pause-all|unpause-all|records-by-attestor|weekly-checks) ;;
+  verify-deployment|pause-all|unpause-all|records-by-attestor|weekly-checks|participants) ;;
   *) echo "unknown tool: $TOOL" >&2; usage ;;
 esac
 

@@ -40,7 +40,7 @@ contracts, read from their source.
 | **Admin Safe** (L2) | a Safe transaction proposed by one owner and signed to the threshold. The rehearsal wrote its hand-over batch as Safe Transaction Builder JSON (`.run/edma/safe-handover.txbuilder.json`) and executed it through the Safe contracts directly [local]. Whether the Safe{Wallet} interface works on chain 7410 has **not** been checked (`testnet/README.md` §6.3): until it is, owners sign with the same tool the rehearsal used. Every batch file carries the Transaction Builder's own checksum; check a file before sending it for signing: `node packages/contracts/script/ops/txbuilder-check.js <file>` (see `script/ops/README.md`). |
 | **Guardian, operator, redeemer** (single keys) | `cast send` in the pinned Foundry container, key from a keystore file or a hardware wallet, never on the command line. See the template below. |
 | reads | `cast call` in the same container, or the SDK (`packages/sdk`). |
-| **operator tools** | `script/ops/run.sh <tool> -- <options>`, run from `edma-contracts/packages/contracts` (Docker only): `verify-deployment`, `pause-all`, `unpause-all`, `records-by-attestor`, `weekly-checks`. Dry run by default; a write tool sends only with `--send` (key passed by name: `EDMA_OPS_KEY`, `EDMA_OPS_L1_KEY`) or writes a Safe Transaction Builder file with `--safe-batch`. Every option and exit code: `packages/contracts/script/ops/README.md`. |
+| **operator tools** | `script/ops/run.sh <tool> -- <options>`, run from `edma-contracts/packages/contracts` (Docker only): `verify-deployment`, `pause-all`, `unpause-all`, `records-by-attestor`, `weekly-checks`, `participants`. Dry run by default; a write tool sends only with `--send` (key passed by name: `EDMA_OPS_KEY`, `EDMA_OPS_L1_KEY`) or writes a Safe Transaction Builder file with `--safe-batch`. Every option and exit code: `packages/contracts/script/ops/README.md`. |
 
 ```bash
 # reads (verified form: the probes of this work used exactly this against the rehearsal L1) [local]
@@ -77,7 +77,7 @@ the column "checked" names its check.
 
 | role | holder | can | cannot | checked by `verifyWiring` |
 | --- | --- | --- | --- | --- |
-| **Default admin** of `EDSD`, `TradeSettlement`, `FeeRouter`, `BurnReserve`, `EnergyApplication` | the admin **Safe**. Hand-over in two steps after `defaultAdminDelay()` (≤ 30 days; the rehearsal used 60 s, a launch uses the value decided in H14) | grant/revoke every role of its contract **at once** (no delay); unpause; `EDSD`: `EDSD.setHolderVerifier`, `EDSD.reclaimFor`; TradeSettlement: `TradeSettlement.setTreasury`, `TradeSettlement.setBurnReserve`; FeeRouter: fee terms; BurnReserve: limits and price bound, `BurnReserve.sweepAfterCap`; EnergyApplication: schemas, registry and programme allow-lists, registry formats | be renounced or handed to zero (`DefaultAdminRequired`); pause (it holds no PAUSER_ROLE); move anyone's tokens; release a tranche; change a funded order's fee terms | `<C>.defaultAdmin == admin`, `<C>.defaultAdminDelay`, `<C>.pendingDefaultAdmin`, "admin does not hold PAUSER_ROLE" |
+| **Default admin** of `EDSD`, `TradeSettlement`, `FeeRouter`, `BurnReserve`, `EnergyApplication` | the admin **Safe**. Hand-over in two steps after `defaultAdminDelay()` (≤ 30 days; the rehearsal used 60 s, a launch uses the value decided in H14) | grant/revoke every role of its contract **at once** (no delay); unpause; `EDSD`: `EDSD.setHolderVerifier`, `EDSD.reclaimFor`, the USDvf participants (`EDSD.admitParticipants`, `EDSD.removeParticipants`) and the one-way `EDSD.openTransfers` (`routine-participants.md`); TradeSettlement: `TradeSettlement.setTreasury`, `TradeSettlement.setBurnReserve`; FeeRouter: fee terms; BurnReserve: limits and price bound, `BurnReserve.sweepAfterCap`; EnergyApplication: schemas, registry and programme allow-lists, registry formats | be renounced or handed to zero (`DefaultAdminRequired`); pause (it holds no PAUSER_ROLE); move anyone's tokens; release a tranche; change a funded order's fee terms | `<C>.defaultAdmin == admin`, `<C>.defaultAdminDelay`, `<C>.pendingDefaultAdmin`, "admin does not hold PAUSER_ROLE" |
 | **Network admin** of `PoVRegistry` | the admin Safe. Hand-over in two steps **without delay** (`PoVRegistry.transferNetworkAdmin`, `PoVRegistry.acceptNetworkAdmin`) | register applications and shared fact types, their purposes (`PoVRegistry.registerFactPurpose`) and approved attestor keys (`PoVRegistry.setFactTypeAttestor`); network-wide suspension of an attestor (`PoVRegistry.setNetworkSuspended`); deactivate an application; revoke **any** record (`PoVGate.revoke`); set the guardian; pause and unpause the gate; `PoVExporter.setMirror` once | create or change a record; free a uniqueness key; move tokens | `PoVRegistry.networkAdmin == admin`, `pendingNetworkAdmin` |
 | **Application owner** of the trade and the energy application | the admin Safe (`APP_OWNER_ADDRESS` defaults to `ADMIN_ADDRESS`). Two steps, no delay (`PoVRegistry.transferApplication`, `PoVRegistry.acceptApplication`) | schemas (`PoVRegistry.setSchema`, `PoVRegistry.deactivateSchema`), attestors (`PoVRegistry.admitAttestor`, `PoVRegistry.setAttestorStatus`), consumers, revoke its application's records | make a key count for a shared fact type without the network's approval; reinstate a suspended key | "trade/energy application owner == admin", "pending owner" |
 | **Guardian** | ONE key (`GUARDIAN_ADDRESS`): registry guardian **and** `PAUSER_ROLE` on `EDSD`, `TradeSettlement`, `EnergyApplication`, `BurnReserve` | pause the gate and the four contracts | unpause anything; move anything | `PoVRegistry.guardian == guardian`, "<C>: guardian holds PAUSER_ROLE", "guardian is not the admin" |
@@ -86,7 +86,8 @@ the column "checked" names its check.
 | **Controller** | the `TradeSettlement` contract only | `EDSD.mintLocked`, release and reclaim of its own locks | — | `EDSD contract: TradeSettlement has CONTROLLER_ROLE`, "every locked USDvf belongs to a listed controller" |
 | **Fee admin** | = the default admin of `FeeRouter` (the Safe) | `FeeRouter.setGlobalFee`, `FeeRouter.setCorridorOverride`, `FeeRouter.clearCorridorOverride`: rate ≤ 10 %, cumulative cap 1–1000 bps, for orders **funded afterwards** | change a funded order | FeeRouter rows above, milestone fee terms |
 | **Attestors** | keys of external organisations, admitted per application and, for shared fact types, approved by the network | sign claims for one consumer | anything on-chain | the deployment's listed attestors (only demo keys on local chains) |
-| **Treasury** | `TREASURY_ADDRESS` (receives half of each fee) | — | — | `TradeSettlement.treasury == treasury` |
+| **Treasury** | `TREASURY_ADDRESS` (receives half of each fee); a USDvf participant from deployment — never removed while USDvf is closed | — | — | `TradeSettlement.treasury == treasury`; "USDvf closed: TradeSettlement's treasury … is a participant" |
+| **Participants** (USDvf closed loop, decision D-30) | the addresses the admin Safe admitted: treasury and BurnReserve (by the deployment, `closedLoop.participants`), suppliers, buyback desks | receive USDvf while `EDSD.transfersOpen()` is false | — (a list, not a role) | the recorded participants are participants; `script/ops/run.sh participants` lists them all |
 | **Deployer** | throw-away key | **nothing after launch** (see `emergency-admin-safe.md`, "Deployer key"). Its only residue: the immutable, used-up `EnergyLedger.admin()` and `EnergyCertificate.admin()` | — | "the deployer does not hold …", "is not the default admin", "is not the network admin", "does not own the … application", "is not the guardian" |
 | **Keeper**, **relayer** | own keys with gas money on L1 and L2 | carry exports and revocations (open to anyone) | anything privileged | — (the keeper's own test asserts it holds no role) |
 
@@ -128,6 +129,10 @@ every `roles.<C>.DEFAULT_ADMIN_ROLE` = [the Safe]); review it and commit it as
 
 ### 1.2 On Ethereum (Sepolia for the testnet)
 
+L1EDSD exists only after USDvf is opened (`EDSD.openTransfers`, `routine-participants.md`); at
+launch USDvf is closed and the address file has `bridge.L1EDSD: null`. The L1EDSD rows below, and
+every L1EDSD step of the other pages, apply from then on.
+
 | role | holder | can | checked |
 | --- | --- | --- | --- |
 | `L1EDSD` default admin | a Safe **on L1** (`L1_EDSD_ADMIN_ADDRESS`), PermanentAdmin, delay ≤ 30 days | grant/revoke `PAUSER_ROLE`; `L1EDSD.unpause`. Cannot mint, burn, move tokens | `script/lib/bridge.js` `verifyBridge` |
@@ -155,7 +160,7 @@ keys: `BatcherOutOfFunds.md`, `ProposerOutOfFunds.md`.
 | **SEV-1** | funds, supply or record integrity at risk **now** | key compromise (attestor, operator, Safe signer), `EdmaBridgeSupplyInvariantViolated`, `EdmaBurnLedgerInvariantViolated`, `KeeperBridgeAlert` (supply), `SafeHeadSequencingWindowRisk`, an unplanned `EdmaContractPaused` or `EdmaAdminTransferPending`, a wrong output proposal, guardian key stolen | the on-call engineer may **pause** at once without asking (a pause moves nothing and only the Safe can lift it) | incident lead + Safe signers; every unpause is a Safe decision |
 | **SEV-2** | service down or degraded, no funds at risk | `SequencerStopped`, `SafeHeadNotAdvancing`, `L1RpcDown`, `L2RpcDown`, `PublicRpcDown`, `KeeperDown`, `KeeperRevocationStuck`, `KeeperUrgentHeld`, `BatcherOutOfFunds`, `ProposerOutOfFunds`, `DiskAlmostFull`, `L1RpcErrors` | on-call | incident lead |
 | **SEV-3** | degradation users do not see yet | `BatcherBehind`, `ProposerBehind`, `FinalizedHeadNotAdvancing`, `KeeperDegraded`, `KeeperExportStuck`, `KeeperBudgetRefusing`, `KeeperUrgentOverBudget`, `EdmaExportedStatusStale`, `EdmaBurnReportNotSent`, `DiskFilling`, `ClockSkew`, the `…BalanceLow` alerts, the monitoring alerts (`ScrapeTargetDown`, `ChainExporterFailing`, `EdmaContractReadFailing`) | on-call, business hours | on-call |
-| **SEV-4** | routine | weekly checks, admissions, fee changes, a planned `EdmaAdminTransferPending` | named owner of the procedure | Safe signers |
+| **SEV-4** | routine | weekly checks, admissions (attestors, USDvf participants), fee changes, a planned `EdmaAdminTransferPending` | named owner of the procedure | Safe signers |
 
 Rules that bind everyone:
 
@@ -201,7 +206,8 @@ Emergency procedures
 | `emergency-chain.md` (sequencer, batcher, proposer, L1 reorg, L1 gas) | none (chain operations); see the page |
 
 Routine procedures: `routine-attestors-and-schemas.md`, `routine-orders-and-redemptions.md`,
-`routine-buyback.md`, `routine-energy.md`, `routine-export-and-mirror.md`,
+`routine-buyback.md`, `routine-participants.md` (USDvf closed loop: admit, remove, open transfers),
+`routine-energy.md`, `routine-export-and-mirror.md`,
 `routine-role-rotation.md`, `routine-fee-terms.md`, `routine-weekly-checks.md` (drills in
 `test/ops/06-weekly-checks.drill.test.js` and `test/ops/07-routine.drill.test.js`).
 
@@ -227,7 +233,8 @@ scripts/docker-hardhat.sh --only "src test script" -- test \
   test/ops/04-controller-and-admin.drill.test.js test/ops/05-l1-and-stuck-funds.drill.test.js \
   test/ops/06-weekly-checks.drill.test.js test/ops/07-routine.drill.test.js \
   test/ops-tools/verify-deployment.test.js test/ops-tools/pause.test.js \
-  test/ops-tools/weekly-checks.test.js test/ops-tools/records-by-attestor.test.js
+  test/ops-tools/weekly-checks.test.js test/ops-tools/records-by-attestor.test.js \
+  test/ops-tools/participants.test.js
 ```
 
 The wrapper mounts the repository's `ops/` read-only at `/ops` (`EDMA_OPS_DIR`), so the meta-test

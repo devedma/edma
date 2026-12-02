@@ -394,6 +394,8 @@ export class BurnReserveClient extends ContractClient {
    *      itself is simulated as that address (`eth_call`). The simulation is the authority for
    *      `ok` and `errorName`: it also sees what the views cannot (the USDvf token being paused,
    *      a concurrent change).
+   * While USDvf is in its closed loop (D-30) the desk `to` must be a participant, else the
+   * transfer out of the reserve reverts `RecipientNotParticipant` (listed with the other problems).
    * With no operator address only step 1 runs (`simulated: false`) and the role check is skipped.
    */
   async checkOpenBuyback(edsdAmount: bigint, to: Hex, ref: Hex, operator?: Hex): Promise<BuybackPreflight> {
@@ -440,6 +442,12 @@ export class BurnReserveClient extends ContractClient {
       callView(edsd, "EDSD", "balanceOf", [this.address, at]),
       callView(edsd, "EDSD", "paused", [at]),
       from ? read("hasRole", this.roles.roleId("OPERATOR_ROLE"), from) : Promise.resolve(true),
+    ]);
+    // The closed loop of USDvf (D-30): the desk must be able to receive the USDvf.
+    const toValid = to !== ethers.ZeroAddress && ethers.isAddress(to);
+    const [transfersOpen, deskAdmitted] = await Promise.all([
+      callView(edsd, "EDSD", "transfersOpen", [at]),
+      toValid ? callView(edsd, "EDSD", "isParticipant", [to, at]) : Promise.resolve(true),
     ]);
     const problems: PreflightProblem[] = [];
     const add = (errorName: string, reason: string) => problems.push({ errorName, reason });
@@ -506,6 +514,13 @@ export class BurnReserveClient extends ContractClient {
       );
     }
     if (edsdPaused) add("EnforcedPause", "the USDvf token is paused: its transfer out of the reserve would revert");
+    if (!transfersOpen && !deskAdmitted) {
+      add(
+        "RecipientNotParticipant",
+        `the desk ${ethers.getAddress(to)} is not a participant and USDvf is in its closed loop (D-30): the transfer out of the reserve ` +
+          `would revert. The default admin of the EDSD contract admits the desk (admitParticipant) first`
+      );
+    }
 
     // The period rule blocks: is it only because of buybacks that were opened and cancelled?
     const extra: { shutByCancelledBuybacks?: CancelledInPeriod } = {};

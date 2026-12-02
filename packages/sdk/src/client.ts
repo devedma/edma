@@ -11,7 +11,7 @@ import { ethers } from "ethers";
 import { EDSD_ABI, FEE_ROUTER_ABI, POV_GATE_ABI, TRADE_SETTLEMENT_ABI } from "./abis";
 import { callView, canWrite, contractOf, latestBlockTimestamp, sendTx, type Runner } from "./base";
 import { toFeeConfig, toLock, toMilestone, toOrder, toReceipt, toRecord, toRedemption } from "./convert";
-import { describeOutcome, findEvent, type AddressBook } from "./decode";
+import { decodeError, describeOutcome, explainError, extractRevertData, findEvent, type AddressBook } from "./decode";
 import { subjectOf } from "./evidence";
 import { GateClient, simulateVerifyAs } from "./gate";
 import { RoleAdmin } from "./roles";
@@ -22,6 +22,7 @@ import {
   LockState,
   type Attestation,
   type Claim,
+  type ClosedLoopState,
   type ContractAddresses,
   type DeploymentFile,
   type EdsdBalances,
@@ -36,17 +37,37 @@ import {
   type Order,
   type OrderFeeTerms,
   type PauseState,
+  type PreflightProblem,
   type Receipt,
   type Record,
   type RecordAttestors,
   type Redemption,
   type SettleResult,
   type SimulatedVerdict,
+  type TransferPreflight,
   type TxResult,
   type Verdict,
 } from "./types";
 
 export { TRADE_SETTLEMENT_ABI, POV_GATE_ABI, EDSD_ABI, FEE_ROUTER_ABI };
+
+/** First address of the OP Stack predeploy range; none of them can be a USDvf participant. */
+export const OP_STACK_PREDEPLOY_FIRST: Hex = "0x4200000000000000000000000000000000000000";
+/** Last address of the OP Stack predeploy range (0x4200…0000 + 0x7ff), as the EDSD contract defines it. */
+export const OP_STACK_PREDEPLOY_LAST: Hex = "0x42000000000000000000000000000000000007fF";
+
+/**
+ * Could `account` be admitted as a USDvf participant at all? Computed locally, with the token
+ * contract's own rule: not the zero address, not the EDSD contract itself (`edsd`, when given),
+ * not an OP Stack predeploy (0x4200…0000 – 0x4200…07ff; the L2StandardBridge 0x4200…0010 is one).
+ * `admitParticipant` reverts `ParticipantNotAllowed` exactly when this is false.
+ */
+export function canBeParticipant(account: Hex, edsd?: Hex): boolean {
+  const a = BigInt(ethers.getAddress(account));
+  if (a === 0n) return false;
+  if (edsd !== undefined && a === BigInt(ethers.getAddress(edsd))) return false;
+  return !(a >= BigInt(OP_STACK_PREDEPLOY_FIRST) && a <= BigInt(OP_STACK_PREDEPLOY_LAST));
+}
 
 /** Supply-side counters of USDvf, in base units (6 decimals). */
 export interface EdsdTotals {
@@ -307,6 +328,119 @@ export class EdmaClient {
         )
       );
     return { totalSupply, totalLocked, totalRedeemed, totalReclaimed, pendingRedemptions, redemptionCount };
+  }
+
+  // ─── Reads: closed loop (D-30) ───────────────────────────────────────────────
+
+  /**
+   * True once the default admin called `openTransfers` (decision D-30). False at deployment:
+   * USDvf is then a closed loop and only participants can receive it. One-way: never false again.
+   */
+  async transfersOpen(): Promise<boolean> {
+    return this.readEdsd("transfersOpen");
+  }
+
+  /** True if `account` is on the participant list. The list matters only while `transfersOpen()` is false. */
+  async isParticipant(account: Hex): Promise<boolean> {
+    return this.readEdsd("isParticipant", account);
+  }
+
+  /**
+   * Can `account` RECEIVE USDvf right now through the token's transfer rule (`transfer`,
+   * `transferFrom`, `mintLocked`, fees at `release`, a pull by the bridge or the burn reserve)?
+   * Computed by the SDK, not by the contract: `transfersOpen() || isParticipant(account)`, both
+   * read at the same block. It does not look at the pause (`pauseState`) nor at the token's
+   * other recipient rules (the zero address, the EDSD contract itself). Burns, the redemption
+   * escrow and the return of a rejected redemption are exempt from the participant rule and
+   * need no check. The SENDER is never checked: a removed participant keeps what it holds and
+   * can still send it to a participant or redeem it.
+   */
+  async canReceive(account: Hex): Promise<boolean> {
+    const at = { blockTag: await this.blockNumber() };
+    const [open, participant] = await Promise.all([
+      this.readEdsd("transfersOpen", at),
+      this.readEdsd("isParticipant", account, at),
+    ]);
+    return Boolean(open) || Boolean(participant);
+  }
+
+  /** `transfersOpen` and, for each account, `isParticipant` and `canReceive` — one block. */
+  async closedLoopState(accounts: readonly Hex[] = []): Promise<ClosedLoopState> {
+    const at = { blockTag: await this.blockNumber() };
+    const [open, ...flags] = (await Promise.all([
+      this.readEdsd("transfersOpen", at),
+      ...accounts.map((a) => this.readEdsd("isParticipant", a, at)),
+    ])) as boolean[];
+    return {
+      transfersOpen: open,
+      accounts: accounts.map((a, i) => ({
+        account: ethers.getAddress(a),
+        isParticipant: flags[i],
+        canReceive: open || flags[i],
+      })),
+    };
+  }
+
+  /**
+   * Would `transfer(to, amount)` from `from` (default: this client's signer) pass right now, and
+   * if not, why? The token's views are read at one block and every problem is listed in the
+   * order the token meets them (pause, closed loop, balance); when a sender is known the
+   * transfer itself is also simulated as that address (`eth_call`), and the simulation decides
+   * `ok` and `errorName`. A recipient that is not a participant while USDvf is closed is
+   * reported as `RecipientNotParticipant`.
+   */
+  async checkTransfer(to: Hex, amount: bigint, from?: Hex): Promise<TransferPreflight> {
+    const sender = from ? ethers.getAddress(from) : canWrite(this.runner) ? ethers.getAddress(await (this.runner as ethers.Signer).getAddress()) : null;
+    const blockNumber = await this.blockNumber();
+    const at = { blockTag: blockNumber };
+    const problems: PreflightProblem[] = [];
+    const add = (errorName: string, reason: string) => problems.push({ errorName, reason });
+    const recipient = ethers.getAddress(to);
+    const [paused, open, participant, free, locked] = await Promise.all([
+      this.readEdsd("paused", at),
+      this.readEdsd("transfersOpen", at),
+      this.readEdsd("isParticipant", recipient, at),
+      sender ? this.readEdsd("freeBalanceOf", sender, at) : Promise.resolve(null),
+      sender ? this.readEdsd("lockedOf", sender, at) : Promise.resolve(null),
+    ]);
+    if (recipient === ethers.ZeroAddress) add("ERC20InvalidReceiver", "the recipient is the zero address");
+    if (paused) add("EnforcedPause", "USDvf is paused: no transfer until the admin unpauses it");
+    if (!open && recipient !== ethers.ZeroAddress && recipient !== this.addresses.edsd && !participant) {
+      add(
+        "RecipientNotParticipant",
+        `${recipient} is not a participant and USDvf is in its closed loop (D-30): ${explainError("RecipientNotParticipant")}`
+      );
+    }
+    if (recipient === this.addresses.edsd) add("InvalidRecipient", "the recipient is the EDSD contract: the USDvf would be stuck there");
+    if (sender && free !== null && amount > free) {
+      add(
+        locked !== 0n ? "InsufficientFreeBalance" : "ERC20InsufficientBalance",
+        `${sender} has ${ethers.formatUnits(free, 6)} free USDvf${locked ? ` (${ethers.formatUnits(locked, 6)} more is locked)` : ""}; ${ethers.formatUnits(amount, 6)} was asked for`
+      );
+    }
+    const first = problems[0];
+    if (!sender) {
+      return { ok: problems.length === 0, errorName: first ? first.errorName : "", reason: first ? first.reason : "", problems, simulated: false, from: null };
+    }
+    const provider = this.runner.provider;
+    if (!provider) throw new Error("the runner has no provider");
+    const data = this.edsd.interface.encodeFunctionData("transfer", [recipient, amount]);
+    try {
+      await provider.call({ to: this.addresses.edsd, from: sender, data, blockTag: blockNumber });
+      return { ok: true, errorName: "", reason: "", problems, simulated: true, from: sender };
+    } catch (error) {
+      if (extractRevertData(error) === null && (error as { code?: unknown } | null)?.code !== "CALL_EXCEPTION") throw error;
+      const simulationError = decodeError(error);
+      const errorName = simulationError ? simulationError.name : first ? first.errorName : "revert";
+      const explained = problems.find((p) => p.errorName === errorName);
+      const reason = explained
+        ? explained.reason
+        : simulationError
+          ? `the transfer would revert: ${simulationError.message}`
+          : `the transfer would revert: ${error instanceof Error ? error.message : String(error)}`;
+      const ordered = explained ? [explained, ...problems.filter((p) => p !== explained)] : problems;
+      return { ok: false, errorName, reason, problems: ordered, simulated: true, simulationError, from: sender };
+    }
   }
 
   // ─── Reads: pause state ─────────────────────────────────────────────────────
@@ -719,6 +853,45 @@ export class EdmaClient {
     return this.writeEdsd("reclaimFor", controller, lockId, refundRef);
   }
 
+  // ─── Writes: closed loop (D-30, default admin of the EDSD contract) ─────────
+
+  /**
+   * Default admin: admit `account` as a participant (it may receive USDvf while the token is
+   * closed). Idempotent: no event when it already is one. Reverts `ParticipantNotAllowed` for the
+   * zero address, the EDSD contract or an OP Stack predeploy (see `canBeParticipant`).
+   */
+  async admitParticipant(account: Hex): Promise<TxResult> {
+    return this.writeEdsd("admitParticipant", account);
+  }
+
+  /** Default admin: `admitParticipant` for each account, all or nothing; one `ParticipantSet` per newly admitted account. */
+  async admitParticipants(accounts: readonly Hex[]): Promise<TxResult> {
+    return this.writeEdsd("admitParticipants", [...accounts]);
+  }
+
+  /**
+   * Default admin: remove `account` from the participants. Idempotent. Its balance and locks
+   * stay; it can still release, redeem and send to participants, but no longer receive while
+   * the token is closed.
+   */
+  async removeParticipant(account: Hex): Promise<TxResult> {
+    return this.writeEdsd("removeParticipant", account);
+  }
+
+  /** Default admin: `removeParticipant` for each account. */
+  async removeParticipants(accounts: readonly Hex[]): Promise<TxResult> {
+    return this.writeEdsd("removeParticipants", [...accounts]);
+  }
+
+  /**
+   * Default admin: end the closed loop FOR GOOD (`TransfersOpened`); any address can receive
+   * USDvf from then on and the participant list is no longer read. One-way: there is no way to
+   * close again; a second call reverts `TransfersAlreadyOpen`. Works while USDvf is paused.
+   */
+  async openTransfers(): Promise<TxResult> {
+    return this.writeEdsd("openTransfers");
+  }
+
   /** PAUSER_ROLE: stop every USDvf movement except reclaim, reclaimFor and rejectRedemption. */
   async pauseEdsd(): Promise<TxResult> {
     return this.writeEdsd("pause");
@@ -743,6 +916,12 @@ export class EdmaClient {
     this.addresses.feeRouter = feeRouter;
     this.cachedFeeRouter = contractOf("FeeRouter", feeRouter, this.runner);
     this.book[feeRouter] = "FeeRouter";
+  }
+
+  private async blockNumber(): Promise<number> {
+    const provider = this.runner.provider;
+    if (!provider) throw new Error("the runner has no provider");
+    return provider.getBlockNumber();
   }
 
   private read(method: string, ...args: unknown[]): Promise<any> {

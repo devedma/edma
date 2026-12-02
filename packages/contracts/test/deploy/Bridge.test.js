@@ -41,9 +41,11 @@ async function bridgeEnv() {
   };
 }
 
-/// deployAll options of a run with the L1 leg and the bridge leg.
+/// deployAll options of a run with the L1 leg and the bridge leg. USDvf is OPEN here (the bridge
+/// leg as before D-30, L1EDSD deployed) unless `extra.edsdTransfers` says otherwise.
 const bridgedOptions = (env, extra = {}) => ({
   log: quiet,
+  edsdTransfers: "open",
   l2Messenger: env.addr.l2Messenger,
   l1: { signer: env.s[10], messenger: env.addr.l1Messenger },
   bridge: { l1Bridge: env.addr.l1Bridge, l2Bridge: env.addr.l2Bridge, ...(extra.bridge || {}) },
@@ -61,6 +63,32 @@ async function bridgedFixture() {
     l1Edm: await at("StandInL1EDM", b.L1EDM), edsd: await at("EDSD", deployment.contracts.EDSD),
     reserve: await at("BurnReserve", deployment.contracts.BurnReserve), mirror: await at("PoVMirror", deployment.export.mirror),
   };
+}
+
+/// The bridge leg with USDvf CLOSED (the default of D-30): the EDM leg only, no L1EDSD.
+async function closedBridgedFixture() {
+  const env = await bridgeEnv();
+  const { deployment, checks } = await lib.deployAll(hre, bridgedOptions(env, { edsdTransfers: "closed" }));
+  const b = deployment.bridge;
+  const at = (name, a) => ethers.getContractAt(name, a);
+  return {
+    ...env, deployment, checks,
+    l2Edm: await at("L2EDM", b.L2EDM), ledger: await at("L1EDMBurnLedger", b.L1EDMBurnLedger),
+    l1Edm: await at("StandInL1EDM", b.L1EDM), edsd: await at("EDSD", deployment.contracts.EDSD),
+    reserve: await at("BurnReserve", deployment.contracts.BurnReserve),
+  };
+}
+
+/// The demo on the closed bridged deployment.
+async function closedBridgedDemoFixture() {
+  const f = await closedBridgedFixture();
+  const lines = [];
+  const relayer = f.s[11];
+  const summary = await demoLib.runDemo(hre, f.deployment, {
+    log: (l) => lines.push(l), l1Provider: ethers.provider, l1Signer: f.s[10],
+    deliverToL2: async () => f.l2Messenger.connect(relayer).relayMessage((await f.l1Messenger.sentCount()) - 1n, { gasLimit: RELAY_GAS }),
+  });
+  return { ...f, summary, lines, relayer };
 }
 
 /// The demo on the bridged deployment; L1 → L2 messages are relayed through the mock messenger.
@@ -368,16 +396,38 @@ describeWithScripts("deploy: the bridge leg (script/lib/bridge.js in deployAll, 
       const fake = new Proxy(hre, { get: (t, p) => (p === "ethers" ? fakeEthers : t[p]) });
       const block = await ethers.provider.getBlockNumber();
       const l1Signer = { provider: providerOnChain(11155111), getAddress: async () => env.s[10].address };
-      const error = await rejects(
-        lib.deployAll(fake, { log: quiet, l2Messenger: env.addr.l2Messenger, l1: { signer: l1Signer, messenger: env.addr.l1Messenger }, bridge: { l1Bridge: env.addr.l1Bridge, l2Bridge: env.addr.l2Bridge } }),
-        /deployment on chain 7410 REFUSED/
-      );
+      const base = { log: quiet, l2Messenger: env.addr.l2Messenger, l1: { signer: l1Signer, messenger: env.addr.l1Messenger }, bridge: { l1Bridge: env.addr.l1Bridge, l2Bridge: env.addr.l2Bridge } };
+      // USDvf open: the rails of L1EDSD are among them
+      const error = await rejects(lib.deployAll(fake, { ...base, edsdTransfers: "open" }), /deployment on chain 7410 REFUSED/);
       for (const p of [/L1_EDM_ADDRESS is required/, /L2_EDM_NAME and L2_EDM_SYMBOL/, /EDM_BURN_LEDGER is required/, /L1_EDSD_NAME and L1_EDSD_SYMBOL/, /ADMIN_DELAY is 0/]) {
         expect(error.message).to.match(p);
       }
       // L1_STANDARD_BRIDGE counts as "an EDM is provided": the mock-EDM rail is not among them
       expect(error.message).to.not.match(/a mock EDM token \(MockBridgedEDM\) is never deployed/);
+      // USDvf closed (the default): no L1EDSD is deployed, so none of its rails apply; the EDM rails do
+      const closed = await rejects(lib.deployAll(fake, base), /deployment on chain 7410 REFUSED/);
+      for (const p of [/L1_EDM_ADDRESS is required/, /L2_EDM_NAME and L2_EDM_SYMBOL/, /EDM_BURN_LEDGER is required/]) expect(closed.message).to.match(p);
+      expect(closed.message).to.not.match(/L1_EDSD_NAME|admin of L1EDSD|GUARDIAN_ADDRESS/);
       expect(await ethers.provider.getBlockNumber()).to.equal(block);
+    });
+
+    it("resolveBridge with USDvf closed: no L1EDSD rail, and an L1EDSD option given anyway is refused", async function () {
+      const env = await bridgeEnv();
+      const token = await (await ethers.getContractFactory("StandInL1EDM")).deploy(1n);
+      const edmOnly = { l1Bridge: env.addr.l1Bridge, l2Bridge: env.addr.l2Bridge, l1Edm: await token.getAddress(), l2EdmName: "EDMA", l2EdmSymbol: "EDM", withLedger: true };
+      const plan = await bridgeLib.resolveBridge(hre, await facts(env, 11155111, 7410, edmOnly, { deploysL1Edsd: false, adminDelay: 0n }));
+      expect(plan.refusals).to.deep.equal([]);
+      expect(plan.deploysL1Edsd).to.equal(false);
+      // the same with USDvf open: the L1EDSD names and the delay are missing
+      const open = await bridgeLib.resolveBridge(hre, await facts(env, 11155111, 7410, edmOnly, { adminDelay: 0n }));
+      expect(open.refusals.join("\n")).to.match(/L1_EDSD_NAME and L1_EDSD_SYMBOL[\s\S]*ADMIN_DELAY is 0/);
+      // on every chain, the devnet pair included
+      for (const [l1ChainId, l2ChainId] of [[11155111, 7410], [900, 741]]) {
+        const given = await bridgeLib.resolveBridge(hre, await facts(env, l1ChainId, l2ChainId,
+          { ...edmOnly, l1EdsdName: "USD Verified (bridged)", l1EdsdGuardian: env.s[6].address }, { deploysL1Edsd: false }));
+        expect(given.refusals).to.have.lengthOf(1);
+        expect(given.refusals[0]).to.match(/L1_EDSD_NAME, L1_EDSD_GUARDIAN_ADDRESS given, but USDvf stays closed \(EDSD_TRANSFERS=closed, decision D-30\): L1EDSD is not deployed/);
+      }
     });
   });
 
@@ -444,6 +494,131 @@ describeWithScripts("deploy: the bridge leg (script/lib/bridge.js in deployAll, 
     });
   });
 
+  describe("USDvf closed (D-30): the bridge leg without L1EDSD", function () {
+    it("deploys the EDM leg as before and no L1EDSD; the section keeps its EDM fields with L1EDSD and edsd null; verified", async function () {
+      const f = await loadFixture(closedBridgedFixture);
+      const d = f.deployment;
+      const b = d.bridge;
+      expect(f.checks.filter((c) => !c.ok)).to.deep.equal([]);
+      expect(d.closedLoop).to.deep.equal({ transfersOpen: false, participants: [d.accounts.treasury, d.contracts.BurnReserve] });
+      expect(await f.edsd.transfersOpen()).to.equal(false);
+      expect(Object.keys(b)).to.deep.equal([
+        "l1ChainId", "l2ChainId", "l1StandardBridge", "l2StandardBridge", "l1Messenger", "l2Messenger",
+        "L1EDSD", "L1EDM", "L2EDM", "L1EDMBurnLedger", "edsd", "edm", "gasLimits",
+      ]);
+      expect(b.L1EDSD).to.equal(null);
+      expect(b.edsd).to.equal(null);
+      expect(b.L2EDM).to.equal(d.contracts.EDM);
+      expect(b.edm).to.include({ l2Token: b.L2EDM, l1Token: b.L1EDM, ledger: b.L1EDMBurnLedger, deployedHere: true, l1TokenIsStandIn: true });
+      expect(d.burn).to.include({ edmKind: "L2EDM", edmIsMock: false });
+      expect(await f.reserve.edm()).to.equal(b.L2EDM);
+      expect(await f.ledger.l2Token()).to.equal(b.L2EDM);
+      // no L1EDSD anywhere: no contract was created whose remote token is USDvf
+      const created = await creationBlocks(d.blockNumber);
+      for (const address of Object.keys(created)) {
+        const code = await ethers.provider.getCode(address);
+        if (code === "0x") continue;
+        const remote = await new ethers.Contract(address, ["function remoteToken() view returns (address)"], ethers.provider).remoteToken().catch(() => null);
+        expect(remote, address).to.not.equal(d.contracts.EDSD);
+      }
+      const labels = f.checks.map((c) => c.label);
+      expect(labels).to.include.members([
+        "bridge section: bridges and messengers are addresses (no L1EDSD: USDvf closed)",
+        "bridge section agrees with itself (flat addresses == detailed entries)",
+        "USDvf closed: no L1EDSD in the bridge section (L1EDSD exists only once USDvf is open)",
+        "L2EDM.remoteToken == EDM on L1", "L1EDMBurnLedger.l2Token == L2EDM (one-time setter used)",
+        `USDvf: the L2StandardBridge ${b.l2StandardBridge} is not a participant`,
+      ]);
+      expect(labels.some((l) => l.startsWith("L1EDSD"))).to.equal(false);
+    });
+
+    it("logs why L1EDSD is not deployed and how to open later", async function () {
+      const env = await bridgeEnv();
+      const lines = [];
+      await lib.deployAll(hre, bridgedOptions(env, { edsdTransfers: "closed", log: (l) => lines.push(l) }));
+      const all = lines.join("\n");
+      expect(all).to.match(/L1EDSD on L1: NOT deployed — USDvf is closed \(D-30\)/);
+      expect(all).to.match(/To open later: the admin of the EDSD contract calls openTransfers\(\), then script\/bridge\/deploy-l1-edsd\.js deploys L1EDSD/);
+      expect(all).to.not.match(/→ L1EDSD/);
+    });
+
+    it("refuses an L1EDSD option while closed, before sending anything", async function () {
+      const env = await bridgeEnv();
+      const block = await ethers.provider.getBlockNumber();
+      await rejects(
+        lib.deployAll(hre, bridgedOptions(env, { edsdTransfers: "closed", bridge: { l1EdsdName: "USD Verified (bridged)" } })),
+        /REFUSED \(1\)[\s\S]*L1_EDSD_NAME given, but USDvf stays closed/
+      );
+      expect(await ethers.provider.getBlockNumber()).to.equal(block);
+    });
+
+    it("verifyWiring fails when a closed file names an L1EDSD, or when the file and the chain disagree on transfersOpen", async function () {
+      const f = await loadFixture(closedBridgedFixture);
+      const failed = async (deployment) => (await lib.verifyWiring(hre, deployment, { log: quiet, noThrow: true, l1Provider: ethers.provider }))
+        .filter((c) => !c.ok).map((c) => c.label);
+      const named = structuredClone(f.deployment);
+      named.bridge.L1EDSD = f.s[4].address;
+      expect(await failed(named)).to.include("USDvf closed: no L1EDSD in the bridge section (L1EDSD exists only once USDvf is open)");
+      const half = structuredClone(f.deployment);
+      half.bridge.edsd = { l1Token: null };
+      expect(await failed(half)).to.include("bridge section agrees with itself (flat addresses == detailed entries)");
+      // the admin opens USDvf: the file (closed) no longer matches the chain
+      await f.edsd.openTransfers();
+      expect(await failed(f.deployment)).to.deep.equal(["USDvf: EDSD contract transfersOpen() == false (as recorded)"]);
+    });
+
+    it("opening later: deploy-l1-edsd's deployL1EDSD refuses while closed, and works once the admin has called openTransfers()", async function () {
+      const f = await loadFixture(closedBridgedFixture);
+      const d = f.deployment;
+      const options = {
+        l1Signer: f.s[10], l2Provider: ethers.provider, l1Bridge: d.bridge.l1StandardBridge, l2Bridge: d.bridge.l2StandardBridge,
+        edsd: d.contracts.EDSD, guardian: f.s[6].address, keys: { l1KeyGiven: true },
+      };
+      const block = await ethers.provider.getBlockNumber();
+      await rejects(B.deployL1EDSD(hre, options), /USDvf is closed \(D-30\): the admin must call openTransfers\(\) first/);
+      expect(await ethers.provider.getBlockNumber()).to.equal(block);
+      await f.edsd.openTransfers();
+      const r = await B.deployL1EDSD(hre, options);
+      expect(r.checks.every((c) => c.ok)).to.equal(true);
+      expect(r.remoteToken).to.equal(d.contracts.EDSD);
+    });
+  });
+
+  describe("the demo with the bridges, USDvf closed (D-30)", function () {
+    it("completes with nine protections; the recipient's bridge-out reverts RecipientNotParticipant(L2StandardBridge); nothing to relay for USDvf", async function () {
+      const f = await loadFixture(closedBridgedDemoFixture);
+      const { summary: s, deployment: d } = f;
+      expect(s.failures).to.deep.equal([]);
+      expect(s.ok).to.equal(true);
+      expect(s.protections.map((p) => p.name)).to.have.members([...demoLib.PROTECTIONS, ...demoLib.CLOSED_PROTECTIONS, ...demoLib.CLOSED_BRIDGE_PROTECTIONS]);
+      expect(s.protections).to.have.lengthOf(9);
+      expect(s.protections.every((p) => p.ok)).to.equal(true);
+      expect(demoLib.protectionsFor({ transfersOpen: false, hasBridge: true, edsdBridged: false })).to.have.lengthOf(9);
+      const p = s.protections.find((x) => x.name === "USDvf bridged to L1 while closed");
+      expect(p).to.include({ kind: "revert", revert: `RecipientNotParticipant(${d.bridge.l2StandardBridge})`, from: s.addresses.recipient });
+      expect(s.bridge.closedRefused).to.include({ from: s.addresses.recipient, balancesUnchanged: true, revert: p.revert });
+      expect(s.bridge.edsdOut).to.equal(null);
+      expect(s.bridge.lockedRefused).to.equal(null);
+      expect(s.bridge.L1EDSD).to.equal(null);
+      expect(s.bridge.transfersOpen).to.equal(false);
+      expect(s.protections.some((x) => x.name === "locked USDvf bridged to L1")).to.equal(false);
+      // USDvf never left: the recipient keeps the whole transfer, the bridge holds none
+      expect(await f.edsd.balanceOf(s.addresses.recipient)).to.equal(usd(25000));
+      expect(await f.edsd.balanceOf(d.bridge.l2StandardBridge)).to.equal(0n);
+      expect(await f.edsd.isParticipant(d.bridge.l2StandardBridge)).to.equal(false);
+      // the EDM leg is unchanged: deposit from L1, burned in supply, report pending
+      expect(s.bridge.edmDeposit.arrived).to.equal(true);
+      expect(await f.l2Edm.totalBurned()).to.equal(edmUnits(1000));
+      expect(s.bridge.toRelay.map((x) => x.what)).to.deep.equal(["L2EDM burn report to L1EDMBurnLedger"]);
+      expect(s.transactions.filter((t) => t.chain === "L1").map((t) => t.label.split(" ")[0])).to.deep.equal(["approve", "L1StandardBridge.bridgeERC20To(EDM"]);
+      // burn report + five exports, and no USDvf withdrawal
+      expect(await f.l2Messenger.sentCount()).to.equal(6n);
+      // the final state still verifies
+      const checks = await lib.verifyWiring(hre, d, { log: quiet, l1Provider: ethers.provider });
+      expect(checks.filter((c) => !c.ok)).to.deep.equal([]);
+    });
+  });
+
   describe("bridgeOptionsFromEnv", function () {
     const env0 = { EDMA_L1_RPC_URL: "http://l1:8545", EDMA_L1_MESSENGER: "0x93ACc49FB6ea5E81726c99Af6C05C58ACA48f309" };
     it("nothing without L1_STANDARD_BRIDGE; bridge-only variables without it are an error", function () {
@@ -492,8 +667,9 @@ describeWithScripts("deploy: the bridge leg (script/lib/bridge.js in deployAll, 
   });
 
   describe("the demo with the bridges", function () {
-    it("completes with every check, eight protections, and all its transactions on chain", async function () {
+    it("completes with every check, eight protections (USDvf open), and all its transactions on chain", async function () {
       const { summary, lines } = await loadFixture(bridgedDemoFixture);
+      expect(summary.closedLoop).to.deep.equal({ transfersOpen: true, admitted: [], removed: [] });
       expect(summary.failures).to.deep.equal([]);
       expect(summary.ok).to.equal(true);
       expect(summary.protections.map((p) => p.name)).to.have.members([...demoLib.PROTECTIONS, ...demoLib.BRIDGE_PROTECTIONS]);

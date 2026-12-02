@@ -42,6 +42,15 @@ total and that `L1EDSD.totalSupply()` ≤ `L2StandardBridge.deposits(EDSD, L1EDS
 compares the gate's status with `PoVMirror.storedStatusOf` (statusOf also reads REVOKED for a
 superseded record).
 
+**USDvf closed loop (decision D-30).** At launch USDvf is internal-only: until the admin Safe calls
+the one-way `EDSD.openTransfers()`, only participants can receive it, and the L2StandardBridge (an
+OP Stack predeploy) can never be one — so no USDvf withdrawal can exist and no L1EDSD is deployed
+(the deployment file's `bridge` section has `L1EDSD: null`, `edsd: null`). The relayer reads
+`EDSD.transfersOpen()` on L2: while it is false, `edsd-bridge` is skipped with that reason (also
+when named in `--sources`; it is not an error), and the L1EDSD supply check is not made. An `EDSD`
+contract from before D-30 (no `transfersOpen()`) is treated as open. Once transfers are opened and L1EDSD
+is deployed, the source works as above.
+
 ## Running it on the local devnet
 
 Nothing runs on the host (see `scripts/docker-hardhat.sh` for why). From `packages/contracts`:

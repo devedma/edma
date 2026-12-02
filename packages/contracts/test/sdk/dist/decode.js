@@ -9,11 +9,12 @@
 // The EDMA ABIs come from abis.ts, which is generated from the compiled contracts; the OP Stack
 // ones are hand-written in opstack.ts.
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.EdmaRevertError = exports.REASONS = exports.OP_STACK_CONTRACT_NAMES = exports.CONTRACT_NAMES = void 0;
+exports.EdmaRevertError = exports.ERROR_EXPLANATIONS = exports.REASONS = exports.OP_STACK_CONTRACT_NAMES = exports.CONTRACT_NAMES = void 0;
 exports.interfaceOf = interfaceOf;
 exports.outcomeName = outcomeName;
 exports.explainReason = explainReason;
 exports.describeOutcome = describeOutcome;
+exports.explainError = explainError;
 exports.knownErrorSignatures = knownErrorSignatures;
 exports.plainValue = plainValue;
 exports.decodeErrorData = decodeErrorData;
@@ -105,6 +106,23 @@ function describeOutcome(outcome, reason) {
     const meaning = OUTCOME_MEANING[o] ?? "unknown outcome";
     const explanation = o === types_1.Outcome.PASS ? exports.REASONS.PASS : `${name} (${meaning}): ${explainReason(reason)} [${reason}]`;
     return { outcome: o, outcomeName: name, reason, explanation };
+}
+// ─── Errors ───────────────────────────────────────────────────────────────────
+/**
+ * A sentence for the custom errors whose name alone does not tell an operator what happened
+ * or what to do. `decodeErrorData` puts it in `DecodedError.explanation` and appends it to
+ * `message`. (SDK 0.6.0: the closed loop of USDvf, decision D-30.)
+ */
+exports.ERROR_EXPLANATIONS = {
+    RecipientNotParticipant: "USDvf is in its closed loop (D-30): only participants can receive it, and this recipient is not one. " +
+        "The default admin of the EDSD contract admits it (admitParticipant), or ends the closed loop for good (openTransfers). " +
+        "While closed nothing can be bridged to Ethereum (the L2StandardBridge is a predeploy and can never be admitted)",
+    ParticipantNotAllowed: "this address can never be a participant of the USDvf closed loop: the zero address, the EDSD contract itself or an OP Stack predeploy (0x4200…0000 – 0x4200…07ff)",
+    TransfersAlreadyOpen: "USDvf transfers are already open: openTransfers is one-way and was called before",
+};
+/** The sentence `ERROR_EXPLANATIONS` has for an error name, or undefined. */
+function explainError(errorName) {
+    return exports.ERROR_EXPLANATIONS[errorName];
 }
 const ERROR_STRING_SELECTOR = "0x08c379a0"; // Error(string)
 const PANIC_SELECTOR = "0x4e487b71"; // Panic(uint256)
@@ -214,15 +232,19 @@ function decodeErrorData(data) {
         const shown = Object.keys(args)
             .map((k) => `${k}=${show(args[k])}`)
             .join(", ");
-        return {
+        const explanation = exports.ERROR_EXPLANATIONS[known.fragment.name];
+        const decoded = {
             name: known.fragment.name,
             signature: known.fragment.format("sighash"),
             selector,
             args,
             contracts: [...known.contracts],
-            message: `${known.fragment.name}(${shown})`,
+            message: `${known.fragment.name}(${shown})${explanation ? `: ${explanation}` : ""}`,
             data,
         };
+        if (explanation)
+            decoded.explanation = explanation;
+        return decoded;
     }
     catch {
         return null;

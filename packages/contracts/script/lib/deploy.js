@@ -38,6 +38,16 @@ function addressOption(value, what) {
   return E.getAddress(value);
 }
 
+/// The two states of the USDvf closed loop (decision D-30): "closed" (the default: only the
+/// participants the EDSD admin admits may receive USDvf; no L1EDSD) or "open" (anyone may).
+const EDSD_TRANSFERS_MODES = ["closed", "open"];
+function edsdTransfersOption(value, what = "edsdTransfers") {
+  if (!EDSD_TRANSFERS_MODES.includes(value)) {
+    throw new Error(`${what} must be "closed" or "open" (unset: closed; USDvf closed loop, decision D-30), got: ${value}`);
+  }
+  return value;
+}
+
 /// The demo attestors of both applications with their addresses (public development keys).
 /// `factTypes` are the names of the shared fact types the network approves each one for.
 function demoAttestors() {
@@ -238,6 +248,10 @@ function optionsFromEnv(hre, env = process.env) {
     if (!["true", "false"].includes(env.EDMA_DEMO_ATTESTORS)) throw new Error("EDMA_DEMO_ATTESTORS must be true or false");
     options.demoAttestors = env.EDMA_DEMO_ATTESTORS === "true";
   }
+  // The USDvf closed loop (D-30). Unset: closed (deployAll's default).
+  if (env.EDSD_TRANSFERS !== undefined && env.EDSD_TRANSFERS !== "") {
+    options.edsdTransfers = edsdTransfersOption(env.EDSD_TRANSFERS, "EDSD_TRANSFERS");
+  }
   // L1 leg (PoVMirror). Both variables or neither.
   if (env.EDMA_L1_RPC_URL || env.EDMA_L1_MESSENGER) {
     if (!env.EDMA_L1_RPC_URL || !env.EDMA_L1_MESSENGER) {
@@ -323,7 +337,14 @@ function optionsFromEnv(hre, env = process.env) {
 ///   l1                   { signer, messenger }: deploy PoVMirror with `signer` (connected to L1)
 ///                        and wire exporter ↔ mirror; without it the mirror stays unset
 ///   demoAttestors        admit the public demo attestor keys (default: only on local chains)
-///   log                  function(string) for progress (default console.log; pass () => {} to silence)
+///   edsdTransfers        "closed" (default) or "open": the USDvf closed loop (decision D-30). In
+///                        both modes the deployer, while still EDSD's admin, admits the system's
+///                        receiving addresses as participants (treasury, BurnReserve) right after
+///                        they exist. "open" then calls the one-way EDSD.openTransfers() and, with
+///                        `bridge`, deploys L1EDSD; "closed" leaves USDvf closed and deploys no
+///                        L1EDSD even with `bridge` (the EDM leg is unchanged). Recorded as
+///                        deployment.closedLoop = { transfersOpen, participants }
+///   log                function(string) for progress (default console.log; pass () => {} to silence)
 async function deployAll(hre, options = {}) {
   const { ethers } = hre;
   const log = options.log || console.log;
@@ -362,6 +383,8 @@ async function deployAll(hre, options = {}) {
   const energyRegistries = namedIds(options.energyRegistries, ENERGY_REGISTRIES, (name) => id(`registry.${name}`));
   const energyProgrammes = namedIds(options.energyProgrammes, ENERGY_PROGRAMME_TYPES, (name) => id(name));
   const withDemoAttestors = options.demoAttestors ?? isLocal;
+  const edsdTransfers = edsdTransfersOption(options.edsdTransfers ?? "closed");
+  const transfersOpen = edsdTransfers === "open";
 
   // The safety rails of a public network: checked before anything is sent.
   const refusals = publicNetworkRefusals({
@@ -387,7 +410,7 @@ async function deployAll(hre, options = {}) {
       bridge: options.bridge, chainId, l2Provider: ethers.provider, l1Signer: options.l1.signer,
       l1Messenger: addressOption(options.l1.messenger, "L1 messenger"), l2Messenger,
       edmGiven: options.edm ? addressOption(options.edm, "EDM token") : null,
-      deployer: admin, finalAdmin, guardian, adminDelay, allowEoaAdmin,
+      deployer: admin, finalAdmin, guardian, adminDelay, allowEoaAdmin, deploysL1Edsd: transfersOpen,
     });
     refusals.push(...plan.refusals);
   }
@@ -425,9 +448,14 @@ async function deployAll(hre, options = {}) {
     : plan
       ? `L2EDM is deployed, bridged from ${plan.l1Edm ? `EDM ${plan.l1Edm} on L1` : "a STAND-IN L1 EDM deployed here (local chains only)"}`
       : "NO L1 BRIDGE GIVEN → the fallback mock (MockBridgedEDM) is deployed: not a bridged token, nothing is really burned"}`);
+  log(`  USDvf         ${transfersOpen
+    ? "OPEN (EDSD_TRANSFERS=open): openTransfers() is called in this run, any address may receive USDvf"
+    : "CLOSED loop (D-30, the default): only participants admitted by the admin of the EDSD contract may receive USDvf"}`);
   if (plan) {
     log(`  bridge        L1StandardBridge ${plan.l1Bridge} (L1 chain ${plan.l1ChainId}) ↔ L2StandardBridge ${plan.l2Bridge}`);
-    log(`  L1EDSD        admin ${plan.l1EdsdAdmin}, guardian ${plan.l1EdsdGuardian}, admin delay ${plan.l1EdsdAdminDelay} s (on L1)`);
+    log(transfersOpen
+      ? `  L1EDSD        admin ${plan.l1EdsdAdmin}, guardian ${plan.l1EdsdGuardian}, admin delay ${plan.l1EdsdAdminDelay} s (on L1)`
+      : "  L1EDSD        NOT deployed: USDvf is closed (D-30); only the EDM leg of the bridge is deployed");
   }
   log(`  L1 mirror     ${options.l1 ? `deploy through ${options.l1.rpcUrl || "the given L1 signer"}` : "not deployed (mirror left unset)"}`);
 
@@ -541,6 +569,21 @@ async function deployAll(hre, options = {}) {
   await send("BurnReserve.grantRole(OPERATOR_ROLE, operator)", burnReserve.grantRole(await burnReserve.OPERATOR_ROLE(), operator));
   await send("BurnReserve.grantRole(PAUSER_ROLE, guardian)", burnReserve.grantRole(await burnReserve.PAUSER_ROLE(), guardian));
 
+  // ── USDvf closed loop (D-30) ──────────────────────────────────────────────
+  // The token is deployed closed. The system's receiving addresses — where TradeSettlement sends
+  // the fees (treasury, BurnReserve) — are admitted now, by the deployer while it is still the
+  // admin, so that a settlement can pay its fee in either mode. Nobody else: suppliers, desks and
+  // other holders are admitted by the admin as they are onboarded.
+  step(`USDvf closed loop (D-30): admit the system's receiving addresses${transfersOpen ? ", then open transfers (EDSD_TRANSFERS=open)" : ""}`);
+  const participants = [treasury, burnReserveAddr];
+  await send(`EDSD.admitParticipants([treasury ${treasury}, BurnReserve ${burnReserveAddr}])`, edsd.admitParticipants(participants));
+  if (transfersOpen) {
+    await send("EDSD.openTransfers() — one-way: any address may receive USDvf from now on", edsd.openTransfers());
+  } else {
+    log("     · USDvf stays CLOSED: only participants may receive it (bridge-out to L1 included: no L1EDSD in this run).");
+    log("       To open later: the admin of the EDSD contract calls openTransfers() (one-way), then script/bridge/deploy-l1-edsd.js deploys L1EDSD.");
+  }
+
   step("Schemas of the trade application");
   for (const name of Object.keys(SCHEMA_IDS)) {
     await send(
@@ -647,15 +690,23 @@ async function deployAll(hre, options = {}) {
   // ── L1EDSD (EDSD on Ethereum) ─────────────────────────────────────────────
   let bridge = null;
   if (plan) {
-    step("L1EDSD on L1: the representation of USDvf for the rollup's StandardBridge");
-    const l1Edsd = await B.deployL1EDSD(hre, {
-      l1Signer: options.l1.signer, l2Provider: ethers.provider, l1Bridge: plan.l1Bridge, l2Bridge: plan.l2Bridge, edsd: edsdAddr,
-      name: plan.l1EdsdName, symbol: plan.l1EdsdSymbol, admin: plan.l1EdsdAdmin, adminDelay: plan.l1EdsdAdminDelay,
-      guardian: plan.l1EdsdGuardian, allowEoaAdmin, keys: { l1KeyGiven: true }, log: (m) => log(`   ${m}`),
-    });
-    log(`     → L1EDSD (L1 chain ${plan.l1ChainId}): ${l1Edsd.address}  (tx ${l1Edsd.deployTx})  "${l1Edsd.name}" / ${l1Edsd.symbol}`);
-    log(`     ✓ ${l1Edsd.checks.length} checks of L1EDSD passed`);
-    for (const p of l1Edsd.pending) log(`     ! STILL TO DO: ${p}`);
+    let l1Edsd = null;
+    if (transfersOpen) {
+      step("L1EDSD on L1: the representation of USDvf for the rollup's StandardBridge");
+      l1Edsd = await B.deployL1EDSD(hre, {
+        l1Signer: options.l1.signer, l2Provider: ethers.provider, l1Bridge: plan.l1Bridge, l2Bridge: plan.l2Bridge, edsd: edsdAddr,
+        name: plan.l1EdsdName, symbol: plan.l1EdsdSymbol, admin: plan.l1EdsdAdmin, adminDelay: plan.l1EdsdAdminDelay,
+        guardian: plan.l1EdsdGuardian, allowEoaAdmin, keys: { l1KeyGiven: true }, log: (m) => log(`   ${m}`),
+      });
+      log(`     → L1EDSD (L1 chain ${plan.l1ChainId}): ${l1Edsd.address}  (tx ${l1Edsd.deployTx})  "${l1Edsd.name}" / ${l1Edsd.symbol}`);
+      log(`     ✓ ${l1Edsd.checks.length} checks of L1EDSD passed`);
+      for (const p of l1Edsd.pending) log(`     ! STILL TO DO: ${p}`);
+    } else {
+      step("L1EDSD on L1: NOT deployed — USDvf is closed (D-30)");
+      log("     · while USDvf is closed it cannot leave EDMA L2: the L2StandardBridge (a predeploy) can never be a participant,");
+      log("       so a bridge-out reverts RecipientNotParticipant. The EDM leg (L2EDM, L1EDMBurnLedger) is deployed as usual.");
+      log("       To open later: the admin of the EDSD contract calls openTransfers(), then script/bridge/deploy-l1-edsd.js deploys L1EDSD.");
+    }
     let given = null;
     let limits = null;
     if (edmKind === "L2EDM") {
@@ -809,6 +860,9 @@ async function deployAll(hre, options = {}) {
     tokens: {
       EDSD: { name: await edsd.name(), symbol: await edsd.symbol(), decimals: Number(await edsd.decimals()) },
     },
+    // The USDvf closed loop (D-30) as this deployment left it: transfersOpen (EDSD.transfersOpen())
+    // and the participants it admitted, in order. Ops tools read this exact shape.
+    closedLoop: { transfersOpen, participants: [...participants] },
     export: {
       exporter: exporterAddr,
       l2Messenger,
@@ -1216,6 +1270,53 @@ async function verifyWiring(hre, deployment, options = {}) {
     check("no L1 side is described when the mirror is unset", !exp.l1);
   }
 
+  // USDvf closed loop (D-30). A file without `closedLoop` was written before D-30: it fails (deploy
+  // again), since nothing in it says whether the token was meant to be open.
+  const loop = deployment.closedLoop;
+  const loopOk = Boolean(loop) && typeof loop.transfersOpen === "boolean" && Array.isArray(loop.participants);
+  check("the deployment records the USDvf closed loop (closedLoop: transfersOpen, participants)", loopOk,
+    "no valid closedLoop section: the file was written by a Deploy.s.js older than decision D-30 — deploy again");
+  let chainOpen = null;
+  try {
+    chainOpen = await edsd.transfersOpen();
+  } catch (error) {
+    check("USDvf: EDSD contract transfersOpen() can be read (closed loop, D-30)", false,
+      `read failed: ${String(error?.shortMessage || error?.message || error).split("\n")[0]}`);
+  }
+  if (loopOk && chainOpen !== null) {
+    check(`USDvf: EDSD contract transfersOpen() == ${loop.transfersOpen} (as recorded)`, chainOpen === loop.transfersOpen,
+      `the chain says ${chainOpen}${chainOpen ? " (openTransfers() was called after this file was written: rewrite the file)" : ""}`);
+  }
+  if (loopOk) {
+    for (const p of loop.participants) {
+      await isTrue(`USDvf: recorded participant ${p} is a participant`, () => edsd.isParticipant(p));
+    }
+  }
+  if (chainOpen !== null) {
+    // The receiving addresses of the fees, as TradeSettlement names them: while closed, a
+    // settlement whose treasury or burn reserve is not a participant reverts.
+    for (const [what, getter] of [["treasury", () => settlement.treasury()], ["burn reserve", () => settlement.burnReserve()]]) {
+      let who = null;
+      try { who = await getter(); } catch (_) { /* reported by the TradeSettlement checks above */ }
+      if (!who) continue;
+      if (!chainOpen) {
+        await isTrue(`USDvf closed: TradeSettlement's ${what} ${who} is a participant (or every settlement reverts)`, () => edsd.isParticipant(who));
+      } else if (!(await edsd.isParticipant(who))) {
+        log(`     · USDvf is open: TradeSettlement's ${what} ${who} is not a participant (no effect while open)`);
+      }
+    }
+    // The L2StandardBridge must never hold USDvf while closed (the token refuses the predeploy).
+    const l2BridgeAddr = (deployment.bridge && deployment.bridge.l2StandardBridge) || B.L2_STANDARD_BRIDGE;
+    if (E.isAddress(l2BridgeAddr)) {
+      await isFalse(`USDvf: the L2StandardBridge ${l2BridgeAddr} is not a participant`, () => edsd.isParticipant(l2BridgeAddr));
+    }
+  }
+  if (loopOk && !loop.transfersOpen && deployment.bridge) {
+    check("USDvf closed: no L1EDSD in the bridge section (L1EDSD exists only once USDvf is open)",
+      deployment.bridge.L1EDSD === null && deployment.bridge.edsd === null,
+      `the bridge section names L1EDSD ${deployment.bridge.L1EDSD}`);
+  }
+
   // Bridge tokens
   const burnInfo = deployment.burn || {};
   if (deployment.bridge) {
@@ -1228,7 +1329,7 @@ async function verifyWiring(hre, deployment, options = {}) {
       check("the fallback MockBridgedEDM exists only on a local chain", !publicChain);
       log("     · no bridge tokens: EDM is the fallback MockBridgedEDM (a run without an L1); L1EDSD is not deployed");
     } else {
-      log("     · no bridge tokens in this deployment: L1EDSD is not deployed (script/bridge/deploy-l1-edsd.js can add it)");
+      log("     · no bridge tokens in this deployment: L1EDSD is not deployed (script/bridge/deploy-l1-edsd.js can add it once USDvf is open)");
     }
   }
   check("deployment.burn.edmIsMock agrees with edmKind", burnInfo.edmKind === undefined || (burnInfo.edmKind === "MockBridgedEDM") === Boolean(burnInfo.edmIsMock));
@@ -1267,6 +1368,7 @@ async function verifyWiring(hre, deployment, options = {}) {
 
 module.exports = {
   deployAll, verifyWiring, optionsFromEnv, publicNetworkRefusals, operatingKeyRefusals, demoAttestors, tradeSchema, energySchema,
+  edsdTransfersOption, EDSD_TRANSFERS_MODES,
   EDSD_NAME, EDSD_SYMBOL, EDSD_DECIMALS,
   DEFAULT_MAX_BUYBACK, DEFAULT_BUYBACK_WINDOW, DEFAULT_PERIOD_CAP, DEFAULT_PERIOD_LENGTH, LOCAL_MIN_EDM_PER_EDSD, MILESTONE_FEE,
 };

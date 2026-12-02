@@ -186,7 +186,11 @@ export interface EdsdBridgeAddresses {
  * not this pair's L1EDSD (the USDvf would be escrowed under another pair and never released), a
  * recipient that cannot receive (zero, the EDSD contract, the token or bridge contracts), more
  * than the FREE balance (`freeBalanceOf`: locked USDvf cannot leave), USDvf paused, L1EDSD paused
- * for the return leg, `bridgeERC20` from a contract.
+ * for the return leg, `bridgeERC20` from a contract, and — while USDvf is in its closed loop
+ * (decision D-30, `transfersOpen() == false`) — every bridge-out: the L2StandardBridge cannot be
+ * a participant, so its pull reverts `RecipientNotParticipant` (`checkBridgeToL1` names it).
+ * A deployment made closed has no L1EDSD (`bridge.L1EDSD: null`): `fromDeployment` then throws
+ * `EdsdNotBridgedError` instead of building a client.
  */
 export class EdsdBridgeClient {
   readonly addresses: { edsd: Hex; l1Edsd: Hex; l2Bridge: Hex; l1Bridge?: Hex };
@@ -213,7 +217,9 @@ export class EdsdBridgeClient {
   /**
    * From the address file: USDvf (`bridge.edsd.l2Token`, else `contracts.EDSD`), L1EDSD
    * (`bridge.L1EDSD`, else `bridge.edsd.l1Token`), `bridge.l2StandardBridge`,
-   * `bridge.l1StandardBridge`. A missing key throws a `DeploymentKeyError` naming it.
+   * `bridge.l1StandardBridge`. A missing key throws a `DeploymentKeyError` naming it; a
+   * deployment where USDvf is not bridged (`bridge.L1EDSD: null`, the closed loop of D-30)
+   * throws `EdsdNotBridgedError` (a `DeploymentKeyError` too).
    */
   static fromDeployment(deployment: DeploymentFile, runners: BridgeRunners): EdsdBridgeClient {
     return new EdsdBridgeClient(edsdBridgeAddressesFromDeployment(deployment), runners);
@@ -334,6 +340,19 @@ export class EdsdBridgeClient {
       from ? callView(edsd, "EDSD", "lockedOf", [from]) : Promise.resolve(null),
     ]);
     if (paused) add("EnforcedPause", "USDvf is paused: nothing can be bridged out until the admin unpauses it");
+    // 5. The closed loop (D-30): the bridge pulls the USDvf to itself, so it must be able to receive.
+    const [open, bridgeAdmitted] = await Promise.all([
+      callView(edsd, "EDSD", "transfersOpen", []),
+      callView(edsd, "EDSD", "isParticipant", [this.addresses.l2Bridge]),
+    ]);
+    if (!open && !bridgeAdmitted) {
+      add(
+        "RecipientNotParticipant",
+        `USDvf is in its closed loop (D-30): only participants can receive it, and the L2StandardBridge ${this.addresses.l2Bridge} ` +
+          `is not one (the OP Stack predeploy can never be admitted), so its transferFrom reverts RecipientNotParticipant. ` +
+          `Nothing can be bridged to Ethereum until the default admin calls openTransfers`
+      );
+    }
     if (from && free !== null && amount > free) {
       add(
         locked !== 0n ? "InsufficientFreeBalance" : "ERC20InsufficientBalance",
@@ -415,6 +434,19 @@ export class EdsdBridgeClient {
       warnings.push(
         "USDvf is paused on L2: the release from the escrow will fail when the deposit lands; anyone can replay the message on the L2 messenger after the unpause"
       );
+    }
+    if (this.runners.l2 && to && ethers.isAddress(to) && ethers.getAddress(to) !== ethers.ZeroAddress) {
+      const edsd = this.edsd();
+      const [open, admitted] = await Promise.all([
+        callView(edsd, "EDSD", "transfersOpen", []),
+        callView(edsd, "EDSD", "isParticipant", [to]),
+      ]);
+      if (!open && !admitted) {
+        warnings.push(
+          `USDvf is in its closed loop (D-30) and ${ethers.getAddress(to)} is not a participant: the release from the escrow will revert ` +
+            `RecipientNotParticipant when the deposit lands; anyone can replay the message on the L2 messenger once the recipient is admitted or transfers are opened`
+        );
+      }
     }
     return conclude(problems, warnings, from);
   }

@@ -48,6 +48,9 @@ async function deployBridgeFixture() {
   await edsd.connect(admin).grantRole(await edsd.CONTROLLER_ROLE(), minter.address);
   await edsd.connect(admin).grantRole(await edsd.PAUSER_ROLE(), guardian.address);
   await edsd.connect(admin).grantRole(await edsd.REDEEMER_ROLE(), admin.address);
+  // L1EDSD exists only once USDvf is open to the outside (D-30): these tests describe that state.
+  // The closed loop (the bridge refused while closed) is tested in test/settlement/EDSDClosedLoop.test.js.
+  await edsd.connect(admin).openTransfers();
 
   const l1Edsd = await deploy(
     "L1EDSD", await l1Bridge.getAddress(), await edsd.getAddress(), "USD Verified (bridged)", "USDvf", admin.address, ADMIN_DELAY

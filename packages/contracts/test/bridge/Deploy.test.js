@@ -224,6 +224,28 @@ describe("bridge / deployment scripts (script/bridge/lib.js)", function () {
       // A bridge-mintable token (here L1EDSD itself) would be burned by the L2 bridge, not escrowed.
       await rejects(B.deployL1EDSD(hre, options(f, { edsd: f.addr.l1Edsd })), /claims IOptimismMintableERC20/);
     });
+
+    it("refuses while USDvf is closed (D-30), before anything is sent; deploys once the admin has opened it", async function () {
+      const f = await loadFixture(deployBridgeFixture);
+      // a USDvf as deployed: closed
+      const closed = await (await ethers.getContractFactory("EDSD")).deploy(f.admin.address, 0);
+      const closedAddr = await closed.getAddress();
+      expect(await B.edsdTransfersOpen(ethers.provider, closedAddr)).to.equal(false);
+      const block = await ethers.provider.getBlockNumber();
+      await rejects(
+        B.deployL1EDSD(hre, options(f, { edsd: closedAddr })),
+        /refusing to deploy L1EDSD on L1 chain \d+: USDvf is closed \(D-30\): the admin must call openTransfers\(\) first/
+      );
+      expect(await ethers.provider.getBlockNumber()).to.equal(block);
+      // the admin opens it (one-way): now L1EDSD can be deployed against it
+      await closed.connect(f.admin).openTransfers();
+      expect(await B.edsdTransfersOpen(ethers.provider, closedAddr)).to.equal(true);
+      const r = await B.deployL1EDSD(hre, options(f, { edsd: closedAddr }));
+      expect(r.checks.every((c) => c.ok)).to.equal(true);
+      expect(r.remoteToken).to.equal(closedAddr);
+      // a token that answers no transfersOpen() is not USDvf
+      await rejects(B.edsdTransfersOpen(ethers.provider, f.addr.l1Edm), /answers no transfersOpen\(\): it is not USDvf as decided in D-30/);
+    });
   });
 
   describe("deployEdmBridge", function () {
@@ -368,6 +390,18 @@ describe("bridge / deployment scripts (script/bridge/lib.js)", function () {
       expect(l1edsd).to.not.match(/grantRole|beginDefaultAdminTransfer/);
       expect(src("lib.js")).to.not.match(/must call L1EDSD\.grantRole/);
       expect(src("deploy-edm.js")).to.match(/allowStandInL1Edm: o\.allowStandInL1Edm/);
+    });
+
+    it("deploy-l1-edsd.js refuses while USDvf is closed (D-30) before calling deployL1EDSD, which checks it again", function () {
+      const fs = require("fs");
+      const path = require("path");
+      const src = (f) => fs.readFileSync(path.resolve(__dirname, "../../script/bridge", f), "utf8");
+      const l1edsd = src("deploy-l1-edsd.js");
+      const check = l1edsd.indexOf("B.edsdTransfersOpen(o.l2Provider, edsd)");
+      expect(check).to.be.greaterThan(0);
+      expect(check).to.be.lessThan(l1edsd.indexOf("B.deployL1EDSD("));
+      expect(l1edsd).to.include("USDvf is closed (D-30): the admin must call openTransfers() first");
+      expect(src("lib.js")).to.match(/edsdTransfersOpen\(o\.l2Provider, o\.edsd\)[\s\S]*USDvf is closed \(D-30\): the admin must call openTransfers\(\) first/);
     });
   });
 });

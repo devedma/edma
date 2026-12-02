@@ -11,7 +11,10 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 ///   E-3 a locked balance cannot be transferred, bridged or redeemed
 ///   E-4 on release the lock's amount becomes free in the holder's wallet, minus fees
 ///   E-5 fees are taken in EDSD at release and sent to the given recipients (never the holder itself)
-///   E-6 free EDSD is an ordinary ERC-20: transferable to any address
+///   E-6 free EDSD is an ordinary ERC-20: transferable to any address — once transfers are open.
+///       D-30 (decided 2 Dec 2026: closed loop at launch) until the default admin calls the
+///       one-way `openTransfers`, EDSD can be RECEIVED only by participants (an allow-list kept by
+///       the default admin) — see "Closed loop" below
 ///   E-7 a holder can redeem free EDSD; redeemed EDSD is burned once the payout is settled
 ///   D-21 (decided: operator reclaim) a lock that has not been released can be reclaimed by the
 ///        controller that minted it: its EDSD is burned and the refund happens off-chain
@@ -28,7 +31,8 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 /// Roles (OpenZeppelin AccessControl; all also expose `hasRole`, `grantRole`, `revokeRole`,
 /// `renounceRole`, `getRoleAdmin`):
 ///   DEFAULT_ADMIN_ROLE  one account (a multisig). Grants and revokes the three roles below, with
-///                       immediate effect; sets the holder verifier; unpauses; reclaims the locks
+///                       immediate effect; sets the holder verifier; admits and removes participants
+///                       and opens transfers (D-30); unpauses; reclaims the locks
 ///                       of a controller that lost its role (`reclaimFor`). Handed over in two
 ///                       steps with a delay (AccessControlDefaultAdminRules: `beginDefaultAdminTransfer`,
 ///                       `acceptDefaultAdminTransfer`, `cancelDefaultAdminTransfer`, `defaultAdmin`,
@@ -42,6 +46,22 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 ///                       settlement contracts.
 ///   REDEEMER_ROLE       `settleRedemption`, `rejectRedemption`.
 ///   PAUSER_ROLE         `pause` (not `unpause`).
+///
+/// Closed loop (decision D-30). The token is deployed CLOSED (`transfersOpen() == false`). While
+/// closed, every movement that goes through the token's transfer rule — `transfer`,
+/// `transferFrom`, fees paid at `release`, `mintLocked`, a pull by any contract (a bridge, the
+/// burn reserve) — reverts with `RecipientNotParticipant` unless the RECIPIENT is a participant.
+/// Three movements are exempt: a burn (`reclaim`, `reclaimFor`, `settleRedemption`), the
+/// redemption escrow into this contract (`requestRedemption`), and the return of escrowed EDSD to
+/// the holder who asked (`rejectRedemption`). The SENDER is never checked: a holder that was
+/// removed from the list keeps its balance and its locks, its locks still release (the net stays
+/// in its wallet, the fees go to their recipients), and it can always redeem or send to a
+/// participant, so nobody is trapped. Who can HOLD: anyone who was a participant when it
+/// received. Who can RECEIVE: participants. The way OUT: redemption (fiat paid off-chain).
+/// The OP Stack predeploys (0x4200…0000 – 0x4200…07ff, the L2StandardBridge among them) can never
+/// be admitted, so while closed nothing can be bridged to Ethereum. `openTransfers` (default
+/// admin, one-way, `TransfersOpened`) ends the closed loop for good: from then on the list is not
+/// read and the token behaves as before D-30. The pause remains the emergency tool.
 ///
 /// Emergency pause (decision D-17). While paused, transfers (`transfer`, `transferFrom`),
 /// `mintLocked`, `release`, `requestRedemption` and `settleRedemption` revert with `EnforcedPause`.
@@ -88,6 +108,11 @@ interface IEDSD is IERC20 {
     event HolderVerifierSet(address indexed verifier);
     /// @dev The first `reclaimFor` on `controller` retired it for good (`isRetiredController`).
     event ControllerRetiredForGood(address indexed controller);
+    /// @dev `account` was admitted to (`admitted` true) or removed from (false) the participants.
+    ///      Emitted only when the status changes.
+    event ParticipantSet(address indexed account, bool admitted);
+    /// @dev The closed loop ended for good (D-30): any address can receive EDSD from now on.
+    event TransfersOpened(address indexed by);
 
     error ZeroAddress();
     error ZeroAmount();
@@ -120,6 +145,12 @@ interface IEDSD is IERC20 {
     error HolderNotVerified(address holder);
     /// @dev `setHolderVerifier` with a non-zero address that has no code.
     error VerifierNotContract(address verifier);
+    /// @dev Closed loop (D-30): `account` would receive EDSD but is not a participant.
+    error RecipientNotParticipant(address account);
+    /// @dev `account` cannot be a participant: zero, this contract or an OP Stack predeploy.
+    error ParticipantNotAllowed(address account);
+    /// @dev `openTransfers` after the closed loop already ended.
+    error TransfersAlreadyOpen();
 
     // ─── Controller (the settlement application) ────────────────────────────────
     /// @notice Mint `amount` to `holder` as a locked balance under (caller, `lockId`).
@@ -178,6 +209,27 @@ interface IEDSD is IERC20 {
     ///      `isVerified` correctly is the admin's responsibility.
     function setHolderVerifier(address verifier) external;
 
+    // ─── Closed loop (D-30) ─────────────────────────────────────────────────────
+    /// @notice Default admin: admit `account` as a participant (may receive EDSD while closed).
+    ///         Idempotent. Reverts `ParticipantNotAllowed` for zero, this contract or an OP Stack
+    ///         predeploy.
+    function admitParticipant(address account) external;
+
+    /// @notice Default admin: `admitParticipant` for each account (all or nothing).
+    function admitParticipants(address[] calldata accounts) external;
+
+    /// @notice Default admin: remove `account` from the participants. Idempotent. Its balance and
+    ///         locks stay; it can still release, redeem and send to participants, but no longer
+    ///         receive while the token is closed.
+    function removeParticipant(address account) external;
+
+    /// @notice Default admin: `removeParticipant` for each account.
+    function removeParticipants(address[] calldata accounts) external;
+
+    /// @notice Default admin: end the closed loop for good. One-way: there is no way back.
+    ///         Reverts `TransfersAlreadyOpen` the second time.
+    function openTransfers() external;
+
     // ─── Emergency pause ────────────────────────────────────────────────────────
     /// @notice Stop every token movement except `reclaim`, `reclaimFor` and `rejectRedemption`.
     ///         PAUSER_ROLE only.
@@ -212,6 +264,11 @@ interface IEDSD is IERC20 {
     /// @notice Number of redemption requests ever made; also the id of the latest one (ids start at 1).
     function redemptionCount() external view returns (uint256);
     function holderVerifier() external view returns (address);
+    /// @notice True once `openTransfers` was called (D-30). False at deployment.
+    function transfersOpen() external view returns (bool);
+    /// @notice True if `account` is on the participant list. The list matters only while
+    ///         `transfersOpen()` is false.
+    function isParticipant(address account) external view returns (bool);
 }
 
 /// @notice Optional on-chain check of who may redeem EDSD. Decision D-22: KYC is done off-chain

@@ -6,6 +6,7 @@
 const path = require("path");
 const { hreShim, findings, same, nonZero, AC_CONTRACTS, writeJsonFile, msg } = require("./core");
 const { expectedDeployment, rolePicture, roleFindings } = require("./roles");
+const { closedLoopChecks, renderState } = require("./participants");
 
 const libDir = path.resolve(__dirname, "../../lib");
 
@@ -32,9 +33,16 @@ async function verifyDeployment(ctx, expected, opts = {}) {
   if (ctx.l1Error && ((ctx.dep.export || {}).mirror || ctx.dep.bridge)) f.error("l1", ctx.l1Error);
   const picture = await rolePicture(ctx, expected, opts);
   roleFindings(ctx, expected, picture, f);
-  const result = { findings: f, wiring, picture, expected, expectedDeployment: dep };
+  // the USDvf closed loop (D-30): open or closed, the fee recipients admitted while closed
+  let closedLoop = null;
+  try {
+    closedLoop = await closedLoopChecks(ctx, expected, f, opts);
+  } catch (e) {
+    f.error("closed-loop", `closed loop: the check could not run: ${msg(e)}`);
+  }
+  const result = { findings: f, wiring, picture, expected, expectedDeployment: dep, closedLoop };
   if (opts.writeCurrent) {
-    result.current = currentDeployment(ctx, picture);
+    result.current = currentDeployment(ctx, picture, closedLoop);
     writeJsonFile(opts.writeCurrent, result.current);
     result.writtenTo = opts.writeCurrent;
   }
@@ -42,8 +50,9 @@ async function verifyDeployment(ctx, expected, opts = {}) {
 }
 
 /// The address file as the chain has it now: accounts and roles from the holders found, the
-/// hand-overs pending on chain, the L1EDSD admin and guardian. Everything else as in the file.
-function currentDeployment(ctx, pic) {
+/// hand-overs pending on chain, the L1EDSD admin and guardian, closedLoop.transfersOpen. Everything
+/// else as in the file.
+function currentDeployment(ctx, pic, closedLoop = null) {
   const d = structuredClone(ctx.dep);
   const one = (contract, role) => {
     const h = ((pic.holders[contract] || {})[role] || {}).holders || [];
@@ -77,6 +86,8 @@ function currentDeployment(ctx, pic) {
     d.bridge.edsd.guardianGranted = pausers.length > 0 ? true : d.bridge.edsd.guardianGranted;
     if (!d.bridge.edsd.pendingAdmin) d.bridge.edsd.pending = (d.bridge.edsd.pending || []).filter((p) => !String(p).includes("acceptDefaultAdminTransfer"));
   }
+  // closedLoop.participants stays as written (what the deployment admitted); the state is the chain's
+  if (closedLoop && closedLoop.supported) d.closedLoop = { ...(d.closedLoop || { participants: [] }), transfersOpen: closedLoop.transfersOpen };
   d.verifiedState = {
     note: "written by script/ops verify-deployment --write-current from on-chain state",
     l2Block: pic.scan.to, roleScanFrom: pic.scan.from,
@@ -105,6 +116,7 @@ function render(result, out, ctx) {
   for (const a of reg.applications) {
     out(`    application "${a.name}" ${a.appId}: owner ${a.owner}${nonZero(a.pendingOwner) ? ` (pending ${a.pendingOwner})` : ""}, ${a.active ? "active" : "INACTIVE"}, consumers [${a.consumers.join(", ")}]`);
   }
+  out(`  USDvf closed loop (D-30): ${renderState(result.closedLoop)}`);
   out(`  pending hand-overs: ${p.pending.length ? "" : "none"}`);
   for (const x of p.pending) out(`    · ${x.what} by ${x.by || "?"}${x.from ? ` (from ${x.from})` : ""}`);
   if (result.writtenTo) out(`  current address file written to ${result.writtenTo}`);
@@ -131,6 +143,7 @@ function toJsonResult(result, ctx) {
     roleDifferences: p.diffs,
     registry: p.registry,
     pendingHandovers: p.pending,
+    closedLoop: result.closedLoop,
     findings: [...result.findings],
     writtenTo: result.writtenTo || null,
   };

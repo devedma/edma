@@ -15,6 +15,17 @@ they are (proved in `test/bridge`).
 
 ## 1. How USDvf crosses (Part A)
 
+**Not at launch: USDvf is a closed loop (decision D-30, 2 Dec 2026).** `EDSD` is deployed closed
+(`transfersOpen() == false`): it can be received only by participants its default admin admits,
+and the `L2StandardBridge` — an OP Stack predeploy — can never be one (`ParticipantNotAllowed`).
+So while closed every bridge-out reverts `RecipientNotParticipant(L2StandardBridge)` inside the
+bridge call, and **L1EDSD is not deployed**: `script/Deploy.s.js` deploys it only with
+`EDSD_TRANSFERS=open`, and `deploy-l1-edsd.js` (`deployL1EDSD`) refuses while closed ("USDvf is
+closed (D-30): the admin must call openTransfers() first"). The EDM leg (Part B) does not depend
+on it. **Opening later:** the admin of the `EDSD` contract calls `openTransfers()` (one-way,
+`TransfersOpened`), then `deploy-l1-edsd.js` deploys L1EDSD; from then on everything below
+applies.
+
 USDvf is native on L2, so the standard bridge works "backwards":
 
 - **L2 → L1.** The holder approves the `L2StandardBridge` (`0x4200…0010`) and calls
@@ -176,7 +187,7 @@ native where they must be), deploys, reads everything back, and writes
 | `L1_STANDARD_BRIDGE` | both | The rollup's `L1StandardBridge` **proxy** on L1. Required. |
 | `EDMA_L1_DEPLOYER_KEY` | both | Pays on L1. Required on a public network (local: dev account `BRIDGE_DEV_INDEX`, default 27). |
 | `BRIDGE_L2_DEPLOYER_KEY` | EDM | Pays on L2. Same rule. |
-| `EDSD_ADDRESS` | USDvf | USDvf on L2 (default: the deployment file of the network). |
+| `EDSD_ADDRESS` | USDvf | USDvf on L2 (default: the deployment file of the network). Must be **open** (`transfersOpen()`, D-30): while it is closed the script refuses before sending anything. |
 | `L1_EDSD_NAME`, `L1_EDSD_SYMBOL` | USDvf | Name and symbol on Ethereum. Local default (devnet, rehearsal): "USD Verified (bridged)" / "USDvf". Required on a public network, where they must be given explicitly as the owner decided them (spec D-26): `L1_EDSD_NAME="USD Verified (bridged)"`, `L1_EDSD_SYMBOL="USDvf"`. |
 | `ADMIN_ADDRESS` | USDvf | Final default admin of L1EDSD **on Ethereum** (default: the deployer). When it is not the deployer, the deployer is the first admin and starts the two-step hand-over to it; it must call `acceptDefaultAdminTransfer()` on L1 after `ADMIN_DELAY` (printed as STILL TO DO). |
 | `ADMIN_DELAY` | USDvf | Seconds a handover of the admin must wait. |
@@ -213,9 +224,19 @@ deployer while the hand-over is pending, like `accounts.admin`) and `pendingAdmi
 admin until it accepts.
 
 **Order on a new network.** (1) the rollup and its bridge exist; (2) `deploy-edm.js` (needs L1
-EDM); (3) the main deployment with `EDM_ADDRESS=<L2EDM>` (BurnReserve's EDM is immutable);
-(4) `deploy-l1-edsd.js` (needs USDvf); (5) publish both L1 addresses; (6) after each buyback
-close, anyone calls `L2EDM.reportBurned(400000)` and relays it.
+EDM); (3) the main deployment with `EDM_ADDRESS=<L2EDM>` (BurnReserve's EDM is immutable) — USDvf
+closed by default (D-30); (4) only once the admin has opened USDvf (`openTransfers()`):
+`deploy-l1-edsd.js` (needs USDvf, open); (5) publish the L1 addresses (L2EDM's pair at once,
+L1EDSD when it exists); (6) after each buyback close, anyone calls `L2EDM.reportBurned(400000)`
+and relays it.
+
+**In the main deployment** (`script/Deploy.s.js` with `L1_STANDARD_BRIDGE`): with
+`EDSD_TRANSFERS=closed` (the default) only the EDM leg is deployed; the `bridge` section of
+`addresses.json` keeps its EDM fields and has `"L1EDSD": null` and `"edsd": null`, the
+`L1_EDSD_*` variables are refused, and `verifyWiring` checks the EDM leg alone (and that no
+L1EDSD is named). With `EDSD_TRANSFERS=open` the deployer calls `openTransfers()` before any
+hand-over and L1EDSD is deployed as described here. Either way the file records
+`closedLoop: { transfersOpen, participants }`.
 
 ## 4. Devnet proof
 
@@ -223,7 +244,9 @@ close, anyone calls `L2EDM.reportBurned(400000)` and relays it.
     BRIDGE_PROOF_FROM=<n> script/bridge/devnet-proof.sh <same-out-dir>    # resume at entry n after a failure
 
 Runs against the running devnet's real `L1StandardBridge`, `L2StandardBridge`, messengers and
-portal. It resets and redeploys nothing; it uses dev account #27 for every transaction
+portal. It bridges USDvf, so it needs **USDvf open** (D-30): on a devnet deployed closed (the
+default) every step refuses before sending anything; deploy the devnet with
+`EDSD_TRANSFERS=open`, or have the admin call `openTransfers()` first. It resets and redeploys nothing; it uses dev account #27 for every transaction
 (including the relayer's), borrows 100 USDvf from the devnet treasury (public dev account #5)
 and returns it at the end. Steps: bridge USDvf out and relay; bridge part back; refuse an amount
 above the balance; bridge out with L1EDSD paused (the message fails on L1), unpause and replay;

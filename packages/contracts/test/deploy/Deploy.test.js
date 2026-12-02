@@ -88,8 +88,10 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
       expect(new Date(d.deployedAt).getTime()).to.equal((await ethers.provider.getBlock(d.blockNumber)).timestamp * 1000);
       expect(Object.keys(d)).to.deep.equal([
         "chainId", "network", "deployer", "deployedAt", "blockNumber", "contracts", "accounts", "config", "roles",
-        "fees", "trade", "energy", "burn", "tokens", "export", "bridge",
+        "fees", "trade", "energy", "burn", "tokens", "closedLoop", "export", "bridge",
       ]);
+      // the USDvf closed loop (D-30): closed by default, the two receiving addresses of the fees admitted
+      expect(d.closedLoop).to.deep.equal({ transfersOpen: false, participants: [treasury.address, d.contracts.BurnReserve] });
       // the token's public name and symbol (spec D-26), read from chain into the file; the key
       // stays the internal contract name
       expect(d.tokens).to.deep.equal({ EDSD: { name: "USD Verified", symbol: "USDvf", decimals: 6 } });
@@ -587,6 +589,126 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
     });
   });
 
+  describe("USDvf closed loop (D-30)", function () {
+    const failing = async (deployment, pattern) => {
+      await expect(lib.verifyWiring(hre, deployment, { log: quiet })).to.be.rejectedWith(pattern);
+      const checks = await lib.verifyWiring(hre, deployment, { log: quiet, noThrow: true });
+      return checks.filter((c) => !c.ok).map((c) => c.label);
+    };
+
+    it("default: deployed closed; the treasury and BurnReserve, and nobody else, are participants; verified", async function () {
+      const f = await loadFixture(plainFixture);
+      const d = f.deployment;
+      const [deployer, , , , , treasury, guardian] = f.signers;
+      expect(await f.edsd.transfersOpen()).to.equal(false);
+      expect(await f.edsd.isParticipant(treasury.address)).to.equal(true);
+      expect(await f.edsd.isParticipant(d.contracts.BurnReserve)).to.equal(true);
+      for (const other of [d.contracts.TradeSettlement, deployer.address, guardian.address, d.accounts.operator, d.accounts.redeemer, d.contracts.EDSD]) {
+        expect(await f.edsd.isParticipant(other), other).to.equal(false);
+      }
+      // exactly two ParticipantSet events, both admissions, in the recorded order; no TransfersOpened
+      const set = await f.edsd.queryFilter(f.edsd.filters.ParticipantSet());
+      expect(set.map((e) => [e.args.account, e.args.admitted])).to.deep.equal([[treasury.address, true], [d.contracts.BurnReserve, true]]);
+      expect(await f.edsd.queryFilter(f.edsd.filters.TransfersOpened())).to.deep.equal([]);
+      // verifyWiring read all of it back
+      const labels = f.checks.map((c) => c.label);
+      expect(labels).to.include.members([
+        "the deployment records the USDvf closed loop (closedLoop: transfersOpen, participants)",
+        "USDvf: EDSD contract transfersOpen() == false (as recorded)",
+        `USDvf: recorded participant ${treasury.address} is a participant`,
+        `USDvf: recorded participant ${d.contracts.BurnReserve} is a participant`,
+        `USDvf closed: TradeSettlement's treasury ${treasury.address} is a participant (or every settlement reverts)`,
+        `USDvf closed: TradeSettlement's burn reserve ${d.contracts.BurnReserve} is a participant (or every settlement reverts)`,
+        "USDvf: the L2StandardBridge 0x4200000000000000000000000000000000000010 is not a participant",
+      ]);
+      expect(f.checks.filter((c) => !c.ok)).to.deep.equal([]);
+    });
+
+    it("admits the receiving addresses right after TradeSettlement exists, before any hand-over, and logs how to open later", async function () {
+      const lines = [];
+      const { deployment: d } = await lib.deployAll(hre, { log: (l) => lines.push(l) });
+      const admitAt = lines.findIndex((l) => l.includes("EDSD.admitParticipants([treasury"));
+      expect(admitAt).to.be.greaterThan(lines.findIndex((l) => l.includes("→ TradeSettlement:")));
+      expect(admitAt).to.be.lessThan(lines.findIndex((l) => l.includes("→ EnergyLedger:")));
+      expect(lines.join("\n")).to.match(/To open later: the admin of the EDSD contract calls openTransfers\(\) \(one-way\), then script\/bridge\/deploy-l1-edsd\.js deploys L1EDSD/);
+      expect(lines.some((l) => l.includes("EDSD.openTransfers()"))).to.equal(false);
+      expect(d.closedLoop.transfersOpen).to.equal(false);
+    });
+
+    it("EDSD_TRANSFERS=open: openTransfers() by the deployer before the hand-over; participants admitted and recorded all the same", async function () {
+      const s = await ethers.getSigners();
+      const lines = [];
+      const { deployment: d, checks } = await lib.deployAll(hre, {
+        log: (l) => lines.push(l), edsdTransfers: "open", admin: s[14].address, adminDelay: 3600, operator: s[15].address, redeemer: s[16].address,
+      });
+      const edsd = await ethers.getContractAt("EDSD", d.contracts.EDSD);
+      expect(checks.filter((c) => !c.ok)).to.deep.equal([]);
+      expect(await edsd.transfersOpen()).to.equal(true);
+      expect(d.closedLoop).to.deep.equal({ transfersOpen: true, participants: [d.accounts.treasury, d.contracts.BurnReserve] });
+      const opened = await edsd.queryFilter(edsd.filters.TransfersOpened());
+      expect(opened.map((e) => e.args.by)).to.deep.equal([s[0].address]);
+      // before the hand-over was started
+      const begun = await edsd.queryFilter(edsd.filters.DefaultAdminTransferScheduled());
+      expect(opened[0].blockNumber).to.be.lessThan(begun[0].blockNumber);
+      expect(lines.findIndex((l) => l.includes("EDSD.openTransfers()"))).to.be.lessThan(lines.findIndex((l) => l.includes("EDSD.beginDefaultAdminTransfer")));
+      expect(checks.map((c) => c.label)).to.include("USDvf: EDSD contract transfersOpen() == true (as recorded)");
+      // an outsider can receive USDvf now (the admin's open is one-way)
+      await expect(edsd.openTransfers()).to.be.revertedWithCustomError(edsd, "TransfersAlreadyOpen");
+    });
+
+    it("refuses any other value before sending anything", async function () {
+      const block = await ethers.provider.getBlockNumber();
+      for (const bad of ["half", "OPEN", true, ""]) {
+        await expect(lib.deployAll(hre, { log: quiet, edsdTransfers: bad }), String(bad)).to.be.rejectedWith(/edsdTransfers must be "closed" or "open"/);
+      }
+      expect(await ethers.provider.getBlockNumber()).to.equal(block);
+    });
+
+    it("verifyWiring fails when transfersOpen differs from the file, a participant (treasury, BurnReserve) is removed, or the file predates D-30", async function () {
+      let f = await loadFixture(plainFixture);
+      const d = f.deployment;
+      const treasury = d.accounts.treasury;
+      // the file says open, the chain says closed
+      let edited = structuredClone(d);
+      edited.closedLoop.transfersOpen = true;
+      expect(await failing(edited, /transfersOpen\(\) == true \(as recorded\)/)).to.deep.equal(["USDvf: EDSD contract transfersOpen() == true (as recorded)"]);
+      // a recorded participant the chain does not have
+      edited = structuredClone(d);
+      edited.closedLoop.participants.push(f.signers[15].address);
+      expect(await failing(edited, /recorded participant/)).to.deep.equal([`USDvf: recorded participant ${f.signers[15].address} is a participant`]);
+      // no closedLoop at all: written before D-30
+      edited = structuredClone(d);
+      delete edited.closedLoop;
+      expect(await failing(edited, /the deployment records the USDvf closed loop/))
+        .to.deep.equal(["the deployment records the USDvf closed loop (closedLoop: transfersOpen, participants)"]);
+      // a closed file that names an L1EDSD
+      edited = structuredClone(d);
+      edited.bridge = { l2StandardBridge: "0x4200000000000000000000000000000000000010", L1EDSD: f.signers[15].address, edsd: {} };
+      expect((await lib.verifyWiring(hre, edited, { log: quiet, noThrow: true })).filter((c) => !c.ok).map((c) => c.label))
+        .to.include("USDvf closed: no L1EDSD in the bridge section (L1EDSD exists only once USDvf is open)");
+      // the chain drifts: the treasury removed (every settlement would revert)
+      await f.edsd.removeParticipant(treasury);
+      expect(await failing(d, /TradeSettlement's treasury/)).to.deep.equal([
+        `USDvf: recorded participant ${treasury} is a participant`,
+        `USDvf closed: TradeSettlement's treasury ${treasury} is a participant (or every settlement reverts)`,
+      ]);
+      // BurnReserve removed
+      f = await loadFixture(plainFixture);
+      await f.edsd.removeParticipant(d.contracts.BurnReserve);
+      expect(await failing(d, /TradeSettlement's burn reserve/)).to.deep.equal([
+        `USDvf: recorded participant ${d.contracts.BurnReserve} is a participant`,
+        `USDvf closed: TradeSettlement's burn reserve ${d.contracts.BurnReserve} is a participant (or every settlement reverts)`,
+      ]);
+      // the admin opened it after the file was written: the file must be rewritten
+      f = await loadFixture(plainFixture);
+      await f.edsd.openTransfers();
+      expect(await failing(d, /transfersOpen\(\) == false \(as recorded\)/)).to.deep.equal(["USDvf: EDSD contract transfersOpen() == false (as recorded)"]);
+      const reopened = structuredClone(d);
+      reopened.closedLoop.transfersOpen = true;
+      expect((await lib.verifyWiring(hre, reopened, { log: quiet })).every((c) => c.ok)).to.equal(true);
+    });
+  });
+
   describe("options", function () {
     it("admin delay is applied to all five AccessControlDefaultAdminRules contracts", async function () {
       const { deployment } = await lib.deployAll(hre, { log: quiet, adminDelay: 172800 });
@@ -972,6 +1094,16 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
       expect(() => lib.optionsFromEnv(hre, { BURN_MIN_EDM_PER_EDSD: "-1" })).to.throw(/BURN_MIN_EDM_PER_EDSD/);
       expect(() => lib.optionsFromEnv(hre, { ENERGY_REGISTRIES: "I-REC,i-rec" })).to.throw(/ENERGY_REGISTRIES must be a comma-separated list/);
       expect(() => lib.optionsFromEnv(hre, { ENERGY_PROGRAMMES: "REC,REC" })).to.throw(/ENERGY_PROGRAMMES must be a comma-separated list/);
+    });
+
+    it("EDSD_TRANSFERS: closed or open; unset or empty is no option (deployAll's default: closed); anything else is an error", function () {
+      expect(lib.optionsFromEnv(hre, { EDSD_TRANSFERS: "closed" })).to.deep.equal({ edsdTransfers: "closed" });
+      expect(lib.optionsFromEnv(hre, { EDSD_TRANSFERS: "open" })).to.deep.equal({ edsdTransfers: "open" });
+      expect(lib.optionsFromEnv(hre, { EDSD_TRANSFERS: "" })).to.deep.equal({});
+      for (const bad of ["OPEN", "Closed", "true", "1", "opened", " open"]) {
+        expect(() => lib.optionsFromEnv(hre, { EDSD_TRANSFERS: bad }), bad).to.throw(/EDSD_TRANSFERS must be "closed" or "open" \(unset: closed; USDvf closed loop, decision D-30\), got: /);
+      }
+      expect(lib.EDSD_TRANSFERS_MODES).to.deep.equal(["closed", "open"]);
     });
 
     it("rejects BURN_RESERVE_ADDRESS, malformed values and half an L1 configuration", function () {

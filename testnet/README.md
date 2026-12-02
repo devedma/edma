@@ -138,6 +138,23 @@ How they were chosen (all read on 2026-12-01):
 All commands from `edma-contracts/`. `bash testnet/scripts/run-all.sh` runs steps 0–7 and the gas
 report; the steps one by one:
 
+**2 Dec 2026: the USDvf closed loop (decision D-30).** USDvf is internal-only at launch: the
+token is deployed closed and only participants admitted by its admin may receive it. One setting
+drives the whole rehearsal: `EDSD_TRANSFERS=closed` (the default, as at launch) or `open`, read by
+`scripts/lib.sh` (anything else stops every step) and passed unchanged to `script/Deploy.s.js`.
+
+| | `EDSD_TRANSFERS=closed` (default) | `EDSD_TRANSFERS=open` |
+| --- | --- | --- |
+| 5c | treasury and BurnReserve admitted as participants; USDvf stays closed (`closedLoop.transfersOpen` false, checked against the setting) | the same admissions, then `openTransfers()` before the hand-over (`closedLoop.transfersOpen` true) |
+| 5d | **skipped**: no L1EDSD while closed (`deploy-l1-edsd.js` itself refuses: "USDvf is closed (D-30): the admin must call openTransfers() first") | L1EDSD deployed as before |
+| 7 D | the Safe (USDvf's admin after step 6) admits `TEST_SUPPLIER` first: funding mints to it | no admission |
+| 7 J/I | the bridge-out of 100 USDvf is simulated and must revert `RecipientNotParticipant(L2StandardBridge)`; nothing to relay for USDvf; relay sources `export` only; 7 I (back) skipped | 100 USDvf out, relayed (sources `export,edsd-bridge`), 40 back |
+
+A `.run` deployed in one mode is refused by the other (5c and 7 compare the setting with the
+recorded `closedLoop`). The runs of 2 Dec 2026 recorded below predate D-30: they are the `open`
+column. The closed column was checked by `test/validate.sh` and the in-process tests of
+`packages/contracts` (`test/deploy`), not yet by a run on the rehearsal chain.
+
 | # | command | what it does | expected output | time here |
 | --- | --- | --- | --- | --- |
 | 0 | `bash testnet/scripts/00-keys.sh` | generates the throw-away mnemonic, 20 role keys, per-service key files, engine JWT into `.secrets/` | `generated 20 role keys (throwaway)` and the address list | seconds |
@@ -145,9 +162,9 @@ report; the steps one by one:
 | 2 | `bash testnet/scripts/02-bootstrap.sh` | `op-deployer bootstrap superchain` (5 tx) and `bootstrap implementations` (29 tx): EDMA's own SuperchainConfig, ProxyAdmin, implementations, OPCM | `superchain.json`, then `OPCM (opcmV2Address): 0x…` | 16 s + 89 s |
 | 3 | `bash testnet/scripts/03-apply.sh` | renders the intent, `op-deployer apply` (1 L1 tx through the OPCM + L2 genesis), `inspect genesis / rollup / l1` | `respected game type: 5`, rollup summary with `l2_chain_id 7410`, `karst_time 0`, `lagoon_time null`, the L1 addresses | 18 s |
 | 4 | `bash testnet/scripts/04-up.sh` | starts op-reth, op-node (sequencer), op-batcher, op-proposer; waits for unsafe, safe and finalized heads and the first dispute game | four `✓` lines, `L2 chain id: 7410` | first block 7 s, safe 18 s, finalized 45 s, first game 47 s |
-| 5 | `bash testnet/scripts/05-edma-deploy.sh` | (a) L1→L2 deposit for the deployer, the admin Safe (2-of-3) on L2, L2 gas for the roles; (b) `script/bridge/deploy-edm.js`: stand-in EDM on L1 (local L1: by the script itself with `ALLOW_STANDIN_L1_EDM=1`; fork mode, chain id 11155111: the script refuses it, so `smoke/l1-edm.js` deploys it first), `L1EDMBurnLedger` on L1, `L2EDM` on L2; (c) `script/Deploy.s.js --network edma_testnet` with the rails on: admin = the Safe, `OPERATOR_ADDRESS` / `REDEEMER_ADDRESS` = two role accounts that are not the deployer, `EDM_ADDRESS` = L2EDM, PoVMirror on L1; the deployer renounces everything; (d) `script/bridge/deploy-l1-edsd.js`: `L1EDSD` on L1 (deployer first admin, `PAUSER_ROLE` to the EDMA guardian, hand-over to the L1 admin started) | `Deployment complete: 12 contracts …; PoVMirror 0x… on L1 chain 7409, wired; … wiring verified (211 checks)`; `deployerRetires: true`, `edm` = L2EDM; `L1EDSD 0x… : 15 checks passed`, `pauser: <EDMA guardian> holds PAUSER_ROLE`, `STILL TO DO (by the admin): … acceptDefaultAdminTransfer()` (run of 2 Dec 2026) | 25 s + 257 s + 448 s + 226 s (each hardhat run compiles first: 3–4 min of each on the loaded machine) |
+| 5 | `bash testnet/scripts/05-edma-deploy.sh` | (a) L1→L2 deposit for the deployer, the admin Safe (2-of-3) on L2, L2 gas for the roles; (b) `script/bridge/deploy-edm.js`: stand-in EDM on L1 (local L1: by the script itself with `ALLOW_STANDIN_L1_EDM=1`; fork mode, chain id 11155111: the script refuses it, so `smoke/l1-edm.js` deploys it first), `L1EDMBurnLedger` on L1, `L2EDM` on L2; (c) `script/Deploy.s.js --network edma_testnet` with the rails on: admin = the Safe, `OPERATOR_ADDRESS` / `REDEEMER_ADDRESS` = two role accounts that are not the deployer, `EDM_ADDRESS` = L2EDM, PoVMirror on L1, `EDSD_TRANSFERS` as set (treasury and BurnReserve admitted as USDvf participants; open: `openTransfers()`); the deployer renounces everything; (d) `EDSD_TRANSFERS=open` only: `script/bridge/deploy-l1-edsd.js`: `L1EDSD` on L1 (deployer first admin, `PAUSER_ROLE` to the EDMA guardian, hand-over to the L1 admin started); closed: skipped | `Deployment complete: 12 contracts …; PoVMirror 0x… on L1 chain 7409, wired; … wiring verified (211 checks)`; `deployerRetires: true`, `edm` = L2EDM; `L1EDSD 0x… : 15 checks passed`, `pauser: <EDMA guardian> holds PAUSER_ROLE`, `STILL TO DO (by the admin): … acceptDefaultAdminTransfer()` (run of 2 Dec 2026) | 25 s + 257 s + 448 s + 226 s (each hardhat run compiles first: 3–4 min of each on the loaded machine) |
 | 6 | `bash testnet/scripts/06-handover.sh` | shows that accepting before `ADMIN_DELAY` is refused, waits, then one Safe transaction with the eight accept calls; reads everything back | `✓ refused`, 13 read-back `✓`, `handover complete` | 18–63 s (the 60 s delay may already have passed) |
-| 7 | `bash testnet/scripts/07-smoke.sh` | the smoke test (section 5): trade, energy, 16-attestor export, bridge out, keeper started, relay, bridge back, revocation and burn report through the keeper, gas per message type | `SMOKE TEST PASSED: …` and the table of section 8.1 | about 7 min (trade 86 s, energy, max, bridge-out about 2 min, relay 114 s, back 16 s, keeper 120 s) |
+| 7 | `bash testnet/scripts/07-smoke.sh` | the smoke test (section 5): trade, energy, 16-attestor export, bridge out (closed: the refused bridge-out), keeper started, relay, bridge back (open only), revocation and burn report through the keeper, gas per message type | `SMOKE TEST PASSED (USDvf open): …` / `SMOKE TEST PASSED (USDvf closed, D-30): …` and the table of section 8.1 | about 7 min (trade 86 s, energy, max, bridge-out about 2 min, relay 114 s, back 16 s, keeper 120 s) |
 | — | `bash testnet/scripts/gas-report.sh` | L1 gas per step and role, from the chain | the table of section 8 | seconds |
 | — | `bash testnet/scripts/down.sh` | stops the stack (this project only) | `no container of edma-testnet-rehearsal is left` | seconds |
 
@@ -164,7 +181,7 @@ Each step can be run again. `02` continues a half-finished bootstrap (the contra
 CREATE2-deployed); `05a` and `07` skip what an earlier run already did on the same chain; the
 relayer reads the chain first and does only what is missing. `05c` is skipped when
 `.run/edma/addresses.json` names a gate that has code on this chain; `05b`/`05d` when
-`bridge-addresses.json` already holds L2EDM / L1EDSD.
+`bridge-addresses.json` already holds L2EDM / L1EDSD (`05d` always, with `EDSD_TRANSFERS=closed`).
 
 `EDMA_L1_MODE=beacon EDMA_L1_GLOAS_EPOCH=1 bash testnet/scripts/run-all.sh` does the same on an L1
 with **Gloas/Amsterdam** from epoch 1, as Sepolia today (6.9); `01-l1-up.sh` waits for the fork.
@@ -191,7 +208,7 @@ maturity 12 s, finality delay 6 s): with the standard 7-day clock no L2→L1 leg
 | F | **energy**: Safe admits a meter operator and a certificate registry (4 registry calls, 293,020 gas); `registerDevice`; a 4-hour 1,250 kWh meter window through PoV (679,615 gas) → **125 ETT**; `mintCLE(1, REC)` (392,526) → certificate #1, 25 ETT left; `bindSerial` to I-REC serial (512,149) | all PASS |
 | H | **16 attestors**: Safe registers an application owned by TEST_USER; schema of 16 roles; `verify` with 16 attestations (1,538,629 L2 gas); `exportRecord` + `exportAttestors` (222,430 L2 gas) | record with 16 attestors exported |
 | J | **L2EDM as BurnReserve's EDM**: 10,000 stand-in EDM L1→L2 to the operator (arrived after 9 s); reserve topped up to the minimum buyback (156.25 USDvf; fees alone are below `ceil(periodCap/64)`); `openBuyback` + `closeBuyback` with 312.5 EDM | **312.5 EDM burned in supply** (`destroyedInSupply`, L2EDM supply fell by exactly that) |
-| I | **USDvf L2→L1→L2** with `L1EDSD` through the v9 StandardBridge: 100 USDvf out (`bridgeERC20To`, 180,624 L2 gas), relayed by `relay.js` (source `edsd-bridge`); 40 back (`L1StandardBridge.bridgeERC20To`, 640,242 L1 gas) | 100 L1EDSD minted; 40 USDvf back on L2 after 10 s; L1EDSD supply 60 = L2 escrow 60 |
+| I | (`EDSD_TRANSFERS=open`; closed: the bridge-out is refused, `RecipientNotParticipant(L2StandardBridge)`, see section 4) **USDvf L2→L1→L2** with `L1EDSD` through the v9 StandardBridge: 100 USDvf out (`bridgeERC20To`, 180,624 L2 gas), relayed by `relay.js` (source `edsd-bridge`); 40 back (`L1StandardBridge.bridgeERC20To`, 640,242 L1 gas) | 100 L1EDSD minted; 40 USDvf back on L2 after 10 s; L1EDSD supply 60 = L2 escrow 60 |
 | R | `script/relay/relay.js` **as it is now (no shim)** on all exports and the USDvf withdrawal | generation detected (`AnchorStateRegistry` …), super-root game 66 found by L2 timestamp, 5 proofs, 5 finalizations each `RelayedMessage` at the first attempt; mirror = gate field by field (incl. `storedStatusOf`); `L1EDSD supply ≤ escrow` checked; 1 min 46 s from first read to verification |
 | G | a **revocation delivered by the keeper with no manual step**: TEST_USER revokes the 16-attestor record | keeper (`script/keeper`, own container, `safe` head) exports the status, proves, finalizes: `storedStatusOf` REVOKED on L1 **115 s** after the L2 revocation (final run: 92–93 s, 547,093 L1 gas; fork run: 102 s) |
 | J | the keeper **reports the burn**: after `BuybackClosed` it calls `reportBurned(150000)` (116,329 L2 gas) and carries it | `L1EDMBurnLedger.burnedOnL2` = 312.5 EDM; keeper health `ok`, no alert |

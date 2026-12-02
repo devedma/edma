@@ -27,6 +27,10 @@
 #  11. Safe Transaction Builder files: the rehearsal builds them with the operator tools' module
 #      (packages/contracts/script/ops/lib/txbuilder.js: the app's import rules and checksum) and the
 #      hand-over executes the validated FILE, not a separate list of calls
+#  12. the USDvf closed loop (decision D-30): scripts/lib.sh takes EDSD_TRANSFERS = closed (default)
+#      or open and refuses anything else; 05 skips L1EDSD while closed; smoke.js has the Safe admit
+#      the supplier while closed; smoke-bridge.js asserts the refused bridge-out
+#      (RecipientNotParticipant of the L2StandardBridge); 07 relays USDvf withdrawals only when open
 # And, when a run exists (.secrets/roles.env, .run/config/*.json): the generated role file,
 # rollup.json and genesis.json against the same rules.
 set -uo pipefail
@@ -116,6 +120,22 @@ validate() {
   grep -q 'assertValidBatchFile(file' "$root/smoke/handover.js" && grep -q 'tb.rawTransactions(JSON.parse(file))' "$root/smoke/handover.js" \
     || { no "smoke/handover.js does not validate and execute the written batch file"; bad11=1; }
   [ "$bad11" -eq 0 ] && ok "Transaction Builder files: built by the shared module, the hand-over executes the validated file"
+  # 12. USDvf closed loop (D-30)
+  local bad12=0
+  grep -q 'EDSD_TRANSFERS="${EDSD_TRANSFERS:-closed}"' "$root/scripts/lib.sh" \
+    && grep -q 'case "$EDSD_TRANSFERS" in closed|open) ;; \*) die "EDSD_TRANSFERS must be closed or open' "$root/scripts/lib.sh" \
+    || { no "scripts/lib.sh does not default EDSD_TRANSFERS to closed and refuse other values"; bad12=1; }
+  grep -q 'if \[ "$EDSD_TRANSFERS" = "closed" \]; then' "$root/scripts/05-edma-deploy.sh" \
+    || { no "05-edma-deploy.sh does not skip L1EDSD while USDvf is closed"; bad12=1; }
+  grep -q 'closed:false|open:true)' "$root/scripts/05-edma-deploy.sh" \
+    || { no "05-edma-deploy.sh does not check the deployment's closedLoop against EDSD_TRANSFERS"; bad12=1; }
+  grep -q 'encodeFunctionData("admitParticipant", \[supplier\])' "$root/smoke/smoke.js" \
+    || { no "smoke/smoke.js does not admit the supplier while USDvf is closed"; bad12=1; }
+  grep -q 'RecipientNotParticipant(${ethers.getAddress(PREDEPLOYS.L2StandardBridge)})' "$root/smoke/smoke-bridge.js" \
+    || { no "smoke/smoke-bridge.js does not assert the refused bridge-out of closed USDvf"; bad12=1; }
+  grep -q 'RELAY_SOURCES="export,edsd-bridge"; else RELAY_SOURCES="export"; fi' "$root/scripts/07-smoke.sh" \
+    || { no "07-smoke.sh does not relay USDvf withdrawals only when USDvf is open"; bad12=1; }
+  [ "$bad12" -eq 0 ] && ok "USDvf closed loop (D-30): EDSD_TRANSFERS closed by default, L1EDSD and the USDvf bridge legs only when open"
 
   # 3. chain parameters
   ( set -a; . "$root/config/chain.env"; set +a
@@ -260,7 +280,10 @@ if [ "${1:-}" != "--no-selftest" ]; then
   mutate "calldata: frames not parsed"       "sed -i.bak -E 's/row.frames = calldataFrames\\(tx.data\\)/row.frames = []/' smoke/blob-check.js && rm smoke/blob-check.js.bak"
   mutate "txbuilder: hand-rolled batch JSON" "sed -i.bak -E 's/txbuilder\\(\\).buildBatchFile\\(/buildOwnJson(/' smoke/lib.js && rm smoke/lib.js.bak"
   mutate "txbuilder: hand-over file not validated" "sed -i.bak -E 's/assertValidBatchFile\\(file/validateBatchFile(file/' smoke/handover.js && rm smoke/handover.js.bak"
-  [ "$st" -eq 0 ] && echo "SELF-TEST: OK (31 mutations detected)" || echo "SELF-TEST: $st mutation(s) NOT detected"
+  mutate "closed loop: any EDSD_TRANSFERS accepted" "sed -i.bak -E 's/in closed\\|open\\) ;; \\*\\) die/in *) ;; x) die/' scripts/lib.sh && rm scripts/lib.sh.bak"
+  mutate "closed loop: L1EDSD deployed while closed" "sed -i.bak -E 's/= \"closed\" \\]; then/= \"never\" ]; then/' scripts/05-edma-deploy.sh && rm scripts/05-edma-deploy.sh.bak"
+  mutate "closed loop: refused bridge-out not asserted" "sed -i.bak -E 's/RecipientNotParticipant\\(\\$\\{ethers/NotParticipant(\\$\\{ethers/' smoke/smoke-bridge.js && rm smoke/smoke-bridge.js.bak"
+  [ "$st" -eq 0 ] && echo "SELF-TEST: OK (34 mutations detected)" || echo "SELF-TEST: $st mutation(s) NOT detected"
   rc=$((rc + st))
 fi
 exit $(( rc > 0 ? 1 : 0 ))

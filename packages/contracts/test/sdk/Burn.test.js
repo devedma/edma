@@ -47,6 +47,9 @@ describe("SDK BurnReserveClient: buyback and burn", function () {
     const t = await h.deployFixture();
     const token = await (await ethers.getContractFactory("MockBurnableEDM")).deploy();
     const reserve = await deployReserve(t, token);
+    // USDvf is closed (D-30): the reserve receives fees and returned EDSD, and the operator is
+    // used as a buyback desk below; both must be participants (recipient already is).
+    await t.edsd.connect(t.admin).admitParticipants([await reserve.getAddress(), t.operator.address]);
     await t.settlement.connect(t.admin).setBurnReserve(await reserve.getAddress());
     await reserve.connect(t.admin).grantRole(await reserve.OPERATOR_ROLE(), t.operator.address);
     await reserve.connect(t.admin).grantRole(await reserve.PAUSER_ROLE(), t.guardian.address);
@@ -487,6 +490,7 @@ describe("SDK BurnReserveClient: buyback and burn", function () {
     it("openBuyback: the price bound must be set first (PriceBoundNotSet)", async function () {
       const fresh = await deployReserve(f, edm, 0);
       await fresh.connect(f.admin).grantRole(await fresh.OPERATOR_ROLE(), f.operator.address);
+      await f.edsd.connect(f.admin).admitParticipant(await fresh.getAddress()); // USDvf is closed (D-30)
       await f.edsd.connect(f.treasury).transfer(await fresh.getAddress(), h.u(100));
       const client = new BurnReserveClient(await fresh.getAddress(), f.operator);
       expect(await client.minEdmPerEdsd()).to.equal(0n);
@@ -534,6 +538,26 @@ describe("SDK BurnReserveClient: buyback and burn", function () {
       await expectOpenBlocked([h.u(100), f.recipient.address, id("t3")], "EnforcedPause", {
         contains: "the USDvf token is paused",
       });
+    });
+
+    it("openBuyback to a desk that is not a participant: RecipientNotParticipant while USDvf is closed (D-30); passes once admitted or open", async function () {
+      const args = [h.u(100), f.stranger.address, id("desk")];
+      const check = await expectOpenBlocked(args, "RecipientNotParticipant", { contains: "is not a participant" });
+      expect(check.simulationError.args).to.deep.equal({ account: f.stranger.address });
+      expect(check.simulationError.explanation).to.equal(sdk.ERROR_EXPLANATIONS.RecipientNotParticipant);
+      expect(check.simulationError.message).to.contain("closed loop (D-30)");
+      // The real call's error carries the same sentence.
+      const real = await revertOf(() => as(f.operator).openBuyback(...args));
+      expect(real.message).to.contain(sdk.ERROR_EXPLANATIONS.RecipientNotParticipant);
+      // Admitted: passes. Removed again, then transfers opened for good: passes as well.
+      const trade = new EdmaClient({ settlement: await f.settlement.getAddress(), gate: await f.gate.getAddress(), edsd: await f.edsd.getAddress() }, f.admin);
+      await trade.admitParticipant(f.stranger.address);
+      expect((await as(f.operator).checkOpenBuyback(...args)).ok).to.equal(true);
+      await trade.removeParticipant(f.stranger.address);
+      expect((await as(f.operator).checkOpenBuyback(...args)).errorName).to.equal("RecipientNotParticipant");
+      await trade.openTransfers();
+      expect(await as(f.operator).checkOpenBuyback(...args)).to.include({ ok: true, simulated: true });
+      expect((await as(f.operator).openBuyback(...args)).id).to.equal(1n);
     });
 
     it("openBuyback: no dust (BuybackTooSmall), at most 8 open at once (TooManyOpenBuybacks), and 64 per period — reached only together with the cap (TooManyBuybacksInPeriod)", async function () {
@@ -723,7 +747,7 @@ describe("SDK BurnReserveClient: buyback and burn", function () {
       await h.createAndFund(f, id("PO-burn-locked"));
       await as(f.supplier).approveEdsd(h.u(300));
       const free = await f.edsd.freeBalanceOf(f.supplier.address);
-      await f.edsd.connect(f.supplier).transfer(f.stranger.address, free - h.u(299));
+      await f.edsd.connect(f.supplier).transfer(f.recipient.address, free - h.u(299)); // a participant (D-30)
       const locked = await blocked([1n, id("r")], "InsufficientFreeBalance", as(f.supplier), f.supplier);
       expect(locked.simulationError.args).to.deep.equal({ holder: f.supplier.address, free: h.u(299), needed: h.u(300) });
       // The off-ramp sends the EDSD back to the operator; but EDSD is paused.

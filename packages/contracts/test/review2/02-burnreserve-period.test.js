@@ -39,6 +39,8 @@ describe("ROUND 2 regression — BurnReserve: the period cap", function () {
       await edsd.connect(op).approve(reserveAddr, MAX);
     }
     await reserve.connect(admin).setMinEdmPerEdsd(MIN_EDM_PER_EDSD);
+    // USDvf is deployed closed (D-30): the receivers here are admitted (the operators are their own desks).
+    await edsd.connect(admin).admitParticipants([reserveAddr, holder.address, operator.address, rogue.address]);
     await edsd.connect(minter).mintLocked(holder.address, id("lock"), u(10_000_000), id("wire"));
     await edsd.connect(minter).release(id("lock"), [], []);
     await edsd.connect(holder).transfer(reserveAddr, u(10_000_000));

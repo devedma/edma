@@ -1,7 +1,9 @@
 // pause-all / unpause-all: ops/runbooks/emergency-pause.md as a command.
 //
 // Pause (guardian): EDSD, PoVGate, TradeSettlement, EnergyApplication, BurnReserve on L2, then
-// L1EDSD on Ethereum when the deployment has a bridge section — money first. Already paused
+// L1EDSD on Ethereum when the deployment names one — money first. A deployment without L1EDSD
+// (no bridge section, or `bridge.L1EDSD` null: the USDvf closed loop of D-30, where L1EDSD is
+// deployed only after EDSD.openTransfers) has no L1 switch: it is left out, not reported. Already paused
 // switches are skipped; after sending, every switch is read back; what remains unpaused is
 // reported with the reason.
 // Unpause (admin Safe; L1 Safe for L1EDSD): PoVGate, EnergyApplication, TradeSettlement,
@@ -13,6 +15,11 @@ const { expectedHolders } = require("./roles");
 const PAUSE_ORDER = ["EDSD", "PoVGate", "TradeSettlement", "EnergyApplication", "BurnReserve", "L1EDSD"];
 const UNPAUSE_ORDER = ["PoVGate", "EnergyApplication", "TradeSettlement", "BurnReserve", "EDSD", "L1EDSD"];
 const SWITCHES = PAUSE_ORDER;
+
+/// Whether the deployment names an L1EDSD at all.
+const hasL1Edsd = (dep) => Boolean(dep.bridge && isAddr(dep.bridge.L1EDSD));
+/// A switch that does not exist in this deployment (L1EDSD absent): left out silently.
+const absent = (ctx, s) => s.name === "L1EDSD" && !hasL1Edsd(ctx.dep);
 
 function selectSwitches(order, only) {
   if (!only || only.length === 0) return order;
@@ -30,7 +37,7 @@ async function readSwitches(ctx, names) {
     const s = { name, chain, address: c ? c.target : null, paused: null, error: null };
     if (!c) {
       s.error = name === "L1EDSD"
-        ? (ctx.dep.bridge && isAddr(ctx.dep.bridge.L1EDSD) ? `L1 not readable: ${ctx.l1Error || "no L1 RPC given"}` : "no bridge section in the deployment (no L1EDSD)")
+        ? (hasL1Edsd(ctx.dep) ? `L1 not readable: ${ctx.l1Error || "no L1 RPC given"}` : "no L1EDSD in the deployment (USDvf closed loop: deployed only after EDSD.openTransfers)")
         : "not in the deployment file";
     } else {
       try { s.paused = await c.paused(); } catch (e) { s.error = `paused() failed: ${msg(e)}`; }
@@ -49,7 +56,7 @@ async function planPause(ctx, { only, guardian, l1Guardian, includeL1 = true }) 
   const skipped = [];
   const g = guardian || (await ctx.c.PoVRegistry.guardian());
   for (const s of switches) {
-    if (s.error) { if (!(s.name === "L1EDSD" && !ctx.dep.bridge)) skipped.push({ name: s.name, reason: s.error }); continue; }
+    if (s.error) { if (!absent(ctx, s)) skipped.push({ name: s.name, reason: s.error }); continue; }
     if (s.paused) { skipped.push({ name: s.name, reason: "already paused" }); continue; }
     if (s.name === "L1EDSD") {
       const lg = l1Guardian || (ctx.dep.bridge.edsd || {}).guardian;
@@ -111,7 +118,7 @@ async function unpausePreconditions(ctx, expected, { names, decision, picture })
     add("U4", ok,
       `USDvf supply identity holds (EDSD contract): locks of the controllers holding CONTROLLER_ROLE (${sum}) = totalLocked (${total}) ≤ totalSupply, pendingRedemptions = escrow; no stranded locks (SupplyInvariantViolated.md: unpause only after the identity holds again)`, "EDSD");
   }
-  // U5: L1EDSD supply ≤ L2 escrow (before L1EDSD is unpaused)
+  // U5: L1EDSD supply ≤ L2 escrow (before L1EDSD is unpaused; only a deployment with L1EDSD plans it)
   if (names.includes("L1EDSD") && ctx.c.L1EDSD) {
     const { ethers } = require("ethers");
     const bridge = new ethers.Contract(ctx.dep.bridge.l2StandardBridge, ["function deposits(address, address) view returns (uint256)"], ctx.l2);
@@ -129,7 +136,7 @@ async function planUnpause(ctx, expected, { only, decision, includeL1 = true, pi
   const calls = [];
   const skipped = [];
   for (const s of switches) {
-    if (s.error) { if (!(s.name === "L1EDSD" && !ctx.dep.bridge)) skipped.push({ name: s.name, reason: s.error }); continue; }
+    if (s.error) { if (!absent(ctx, s)) skipped.push({ name: s.name, reason: s.error }); continue; }
     if (!s.paused) { skipped.push({ name: s.name, reason: "not paused" }); continue; }
     if (s.name === "L1EDSD") calls.push(makeCall(ctx, { chain: "l1", contract: "L1EDSD", address: s.address, fn: "unpause", sender: expected.l1.admin, senderRole: "L1 admin Safe" }));
     else if (s.name === "PoVGate") calls.push(makeCall(ctx, { contract: "PoVGate", address: s.address, fn: "unpause", sender: expected.admin, senderRole: "admin Safe (network admin)" }));
@@ -147,7 +154,7 @@ async function verifySwitches(ctx, names, wantPaused, results, skipped) {
   const f = findings();
   for (const s of after) {
     if (s.error) {
-      if (!(s.name === "L1EDSD" && !ctx.dep.bridge)) f.error("switch", `${s.name}: ${s.error}`);
+      if (!absent(ctx, s)) f.error("switch", `${s.name}: ${s.error}`);
       continue;
     }
     if (s.paused === wantPaused) continue;
@@ -160,4 +167,4 @@ async function verifySwitches(ctx, names, wantPaused, results, skipped) {
   return { after, findings: f };
 }
 
-module.exports = { PAUSE_ORDER, UNPAUSE_ORDER, SWITCHES, readSwitches, planPause, planUnpause, unpausePreconditions, verifySwitches, selectSwitches };
+module.exports = { hasL1Edsd, PAUSE_ORDER, UNPAUSE_ORDER, SWITCHES, readSwitches, planPause, planUnpause, unpausePreconditions, verifySwitches, selectSwitches };

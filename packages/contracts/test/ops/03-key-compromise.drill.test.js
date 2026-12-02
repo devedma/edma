@@ -37,7 +37,12 @@ describeDrill("DRILL emergency-operator-compromise", function () {
     const { settlement, edsd, energyApp, burnReserve, operator, newOperator, stranger, safe } = f;
     const supply0 = await edsd.totalSupply();
 
-    // The attacker, with the operator key: an order of 1,000,000 EDSD to a wallet it controls, "funded".
+    // USDvf is closed (D-30): the stolen key cannot mint to a wallet that is not a participant.
+    await expect(createAndFund(f, id("ops.op.fake0"), { supplier: stranger.address, total: u(1_000_000), operator }))
+      .to.be.revertedWithCustomError(edsd, "RecipientNotParticipant").withArgs(stranger.address);
+    // The attacker, with the operator key: an order of 1,000,000 EDSD to an admitted wallet it
+    // controls (here: a participant the attacker has taken over), "funded".
+    await edsd.connect(safe).admitParticipant(stranger.address);
     const fake = id("ops.op.fake");
     await createAndFund(f, fake, { supplier: stranger.address, total: u(1_000_000), operator });
     expect(await edsd.lockedOf(stranger.address)).to.equal(u(1_000_000));
@@ -87,11 +92,18 @@ describeDrill("DRILL emergency-operator-compromise", function () {
     expect(allowance).to.equal(await burnReserve.periodCap()); // nothing opened yet this period
     // The attacker can open no more than the reserve holds and periodCap allows: here the 250 EDSD of fees.
     const held = await edsd.balanceOf(reserve);
-    await burnReserve.connect(operator).openBuyback(held, stranger.address, id("bb:attacker"));
+    // USDvf is closed (D-30): a desk that is not a participant cannot receive it — the attacker must
+    // use an admitted desk (here the operator's own, whose key it holds).
+    await expect(burnReserve.connect(operator).openBuyback(held, stranger.address, id("bb:attacker")))
+      .to.be.revertedWithCustomError(edsd, "RecipientNotParticipant").withArgs(stranger.address);
+    await burnReserve.connect(operator).openBuyback(held, operator.address, id("bb:attacker"));
     const bb = await burnReserve.buybackCount();
     expect(await edsd.balanceOf(reserve)).to.equal(0n);
 
     await rotateOperator(f, operator, newOperator);
+    // … and its desk: the old desk stops receiving, the new operator's desk is admitted (routine-participants.md)
+    await edsd.connect(f.safe).removeParticipant(operator.address);
+    await edsd.connect(f.safe).admitParticipant(newOperator.address);
     await expect(burnReserve.connect(operator).cancelBuyback(bb, id("x"))).to.be.revertedWithCustomError(burnReserve, "AccessControlUnauthorizedAccount");
 
     // Fees keep arriving; after the window the attacker's buyback is overdue and blocks every open.

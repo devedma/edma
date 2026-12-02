@@ -26,7 +26,9 @@ const USAGE = `usage: relay.js [options] <l2 tx hash>... | --all-pending
                             export       PoVExporter: records, statuses, attestor lists
                             edsd-bridge  L2StandardBridge ERC-20 withdrawals of the USDvf token
                             edm-burn     L2EDM.BurnReported (the burn counter for L1EDMBurnLedger)
-                          a source whose contract address is not known is skipped, and said so
+                          a source whose contract address is not known is skipped, and said so;
+                          edsd-bridge is skipped while USDvf is closed (EDSD.transfersOpen() false,
+                          decision D-30): no USDvf withdrawal can exist then
   --sources <a,b,...>     limit --all-pending to these sources (default: all three)
   --from-block <n>        first L2 block of that scan (default: the deployment's blockNumber, else 0)
   --l1-rpc <url>          L1 RPC            (env EDMA_L1_RPC_URL, default http://l1:8545)
@@ -238,7 +240,11 @@ async function makeContext(p) {
 }
 
 /// The addresses of the bridge tokens, from options, the bridge file and the deployment file.
-/// Any of them may stay null: the source that needs it is then skipped.
+/// Any of them may stay null: the source that needs it is then skipped. `edsdClosed` is true while
+/// the USDvf closed loop holds (EDSD.transfersOpen() false, D-30): the L2StandardBridge can never
+/// receive USDvf then, so there is no USDvf withdrawal and no L1EDSD (a deployment file then has
+/// `bridge.L1EDSD` null). False when transfers are open, null when unknown (no EDSD address, or
+/// an EDSD from before D-30 without transfersOpen(): treated as open).
 async function knownTokens(o, dep, l2) {
   let bridge = null;
   const bridgeFile = o.bridge || process.env.EDMA_BRIDGE_ADDRESSES;
@@ -254,7 +260,12 @@ async function knownTokens(o, dep, l2) {
     l2Edm: pick(o.l2Edm, b.edm && b.edm.l2Edm && b.edm.l2Edm.address, b.L2EDM),
     burnLedger: pick(b.edm && b.edm.ledger && b.edm.ledger.address, b.L1EDMBurnLedger),
     l1Bridge: pick(b.l1Edsd && b.l1Edsd.l1Bridge, b.edm && b.edm.l1Bridge),
+    edsdClosed: null,
   };
+  if (known.edsd && l2) {
+    const open = await new ethers.Contract(known.edsd, L.EDSD_CLOSED_LOOP_ABI, l2).transfersOpen().catch(() => null);
+    if (open !== null) known.edsdClosed = !open;
+  }
   if (!known.l2Edm) {
     // The reserve's EDM is an L2EDM when it names a burn ledger (a plain bridged token does not).
     const candidate = pick(dep && dep.burn && dep.burn.edm, dep && dep.contracts && dep.contracts.EDM);
@@ -318,8 +329,10 @@ const l1Now = async (ctx) => (await ctx.l1.getBlock("latest")).timestamp;
 
 // ─── Stage 0: what was sent on L2 ────────────────────────────────────────────
 /// The log filters of the --all-pending sources that can be scanned with what is known.
-/// Returns { filters: [{ source, what, address, topics }], skipped: [{ source, why }] }. Pure.
-function pendingSources({ sources = SOURCES, exporter = null, edsd = null, l2Edm = null } = {}) {
+/// Returns { filters: [{ source, what, address, topics }], skipped: [{ source, why, closed? }] }. Pure.
+/// `edsdClosed` true (the USDvf closed loop): edsd-bridge is skipped with `closed: true` — not a
+/// missing address but a source that cannot have anything to relay.
+function pendingSources({ sources = SOURCES, exporter = null, edsd = null, l2Edm = null, edsdClosed = null } = {}) {
   const pad = (address) => ethers.zeroPadValue(address, 32);
   const filters = [], skipped = [];
   for (const source of sources) {
@@ -333,7 +346,9 @@ function pendingSources({ sources = SOURCES, exporter = null, edsd = null, l2Edm
       }
     } else if (source === "edsd-bridge") {
       if (!edsd) skipped.push({ source, why: "no USDvf address (--edsd or a deployment file)" });
-      else {
+      else if (edsdClosed === true) {
+        skipped.push({ source, closed: true, why: `USDvf is closed (EDSD.transfersOpen() is false, decision D-30): the L2StandardBridge cannot receive it, so there is no USDvf withdrawal to relay and no L1EDSD` });
+      } else {
         // ERC20BridgeInitiated(localToken = EDSD, …) of the L2StandardBridge: every ERC-20 path
         // of the bridge (bridgeERC20, bridgeERC20To, the legacy withdraw functions) emits it.
         filters.push({
@@ -354,14 +369,21 @@ async function collectTxHashes(ctx) {
   if (ctx.o.allPending) {
     const { filters, skipped } = pendingSources({
       sources: ctx.o.sources || SOURCES, exporter: ctx.exporter ? await ctx.exporter.getAddress() : null,
-      edsd: ctx.known.edsd, l2Edm: ctx.known.l2Edm,
+      edsd: ctx.known.edsd, l2Edm: ctx.known.l2Edm, edsdClosed: ctx.known.edsdClosed,
     });
     for (const s of skipped) {
-      // A source that was asked for by name must not vanish silently.
-      if (ctx.o.sources) throw new Error(`--sources ${s.source}: ${s.why}`);
+      // A source that was asked for by name must not vanish silently. One that cannot have
+      // anything (USDvf closed) is said and passed over, also when named.
+      if (ctx.o.sources && !s.closed) throw new Error(`--sources ${s.source}: ${s.why}`);
       log(`source ${s.source}: skipped — ${s.why}`);
     }
-    if (filters.length === 0) throw new Error("--all-pending has nothing to scan: no source address is known (--exporter, --edsd, --l2-edm, or a deployment file)");
+    if (filters.length === 0) {
+      if (skipped.length && skipped.every((s) => s.closed)) {
+        log("--all-pending: nothing to scan (every source asked for is closed)");
+        return hashes;
+      }
+      throw new Error("--all-pending has nothing to scan: no source address is known (--exporter, --edsd, --l2-edm, or a deployment file)");
+    }
     const from = ctx.o.fromBlock ?? (ctx.deployment.json && ctx.deployment.json.blockNumber) ?? 0;
     const latest = await ctx.l2.getBlockNumber();
     const CHUNK = 5000;

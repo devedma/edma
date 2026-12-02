@@ -1,10 +1,22 @@
 # Routine: running a buyback and reporting the burn
 
-**Acts:** the operator (`BurnReserve` OPERATOR_ROLE), the admin Safe for limits. **Drill:**
-`test/ops/07-routine.drill.test.js` — "routine buyback within the limits".
+**Acts:** the operator (`BurnReserve` OPERATOR_ROLE), the admin Safe for limits and for admitting
+the desk. **Drill:** `test/ops/07-routine.drill.test.js` — "routine buyback within the limits",
+"routine admit a buyback desk".
 
 Half of every protocol fee lands in `BurnReserve` as USDvf. A buyback takes USDvf out, the operator
 converts it off-chain, buys EDM, brings it to L2 and burns it through the reserve.
+
+## Before opening: the desk is a participant
+
+USDvf is closed (decision D-30, `routine-participants.md`): `BurnReserve.openBuyback` pays the
+desk (`<off-ramp wallet>`, the `to` of the call), and the transfer reverts
+`RecipientNotParticipant(<desk>)` unless the desk is a participant. Check
+`EDSD.isParticipant(<desk>)`; if false, the admin Safe admits it first, after the desk's KYC:
+`script/ops/run.sh --out /tmp/ops participants -- --admit 0x<desk> --safe-batch /out/admit-desk.json`
+(`EDSD.admitParticipant(<desk>)`). A rotated desk is removed the same way (`--remove`); an open
+buyback to it can still be closed or cancelled (both pull USDvf **from** the caller into the
+reserve, which is a participant). The BurnReserve itself must stay a participant: never remove it.
 
 ## Before opening: the limits
 
@@ -36,6 +48,8 @@ first (`BurnReserve.setMinEdmPerEdsd`, cannot be removed once set).
    sends `L2EDM.reportBurned(400000)` and carries it to `L1EDMBurnLedger` (≈7 days; check
    `L1EDMBurnLedger.burnedOnL2()`). With the fallback mock EDM (local only) it goes to the sink.
 5. Could not buy: return the USDvf — approve the reserve and `BurnReserve.cancelBuyback(<id>, <reason>)`.
+   The cancel pulls the USDvf from the operator (the caller): if it sits with the desk, the desk
+   first transfers it to the operator, which must then be a participant too.
    The period cap still counts the cancelled amount until it is `periodLength` old.
 
 ## Changing limits (Safe)
@@ -49,3 +63,4 @@ found the defaults too large for early fee volumes (one order's fees, 2.5 USDvf,
 ## Do NOT
 
 - Do not open buybacks you do not intend to close: open-and-cancel uses up the period cap.
+- Do not open a buyback to a desk that is not a participant: it reverts (`RecipientNotParticipant`).

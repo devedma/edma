@@ -54,6 +54,10 @@ describe("BurnReserve limits (review F1, F2, F3, F8)", function () {
       await edsd.connect(op).approve(reserveAddr, MAX);
     }
     await reserve.connect(admin).grantRole(await reserve.PAUSER_ROLE(), guardian.address);
+    // USDvf is deployed closed (D-30): the receivers of these tests are admitted (the operators
+    // are their own buyback desks here, the thief included: the limits must hold against an
+    // admitted operator). `stranger` stays an outsider.
+    await edsd.connect(admin).admitParticipants([reserveAddr, holder.address, operator.address, thief.address, offRamp.address, treasury.address]);
     let n = 0;
     /// Free EDSD into `to`, minted the way production does it: locked mint, release, transfer.
     const mintFree = async (to, amount) => {
@@ -667,7 +671,7 @@ describe("BurnReserve limits (review F1, F2, F3, F8)", function () {
 
     it("without the EDSD to return, the cap-reaching close reverts and nothing is burned", async function () {
       const f = await loadFixture(oneEdmLeft);
-      await f.edsd.connect(f.operator).transfer(f.stranger.address, u(4000)); // spent
+      await f.edsd.connect(f.operator).transfer(f.treasury.address, u(4000)); // spent
       await expect(close(f, 1, e(16_000))).to.be.reverted;
       expect(await f.reserve.remainingBurnCapacity()).to.equal(e(1));
       expect(Number((await f.reserve.getBuyback(1)).state)).to.equal(State.OPEN);

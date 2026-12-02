@@ -8,6 +8,11 @@ for SEV-1.
 `severity: critical`. Requires `EDMA_KEEPER_BRIDGE_CHECKS` (on by default when the keeper knows
 the bridge addresses). No threshold: any alert counts.
 
+While USDvf is closed (decision D-30, `routine-participants.md`) no USDvf can be bridged and no
+L1EDSD exists (`bridge.L1EDSD` null): `l1edsd_supply_exceeds_escrow` cannot fire (the keeper makes
+no supply check without an L1EDSD address) and `bridge_message_failed` can only concern an EDM
+(L2EDM) withdrawal. The USDvf rows below apply once transfers are open and L1EDSD is deployed.
+
 | `kind` | what the keeper saw | keeper health |
 | --- | --- | --- |
 | `l1edsd_supply_exceeds_escrow` | `L1EDSD.totalSupply()` above `L2StandardBridge.deposits(<EDSD>, <L1EDSD>)`: USDvf on Ethereum not fully backed | `failing` (`KeeperDown` fires too) |

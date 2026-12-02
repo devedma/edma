@@ -86,6 +86,16 @@ node_net() {
     ${dargs[@]+"${dargs[@]}"} "$NODE_IMAGE" node "/testnet/$1" "${@:2}"
 }
 
+# The USDvf closed loop (decision D-30), the SAME setting script/Deploy.s.js reads: closed (the
+# default, as at launch: only participants receive USDvf, no L1EDSD, USDvf cannot be bridged) or
+# open (EDSD.openTransfers() in the deployment, L1EDSD in step 5d, USDvf bridged both ways in
+# step 7). Anything else stops every step. Exported, so scripts/docker-hardhat.sh passes it on.
+EDSD_TRANSFERS="${EDSD_TRANSFERS:-closed}"
+case "$EDSD_TRANSFERS" in closed|open) ;; *) die "EDSD_TRANSFERS must be closed or open (unset: closed), got: $EDSD_TRANSFERS" ;; esac
+export EDSD_TRANSFERS
+# transfers_open <addresses.json>: "true" / "false" as the deployment recorded it (closedLoop).
+transfers_open() { jq -r 'if (.closedLoop | type) == "object" then (.closedLoop.transfersOpen | tostring) else "missing" end' "$1"; }
+
 # Seconds since a start mark; used for the timing table.
 t0() { date +%s; }
 took() { echo "   (took $(( $(date +%s) - $1 )) s)"; echo "$2 $(( $(date +%s) - $1 ))" >> "$RUN_DIR/timings.txt"; }

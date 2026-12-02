@@ -295,6 +295,13 @@ Every pass, read-only:
   example while L1EDSD was paused) raises `bridge_message_failed` (health degraded) until somebody
   replays it. The keeper does not relay users' withdrawals.
 
+USDvf closed loop (decision D-30): until the admin Safe calls `EDSD.openTransfers()` no USDvf can
+reach the L2StandardBridge and no L1EDSD exists; the deployment file then has `bridge.L1EDSD:
+null`. With no L1EDSD address the keeper makes no supply check (`bridge.check.l1EdsdSupply` and
+`escrow` are null) and watches EDM withdrawals only in practice; nothing else changes and no
+configuration is needed. After the opening, deploy L1EDSD, record it (or set
+`EDMA_KEEPER_L1_EDSD`) and restart the keeper.
+
 Alerts are in `/status` (`bridge.alerts`, `bridge.check`), `/healthz` and the metric
 `edma_keeper_bridge_alerts{kind=…}`; burn reports in `bridge.burns` and
 `edma_keeper_burn_reports_sent_total` / `…_delivered_total`.

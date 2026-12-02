@@ -64,8 +64,10 @@
 #                   rejections, two records exported and one of them revoked;
 #                   with the bridges (unless --no-mirror): the buyback's EDM
 #                   deposited from L1 and burned in supply, the burn counter
-#                   reported towards L1, 5,000 USDvf bridged to L1EDSD, and a
-#                   LOCKED balance refused by the bridge;
+#                   reported towards L1, and (EDSD_TRANSFERS=open only)
+#                   5,000 USDvf bridged to L1EDSD and a LOCKED balance refused
+#                   by the bridge; with USDvf closed (the default, D-30) the
+#                   bridge-out is shown refused instead;
 #                   then (unless --no-mirror) script/demo-export-max.js:
 #                   one record with the maximum of 16 attestors, exported
 #   --relay         after the demo, run the L2→L1 relayer for every pending
@@ -348,6 +350,11 @@ if $DO_CONTRACTS; then
     [ -z "${!v:-}" ] || die "$v is set in the environment: it would change the devnet deployment, which is made with the defaults — unset it and re-run"
   done
 fi
+# USDvf closed loop (D-30): EDSD_TRANSFERS=closed (default) deploys USDvf closed and no L1EDSD;
+# EDSD_TRANSFERS=open opens it during the deployment and deploys L1EDSD as before D-30.
+EDSD_TRANSFERS="${EDSD_TRANSFERS:-closed}"
+case "$EDSD_TRANSFERS" in closed|open) ;; *) die "EDSD_TRANSFERS must be closed or open, got: $EDSD_TRANSFERS" ;; esac
+export EDSD_TRANSFERS
 if $DO_EXPLORER; then
   [ -f "$BLOCKSCOUT/docker-compose.yml" ] || die "missing $BLOCKSCOUT/docker-compose.yml (run edma-explorer/setup.sh once, or pass --no-explorer)"
 fi
@@ -538,22 +545,27 @@ if $DO_CONTRACTS; then
     [ "${#code}" -gt 2 ] || die "PoVMirror has no code at $MIRROR_ADDR on the new L1 (:8545)"
     echo "  ✓ PoVMirror on L1 at $MIRROR_ADDR, wired to PoVExporter"
     # The bridge tokens: L2EDM is the reserve's EDM, the three L1 contracts have code on L1.
-    jq -e --arg b "$L1_BRIDGE" '
+    jq -e --arg b "$L1_BRIDGE" --arg t "$EDSD_TRANSFERS" '
         (.bridge | type) == "object"
         and ((.bridge.l1StandardBridge // "") | ascii_downcase) == ($b | ascii_downcase)
         and ((.bridge.L2EDM // "") | ascii_downcase) == ((.contracts.EDM // "-") | ascii_downcase)
         and .burn.edmKind == "L2EDM" and .burn.edmIsMock == false
-        and ([.bridge.L1EDSD, .bridge.L1EDM, .bridge.L1EDMBurnLedger] | all(type == "string" and test("^0x[0-9a-fA-F]{40}$")))
-        and .bridge.edm.l1TokenIsStandIn == true and .bridge.edsd.guardianGranted == true
+        and ([.bridge.L1EDM, .bridge.L1EDMBurnLedger] | all(type == "string" and test("^0x[0-9a-fA-F]{40}$")))
+        and .bridge.edm.l1TokenIsStandIn == true
+        and .closedLoop.transfersOpen == ($t == "open")
+        and (if $t == "open"
+             then ((.bridge.L1EDSD // "") | test("^0x[0-9a-fA-F]{40}$")) and .bridge.edsd.guardianGranted == true
+             else .bridge.L1EDSD == null and .bridge.edsd == null end)
       ' "$NEW_ADDRS" >/dev/null 2>&1 \
       || die "the deploy script wrote no complete bridge section (L1EDSD, the stand-in L1 EDM, L1EDMBurnLedger on L1; L2EDM as the reserve's EDM): $(jq -c '.bridge' "$NEW_ADDRS" | cut -c1-300)"
-    for name in L1EDSD L1EDM L1EDMBurnLedger; do
+    L1_NAMES="L1EDM L1EDMBurnLedger"; [ "$EDSD_TRANSFERS" = open ] && L1_NAMES="L1EDSD $L1_NAMES"
+    for name in $L1_NAMES; do
       addr="$(jq -r --arg n "$name" '.bridge[$n]' "$NEW_ADDRS")"
       code="$(rpc 8545 eth_getCode "[\"$addr\",\"latest\"]" | jq -r '.result // "0x"')" || code="0x"
       [ "${#code}" -gt 2 ] || die "$name has no code at $addr on the new L1 (:8545)"
     done
     echo "  ✓ bridges: L2EDM $(jq -r '.bridge.L2EDM' "$NEW_ADDRS") (EDM of BurnReserve) from the stand-in L1 EDM $(jq -r '.bridge.L1EDM' "$NEW_ADDRS")"
-    echo "             L1EDMBurnLedger $(jq -r '.bridge.L1EDMBurnLedger' "$NEW_ADDRS"), L1EDSD $(jq -r '.bridge.L1EDSD' "$NEW_ADDRS") on L1"
+    echo "             L1EDMBurnLedger $(jq -r '.bridge.L1EDMBurnLedger' "$NEW_ADDRS"), L1EDSD $(jq -r '.bridge.L1EDSD // "not deployed (USDvf closed, D-30)"' "$NEW_ADDRS") on L1"
   else
     echo "  ⚠ PoVMirror not deployed (--no-mirror): the exporter's mirror is unset, exports revert"
     echo "  ⚠ no bridge tokens (--no-mirror: no L1 step): EDM is the fallback MockBridgedEDM, bought EDM is sunk, not burned"
@@ -684,8 +696,13 @@ if $DO_RELAY; then
       echo "$hex" | sed 's/^0x0*//; s/^$/0/'
     }
     bridge_state() {
-      L1_SUPPLY="$(call 8545 "$L1EDSD_ADDR" 0x18160ddd)"
-      L2_ESCROW="$(call 9545 "$L2BRIDGE_ADDR" "0x8f601f66$(pad "$EDSD_ADDR")$(pad "$L1EDSD_ADDR")")"
+      if [[ "$L1EDSD_ADDR" =~ ^0x[0-9a-fA-F]{40}$ ]]; then
+        L1_SUPPLY="$(call 8545 "$L1EDSD_ADDR" 0x18160ddd)"
+        L2_ESCROW="$(call 9545 "$L2BRIDGE_ADDR" "0x8f601f66$(pad "$EDSD_ADDR")$(pad "$L1EDSD_ADDR")")"
+      else
+        # USDvf closed (D-30): no L1EDSD, nothing of USDvf crosses; only the EDM leg is checked.
+        L1_SUPPLY="closed"; L2_ESCROW="closed"
+      fi
       LEDGER_BURNED="$(call 8545 "$LEDGER_ADDR" 0x58e3d9ed)"
       L2_BURNED="$(call 9545 "$L2EDM_ADDR" 0xd89135cd)"
     }
@@ -703,7 +720,11 @@ if $DO_RELAY; then
       bridge_state
     fi
     bridge_ok || die "the bridges do not match on L1: L1EDSD.totalSupply 0x$L1_SUPPLY vs L2StandardBridge.deposits(EDSD, L1EDSD) 0x$L2_ESCROW; L1EDMBurnLedger.burnedOnL2 0x$LEDGER_BURNED vs L2EDM.totalBurned 0x$L2_BURNED"
-    echo "  ✓ L1EDSD.totalSupply == L2StandardBridge.deposits(EDSD, L1EDSD) == $((16#$L1_SUPPLY)) (6 decimals)"
+    if [ "$L1_SUPPLY" = closed ]; then
+      echo "  ✓ USDvf is closed (D-30): no L1EDSD, no USDvf withdrawal to check"
+    else
+      echo "  ✓ L1EDSD.totalSupply == L2StandardBridge.deposits(EDSD, L1EDSD) == $((16#$L1_SUPPLY)) (6 decimals)"
+    fi
     echo "  ✓ L1EDMBurnLedger.burnedOnL2 == L2EDM.totalBurned == 0x$L2_BURNED (18 decimals)"
   fi
 fi

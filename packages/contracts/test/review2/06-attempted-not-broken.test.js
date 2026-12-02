@@ -204,6 +204,8 @@ describe("ROUND 2 — attempted, not broken", function () {
         await edsd.connect(op).approve(reserveAddr, ethers.MaxUint256);
       }
       await reserve.connect(admin).setMinEdmPerEdsd(e(4));
+      // USDvf is closed (D-30): the receivers here are admitted (the operators are their own desks).
+      await edsd.connect(admin).admitParticipants([reserveAddr, holder.address, operator.address, other.address]);
       await edsd.connect(minter).mintLocked(holder.address, id("lock"), u(1_000_000), id("wire"));
       await edsd.connect(minter).release(id("lock"), [], []);
       await edsd.connect(holder).transfer(reserveAddr, u(1_000_000));

@@ -33,6 +33,12 @@ describe("EDSD", function () {
     await edsd.connect(admin).grantRole(CONTROLLER_ROLE, controller.address);
     await edsd.connect(admin).grantRole(REDEEMER_ROLE, redeemer.address);
     await edsd.connect(admin).grantRole(PAUSER_ROLE, pauser.address);
+    // Deployed closed (D-30): admit the accounts these tests send USDvf to, so that this file keeps
+    // testing the lock, release, redemption and pause rules on their own. The closed loop itself
+    // (outsiders, removal, opening) is tested in EDSDClosedLoop.test.js.
+    await edsd.connect(admin).admitParticipants([
+      supplier.address, other.address, treasury.address, burnReserve.address, stranger.address,
+    ]);
     return {
       edsd, admin, controller, redeemer, supplier, other, treasury, burnReserve, stranger, pauser, newAdmin,
       CONTROLLER_ROLE, REDEEMER_ROLE, PAUSER_ROLE, DEFAULT_ADMIN_ROLE,
@@ -521,8 +527,9 @@ describe("EDSD", function () {
       expect(await edsd.balanceOf(supplier.address)).to.equal(U(5000));
     });
 
-    it("after release the net is transferable to an arbitrary address and onward (E-6)", async function () {
-      const { edsd, controller, supplier, treasury, stranger } = await loadFixture(withLock);
+    it("after release the net is transferable to an arbitrary address and onward (E-6, once transfers are open — D-30)", async function () {
+      const { edsd, admin, controller, supplier, treasury, stranger } = await loadFixture(withLock);
+      await edsd.connect(admin).openTransfers(); // E-6 as it reads after the closed loop ends
       await edsd.connect(controller).release(id("L1"), [treasury.address], [U(100)]);
 
       const arbitrary = ethers.Wallet.createRandom().connect(ethers.provider);
@@ -1279,6 +1286,8 @@ describe("EDSD", function () {
         const holders = signers.slice(8, 13); // 5 holders
         const feeSinks = signers.slice(13, 15); // treasury-like, never hold locks
         const everyone = [...holders, ...feeSinks];
+        // USDvf is closed (D-30): every account of this run may receive.
+        await edsd.connect((await ethers.getSigners())[0]).admitParticipants(everyone.map((x) => x.address));
 
         const rand = prng(seed);
         const randInt = (n) => Math.floor(rand() * n); // 0..n-1

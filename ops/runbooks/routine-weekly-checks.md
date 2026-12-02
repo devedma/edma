@@ -13,6 +13,8 @@ script/ops/run.sh weekly-checks
 script/ops/run.sh weekly-checks -- --key batcher=0x<BATCHER_ADDRESS>@l1:1.0 --key proposer=0x<PROPOSER_ADDRESS>@l1:0.5 \
   --key keeper-l1=0x<KEEPER_ADDRESS>@l1:<min> --key keeper-l2=0x<KEEPER_ADDRESS>@l2:<min> --key relayer=0x<RELAYER_ADDRESS>@l1:0.1
 script/ops/run.sh weekly-checks -- --json            # one JSON document for the operations log
+# the USDvf participants admitted, removed (and an opening) since last week's run
+script/ops/run.sh weekly-checks -- --participants-since <first block after last week's run>
 ```
 
 It prints one line per item and every finding; exit 0 = clean, 1 = findings (`--strict`: warnings
@@ -23,8 +25,9 @@ too), 3 = a chain read failed. Other networks, and keeping the keys in an `expec
 | --- | --- | --- |
 | 1 wiring, pending hand-overs | yes (`verifyWiring` on the expected deployment) | — |
 | 2 extra role holders | yes (the `RoleGranted` / `RoleRevoked` scan of `verify-deployment`, L2 and L1EDSD; registry powers) | — |
-| 3 pauses | yes, including `L1EDSD.paused()` | — |
-| 4 USDvf supply | the on-chain identities, stranded controllers, `L1EDSD.totalSupply()` ≤ L2 escrow, L1 EDM escrow ≥ `L2EDM.totalSupply()` + `L2EDM.totalBurned()` | reconciliation of `EDSD.totalSupply()` with the bank |
+| 3 pauses | yes, including `L1EDSD.paused()` once L1EDSD exists | — |
+| 3b USDvf closed loop (D-30) | open or closed; while closed the treasury and the BurnReserve are participants (else a finding: every settlement reverts); the file's `closedLoop` against the chain; with `--participants-since` every `ParticipantSet` / `TransfersOpened` since that block | that every admission of the week has its KYC record (`routine-participants.md`) |
+| 4 USDvf supply | the on-chain identities, stranded controllers, `L1EDSD.totalSupply()` ≤ L2 escrow (only once L1EDSD exists: skipped while `bridge.L1EDSD` is null), L1 EDM escrow ≥ `L2EDM.totalSupply()` + `L2EDM.totalBurned()` | reconciliation of `EDSD.totalSupply()` with the bank |
 | 5 BurnReserve | yes, plus the period allowance (warning when below the smallest buyback) | — |
 | 6 energy | yes | — |
 | 7 exports, burn ledger | yes (a status sent and not delivered is a warning for `--delivery-grace-days`, default 8, then a finding) | — |
@@ -39,14 +42,24 @@ The list, item by item (what the tool reads; by hand with `cast call` if the too
    zero unless a rotation is under way.
 2. **Extra role holders** (not covered by `verifyWiring`): scan `RoleGranted` / `RoleRevoked` of
    `EDSD`, `TradeSettlement`, `FeeRouter`, `BurnReserve`, `EnergyApplication` since deployment;
-   every current holder must be the one in the address file. Same for `L1EDSD` on Ethereum.
+   every current holder must be the one in the address file. Same for `L1EDSD` on Ethereum, once
+   it exists.
 3. **Pauses.** `PoVGate.paused()`, `EDSD.paused()`, `TradeSettlement.paused()`,
-   `EnergyApplication.paused()`, `BurnReserve.paused()`, `L1EDSD.paused()` all false unless an
-   incident is open (`EdmaContractPaused.md`).
+   `EnergyApplication.paused()`, `BurnReserve.paused()`, `L1EDSD.paused()` (once L1EDSD exists)
+   all false unless an incident is open (`EdmaContractPaused.md`).
+3b. **USDvf closed loop** (decision D-30, `routine-participants.md`). `EDSD.transfersOpen()` as
+   recorded in `closedLoop.transfersOpen`; while false, `EDSD.isParticipant(<treasury>)` and
+   `EDSD.isParticipant(<BurnReserve>)` true (as `TradeSettlement.treasury()` and
+   `TradeSettlement.burnReserve()` name them). Every `ParticipantSet` of the week matches an
+   admission or removal in the operations log with its KYC record; an unknown one means the admin
+   Safe acted without the procedure (`emergency-admin-safe.md`). A `TransfersOpened` nobody
+   decided is SEV-1.
 4. **USDvf supply.** Sum of `EDSD.lockedByController(<c>)` over listed controllers =
    `EDSD.totalLocked()` ≤ `EDSD.totalSupply()`; `EDSD.pendingRedemptions()` = USDvf balance of the
    EDSD contract; `EDSD.totalSupply()` reconciled with the bank (funded orders minus releases
-   redeemed …) — off-chain. On L1: `L1EDSD.totalSupply()` ≤ `L2StandardBridge.deposits(<EDSD>, <L1EDSD>)`.
+   redeemed …) — off-chain. On L1, once transfers are open and L1EDSD is deployed:
+   `L1EDSD.totalSupply()` ≤ `L2StandardBridge.deposits(<EDSD>, <L1EDSD>)` (while closed there is
+   no L1EDSD and nothing to check).
 5. **BurnReserve accounting.** `BurnReserve.totalEdsdReceived()` = reserve balance +
    `BurnReserve.edsdOutstanding()` + `BurnReserve.totalEdsdCovered()` + `BurnReserve.totalEdsdSwept()`;
    `BurnReserve.totalEdsdWithdrawn()` = outstanding + covered + `BurnReserve.totalEdsdReturned()`;

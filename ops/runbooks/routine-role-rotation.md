@@ -13,7 +13,7 @@ A planned rotation is the emergency procedure without the incident. Grants take 
 | guardian | `PoVRegistry.setGuardian(<new>)` + PAUSER_ROLE on the four contracts | `emergency-guardian-key.md` |
 | admin (Safe) | eight hand-overs | `emergency-admin-safe.md` |
 | application owner only | `PoVRegistry.transferApplication(<appId>, <new>)`, then `PoVRegistry.acceptApplication(<appId>)` by the new owner | — |
-| L1EDSD guardian | L1 Safe: `L1EDSD.revokeRole(L1EDSD.PAUSER_ROLE(), <old>)`, `L1EDSD.grantRole(L1EDSD.PAUSER_ROLE(), <new>)` | — |
+| L1EDSD guardian (once USDvf is open and L1EDSD exists) | L1 Safe: `L1EDSD.revokeRole(L1EDSD.PAUSER_ROLE(), <old>)`, `L1EDSD.grantRole(L1EDSD.PAUSER_ROLE(), <new>)` | — |
 | keeper, relayer keys | no on-chain role: fund the new key, change the service's key file, drain the old one | `KeeperBalanceLow.md`, `OperationalAccountBalanceLow.md` |
 
 Afterwards, always:

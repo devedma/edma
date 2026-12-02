@@ -11,7 +11,8 @@ other dependency, nothing runs on the host.
 | `pause-all` | `emergency-pause.md` "Pause everything" / "Pause one contract" | `paused()`, `PAUSER_ROLE` holders, `PoVRegistry.guardian()` | `pause()` ×5 on L2 from the guardian key, `L1EDSD.pause()` from the L1 guardian key |
 | `unpause-all` | `emergency-pause.md` "Unpause"; `EdmaContractPaused.md`; `emergency-guardian-key.md`; `EdmaBridgeSupplyInvariantViolated.md` | as above + role scan + USDvf supplies (`EDSD`/`L1EDSD`) | `unpause()` ×5 from the admin (Safe batch), `L1EDSD.unpause()` from the L1 admin (Safe batch) |
 | `records-by-attestor` | `emergency-attestor-compromise.md` steps 1–5, 7 | `PoVGate` `ClaimPassed`, `getRecordAttestors`, `getRecord`; `PoVExporter` export state; `PoVMirror.storedStatusOf` on L1; `PoVRegistry` `AttestorAdmitted`/`FactTypeAttestorSet` | with `--revoke-plan`: `setNetworkSuspended`, `setAttestorStatus(REVOKED)`, `setFactTypeAttestor(false)`, `PoVGate.revoke`, `PoVExporter.exportStatus` |
-| `weekly-checks` | `routine-weekly-checks.md` items 1–8 | all of the above + `EDSD`, `BurnReserve`, energy, export, bridge and burn-ledger counters, balances | nothing |
+| `weekly-checks` | `routine-weekly-checks.md` items 1–8 | all of the above + `EDSD`, `BurnReserve`, energy, export, bridge and burn-ledger counters, balances, the USDvf closed loop | nothing |
+| `participants` | `routine-participants.md` (USDvf closed loop, decision D-30) | `EDSD.transfersOpen()`, `ParticipantSet` / `TransfersOpened`, `isParticipant`, `TradeSettlement.treasury()` / `burnReserve()`, `lockedOf`, open buybacks | from the admin Safe: `EDSD.admitParticipant(s)`, `EDSD.removeParticipant(s)`, `EDSD.openTransfers()` |
 
 ## Running
 
@@ -41,6 +42,7 @@ In-process (tests): `require("script/ops/cli.js").main(argv, { deployment, l2, l
 | `--strict` | warnings count as findings (exit 1) |
 | `--from-block <n>` | where the L2 event scans start. Default: the first block with code at `PoVRegistry` (binary search with `eth_getCode`; genesis if the node keeps no history) |
 | `--l1-from-block <n>` | where the L1EDSD role scan starts (default `bridge.edsd.deployBlock`) |
+| (no L1EDSD) | a deployment whose `bridge.L1EDSD` is null or absent — USDvf closed, decision D-30 — has no L1EDSD: every L1EDSD check, switch and role scan is left out without a finding (the EDM leg of the bridge is checked as before) |
 | `--log-chunk <blocks>` | `eth_getLogs` range per request (default 50,000; halved automatically when a node refuses) |
 | `--abi-dir <dir>` / `--sdk-dir <dir>` | ABIs from Hardhat artifacts, or from the SDK (default `EDMA_SDK_DIR`, then `packages/sdk`) |
 
@@ -70,7 +72,7 @@ from (lowest precedence first) the deployment file, `--expected <expected-roles.
 
 A pending hand-over to the expected pending admin is a warning; any other is an error.
 
-### Write options (`pause-all`, `unpause-all`, `records-by-attestor --revoke-plan`)
+### Write options (`pause-all`, `unpause-all`, `records-by-attestor --revoke-plan`, `participants`)
 
 | option | effect |
 | --- | --- |
@@ -106,7 +108,8 @@ script/ops/run.sh --out /tmp/ops verify-deployment -- --admin 0x<Safe> --write-c
 ### `pause-all`
 
 Guardian's emergency stop in the runbook's order: `EDSD`, `PoVGate`, `TradeSettlement`,
-`EnergyApplication`, `BurnReserve`, then `L1EDSD` when the deployment has a bridge section.
+`EnergyApplication`, `BurnReserve`, then `L1EDSD` when the deployment names one (not while USDvf
+is closed: `bridge.L1EDSD` null).
 Already paused switches are skipped. Before L1EDSD it checks that the L1 guardian holds
 `PAUSER_ROLE` (step 6); on L2 that the guardian holds it on each contract. `--send` sends the L2
 calls back to back with consecutive nonces, then reads every switch and reports what remains
@@ -131,7 +134,7 @@ The admin's unpause, money last: `PoVGate`, `EnergyApplication`, `TradeSettlemen
 | U2 | the expected admin is the network admin (gate) / default admin (others) / L1 admin (L1EDSD) | who can send it |
 | U3 | the registry guardian is the expected one and nobody else holds `PAUSER_ROLE` (L2 four, L1EDSD) | `emergency-guardian-key.md` "Unpausing before step 1–2 only invites another pause" |
 | U4 | `EDSD` only: locks of the controllers holding `CONTROLLER_ROLE` = `totalLocked` ≤ `totalSupply`; `pendingRedemptions` = escrow | `EdmaBridgeSupplyInvariantViolated.md` and `routine-weekly-checks.md` "Unpause only after the identity holds again" |
-| U5 | L1EDSD only: `L1EDSD.totalSupply` ≤ `L2StandardBridge.deposits(EDSD, L1EDSD)` | same |
+| U5 | L1EDSD only (a deployment with L1EDSD): `L1EDSD.totalSupply` ≤ `L2StandardBridge.deposits(EDSD, L1EDSD)` | same |
 
 After an L1EDSD unpause it reminds to replay the withdrawals that failed meanwhile (relayer stage 5).
 
@@ -169,7 +172,41 @@ redeemer ≥ 0.05 ETH on L2 by default; more with `keys` in expected-roles.json 
 `--key name=0xaddr[@l1|@l2][:minEth]`). A revocation sent but not delivered to L1 is a warning for
 `--delivery-grace-days` (default 8: the L2→L1 path takes about 7 days), an error after.
 
+The USDvf closed loop (item 3b, also in `verify-deployment`): `EDSD.transfersOpen()` against the
+file's `closedLoop.transfersOpen`; while closed, the treasury and the BurnReserve (as
+`TradeSettlement` names them, and as expected) must be participants — an error otherwise, since
+every settlement would revert `RecipientNotParticipant`; a participant the file lists that is no
+longer one is a warning; an L1EDSD in the file while closed is a warning; open without an L1EDSD
+recorded is a warning (deploy it). `--participants-since <block>` also lists every
+`ParticipantSet` / `TransfersOpened` from that block. An `EDSD` contract from before D-30 (no
+`transfersOpen()`) gives one warning and nothing else.
+
 Not covered (no chain state): keeper/relayer health, chain heads, disk, clock, bank reconciliation.
+
+### `participants`
+
+The USDvf closed loop (decision D-30; `routine-participants.md`). Without an action it reads:
+open or closed, the treasury and the BurnReserve and whether they are participants, every current
+participant (from `ParticipantSet` since `--from-block`, confirmed with `isParticipant`) and every
+event; exit 1 on a closed-loop finding. With an action it plans calls **from the default admin of
+the `EDSD` contract** (the admin Safe; `--admin` to name another) and runs them through the write options:
+
+| action | call | checks before planning |
+| --- | --- | --- |
+| `--admit <0xaddr,…>` | one address: `EDSD.admitParticipant(a)`; several: `EDSD.admitParticipants([…])` | refused (exit 4): zero, the `EDSD` contract, an OP Stack predeploy `0x4200…0000`–`07ff` (`ParticipantNotAllowed`); skipped: already a participant; noted: the address is a contract |
+| `--remove <0xaddr,…>` | `EDSD.removeParticipant(a)` / `EDSD.removeParticipants([…])` | refused (exit 4) while closed: the treasury or the BurnReserve (every settlement would revert) unless `--force` (then a warning); skipped: not a participant; noted: locked USDvf (its locks still release), open buybacks whose desk it is |
+| `--open-transfers --decision <ref>` | `EDSD.openTransfers()` | refused without `--decision` (the owner's decision) and when already open; prints that it is one-way and that L1EDSD is deployed next (`script/bridge/deploy-l1-edsd.js`), then the bridge monitoring starts |
+
+`--admit` and `--remove` can be combined (removals first); `--open-transfers` stands alone. After
+`--send` the state is read back (`isParticipant`, `transfersOpen`). The closed-loop fragments of
+the `EDSD` ABI are added when the ABIs given (an older SDK build) lack them.
+
+```bash
+script/ops/run.sh participants
+script/ops/run.sh --out /tmp/ops participants -- --admit 0x<supplier>,0x<desk> --safe-batch /out/admit.json
+script/ops/run.sh --out /tmp/ops participants -- --remove 0x<old desk> --safe-batch /out/remove.json
+script/ops/run.sh --out /tmp/ops participants -- --open-transfers --decision <owner decision ref> --safe-batch /out/open.json
+```
 
 ## Exit codes
 
@@ -179,7 +216,7 @@ Not covered (no chain state): keeper/relayer health, chain heads, disk, clock, b
 | 1 | findings (errors; warnings too with `--strict`); `pause-all`: a switch that cannot be planned or remains unpaused; `unpause-all --send`: a switch still paused; `records-by-attestor`: a VALID record of the key, a status not sent, a key not yet revoked everywhere |
 | 2 | usage: unknown option, bad address, missing file, deployment file for another chain |
 | 3 | runtime error (RPC, a read that failed outside a check) |
-| 4 | refused: an unpause precondition fails, or the key given is not the sender a call needs |
+| 4 | refused: an unpause precondition fails, or the key given is not the sender a call needs; `participants`: an address that can never be a participant, the treasury or BurnReserve without `--force`, an opening without `--decision` or already done |
 
 ## Tests
 
@@ -189,5 +226,6 @@ Not covered (no chain state): keeper/relayer health, chain heads, disk, clock, b
 ```bash
 cd edma-contracts
 scripts/docker-hardhat.sh --only "src test script" -- test test/ops-tools/verify-deployment.test.js \
-  test/ops-tools/pause.test.js test/ops-tools/weekly-checks.test.js test/ops-tools/records-by-attestor.test.js
+  test/ops-tools/pause.test.js test/ops-tools/weekly-checks.test.js test/ops-tools/records-by-attestor.test.js \
+  test/ops-tools/participants.test.js
 ```

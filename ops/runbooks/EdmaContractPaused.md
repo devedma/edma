@@ -2,7 +2,7 @@
 
 **Meaning:** one of the pausable EDMA contracts reports `paused()` true: `PoVGate.paused()`,
 `EDSD.paused()`, `TradeSettlement.paused()`, `EnergyApplication.paused()`, `BurnReserve.paused()`
-on L2, `L1EDSD.paused()` on Ethereum (labels `contract`, `chain`). **Severity:** SEV-2 if expected
+on L2, `L1EDSD.paused()` on Ethereum once USDvf is open and L1EDSD exists (labels `contract`, `chain`). **Severity:** SEV-2 if expected
 (an incident is open or a drill runs), SEV-1 if nobody on the team paused it. **Who:** on-call.
 **Fires when:** `edma_contract_paused == 1` (chain exporter, `paused()` read every pass), at once
 (`for: 0m`); `severity: critical`. No threshold: a pause is an incident or a drill, and everybody

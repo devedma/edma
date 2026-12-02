@@ -178,6 +178,8 @@ describe("Review regressions / EDSD, TradeSettlement, FeeRouter", function () {
       // A second application is given the controller role (e.g. a v2 settlement, another product).
       const rogue = f.attacker;
       await f.edsd.connect(f.admin).grantRole(await f.edsd.CONTROLLER_ROLE(), rogue.address);
+      // worst case: the rogue's own wallet may receive USDvf (D-30), so only the lock binding stops it
+      await f.edsd.connect(f.admin).admitParticipant(rogue.address);
       const before = JSON.stringify(await h.moneyState(f, [ORDER]));
 
       // It cannot release the lock to itself …
@@ -395,6 +397,11 @@ describe("Review regressions / EDSD, TradeSettlement, FeeRouter", function () {
       expect(await f.edsd.defaultAdminDelay()).to.equal(BigInt(h.ADMIN_DELAY)); // two days
       await expect(f.edsd.connect(f.admin).grantRole(await f.edsd.CONTROLLER_ROLE(), f.admin.address))
         .to.emit(f.edsd, "RoleGranted"); // the one thing a monitor can watch
+      // The closed loop (D-30) is no protection against the admin either: it admits whom it likes.
+      await expect(f.edsd.connect(f.admin).mintLocked(f.admin.address, id("any"), u(1_000_000_000), id("none")))
+        .to.be.revertedWithCustomError(f.edsd, "RecipientNotParticipant");
+      await expect(f.edsd.connect(f.admin).admitParticipants([f.admin.address, f.stranger.address]))
+        .to.emit(f.edsd, "ParticipantSet"); // watchable too
       await f.edsd.connect(f.admin).mintLocked(f.admin.address, id("any"), u(1_000_000_000), id("none"));
       await f.edsd.connect(f.admin).release(id("any"), [], []);
       await f.edsd.connect(f.admin).transfer(f.stranger.address, u(1_000_000_000));
@@ -457,13 +464,13 @@ describe("Review regressions / EDSD, TradeSettlement, FeeRouter", function () {
 
       await f.edsd.connect(f.guardian).pause();
       await f.settlement.connect(f.guardian).pause();
-      await expect(f.edsd.connect(f.supplier).transfer(f.stranger.address, 1n))
+      await expect(f.edsd.connect(f.supplier).transfer(f.recipient.address, 1n))
         .to.be.revertedWithCustomError(f.edsd, "EnforcedPause");
       // The admin is still there: it removes the guardian and lifts both pauses.
       await f.edsd.connect(f.admin).revokeRole(await f.edsd.PAUSER_ROLE(), f.guardian.address);
       await f.edsd.connect(f.admin).unpause();
       await f.settlement.connect(f.admin).unpause();
-      await f.edsd.connect(f.supplier).transfer(f.stranger.address, 1n);
+      await f.edsd.connect(f.supplier).transfer(f.recipient.address, 1n);
       await h.settleOk(f, ORDER, h.CUSTOMS);
       await expect(f.edsd.connect(f.guardian).pause())
         .to.be.revertedWithCustomError(f.edsd, "AccessControlUnauthorizedAccount");
@@ -708,7 +715,7 @@ describe("Review regressions / EDSD, TradeSettlement, FeeRouter", function () {
       await ethers.provider.send("hardhat_setCode", [f.recipient.address, "0x"]); // the verifier's code goes away
       await expect(f.edsd.connect(f.supplier).requestRedemption(u(1), id("iban"))).to.be.reverted;
       // transfers, settlement and unwinding do not consult the verifier
-      await f.edsd.connect(f.supplier).transfer(f.stranger.address, u(1));
+      await f.edsd.connect(f.supplier).transfer(f.supplier2.address, u(1));
       await h.settleOk(f, ORDER, h.CUSTOMS);
       await f.settlement.connect(f.operator).cancelOrder(ORDER, id("r"));
     });
@@ -732,7 +739,7 @@ describe("Review regressions / EDSD, TradeSettlement, FeeRouter", function () {
         await h.settleWith(f, ORDER, h.ON_BOARD, ev);
         expect(Number((await f.settlement.getMilestone(ORDER, h.ON_BOARD)).status)).to.equal(MilestoneStatus.SETTLED);
         await f.settlement.connect(f.operator).cancelOrder(ORDER, id("r"));
-        await f.edsd.connect(f.supplier).transfer(f.stranger.address, await f.edsd.balanceOf(f.supplier.address));
+        await f.edsd.connect(f.supplier).transfer(f.supplier2.address, await f.edsd.balanceOf(f.supplier.address));
       }
       expect(await f.edsd.totalLocked()).to.equal(0n);
     });

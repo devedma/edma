@@ -18,7 +18,7 @@ again until the key is replaced.
    `EnergyApplication.grantRole(…)`, `BurnReserve.revokeRole(…)`, `BurnReserve.grantRole(…)`.
 3. In the same batch, unpause whatever the thief paused: `PoVGate.unpause()`, `EDSD.unpause()`, …
    (order in `emergency-pause.md`). Unpausing before step 1–2 only invites another pause.
-4. On Ethereum, if the same person held the L1EDSD guardian key: the L1 Safe sends
+4. On Ethereum (only once USDvf is open and L1EDSD exists), if the same person held the L1EDSD guardian key: the L1 Safe sends
    `L1EDSD.revokeRole(L1EDSD.PAUSER_ROLE(), <old>)` and `L1EDSD.grantRole(L1EDSD.PAUSER_ROLE(), <new>)`,
    then `L1EDSD.unpause()` if needed.
 5. Update `accounts.guardian` and every `roles.<C>.PAUSER_ROLE` in the address file:
