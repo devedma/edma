@@ -18,6 +18,9 @@
 #   8. compose.beacon.yaml (mode "beacon"): the L1, beacon node and validator images are pinned; op-node
 #      reads the beacon API (no --l1.beacon.ignore) and gets the L1 chain config; the batcher posts
 #      blobs by default; the replica has p2p disabled; container names edma-rehearsal-*
+#   9. Gloas/Amsterdam on the beacon L1: geth's eth_estimateGas cap is lifted (--rpc.gascap 0 or
+#      >= 100 M: op-deployer apply needs 55.5 M there), 01-l1-up.sh waits for the fork before step 2,
+#      smoke/blob-check.js reads Gloas blocks (payload bid + /eth/v1/beacon/blobs)
 # And, when a run exists (.secrets/roles.env, .run/config/*.json): the generated role file,
 # rollup.json and genesis.json against the same rules.
 set -uo pipefail
@@ -82,6 +85,15 @@ validate() {
     for name in GETH_IMAGE LIGHTHOUSE_IMAGE GENESIS_GENERATOR_IMAGE; do grep -q "^$name=" "$root/versions.env" || { no "versions.env: $name (mode beacon) is missing"; bad8=1; }; done
     grep -Eq -- '^ +- --supernode$' "$b" || { no "compose.beacon.yaml: the beacon node is not a supernode (cannot serve whole blobs after Fulu)"; bad8=1; }
     [ "$bad8" -eq 0 ] && ok "compose.beacon.yaml: pinned L1 images, op-node on the beacon API, blobs by default, replica without p2p"
+    # 9. Gloas/Amsterdam
+    local bad9=0 gc
+    gc="$(grep -v '^ *#' "$b" | grep -Eo -- '--rpc\.gascap \$\{L1_RPC_GASCAP:-[0-9]+\}|--rpc\.gascap [0-9]+' | grep -Eo '[0-9]+\}?$' | tr -d '}' | head -1)"
+    if [ -z "$gc" ]; then no "compose.beacon.yaml: geth has no --rpc.gascap (default 50 M: op-deployer apply cannot be estimated on Amsterdam)"; bad9=1
+    elif [ "$gc" != "0" ] && [ "$gc" -lt 100000000 ]; then no "compose.beacon.yaml: geth --rpc.gascap $gc is below 100 M"; bad9=1; fi
+    grep -q 'amsterdamTime' "$root/scripts/01-l1-up.sh" || { no "01-l1-up.sh does not wait for the Amsterdam fork before the bootstrap"; bad9=1; }
+    grep -q 'signed_execution_payload_bid' "$root/smoke/blob-check.js" && grep -q '/eth/v1/beacon/blobs/' "$root/smoke/blob-check.js" \
+      || { no "smoke/blob-check.js cannot read blobs of a Gloas block"; bad9=1; }
+    [ "$bad9" -eq 0 ] && ok "Gloas/Amsterdam: estimate cap lifted ($gc), fork wait in 01-l1-up.sh, blob check reads Gloas blocks"
   fi
 
   # 3. chain parameters
@@ -217,7 +229,11 @@ if [ "${1:-}" != "--no-selftest" ]; then
   mutate "beacon mode: beacon API on all interfaces" "sed -i.bak -E 's/\"127\.0\.0\.1:\\\$\{L1_BEACON_HOST_PORT\}:5052\"/\"\\\$\{L1_BEACON_HOST_PORT\}:5052\"/' compose.beacon.yaml && rm compose.beacon.yaml.bak"
   mutate "beacon mode: replica with p2p"    "sed -i.bak -E 's/- --p2p.disable/- --p2p.no-discovery/' compose.beacon.yaml && rm compose.beacon.yaml.bak"
   mutate "beacon mode: no supernode"        "sed -i.bak -E '/- --supernode/d' compose.beacon.yaml && rm compose.beacon.yaml.bak"
-  [ "$st" -eq 0 ] && echo "SELF-TEST: OK (21 mutations detected)" || echo "SELF-TEST: $st mutation(s) NOT detected"
+  mutate "Gloas: geth estimate cap at 50 M" "sed -i.bak -E 's/L1_RPC_GASCAP:-0/L1_RPC_GASCAP:-50000000/' compose.beacon.yaml && rm compose.beacon.yaml.bak"
+  mutate "Gloas: no estimate cap flag"      "sed -i.bak -E 's/--rpc.gascap [^ ]+ //' compose.beacon.yaml && rm compose.beacon.yaml.bak"
+  mutate "Gloas: no fork wait"              "sed -i.bak -E 's/amsterdamTime/amsterdam_time/g' scripts/01-l1-up.sh && rm scripts/01-l1-up.sh.bak"
+  mutate "Gloas: blob check on sidecars only" "sed -i.bak -E 's#/eth/v1/beacon/blobs/#/eth/v1/beacon/blob_sidecars/#' smoke/blob-check.js && rm smoke/blob-check.js.bak"
+  [ "$st" -eq 0 ] && echo "SELF-TEST: OK (25 mutations detected)" || echo "SELF-TEST: $st mutation(s) NOT detected"
   rc=$((rc + st))
 fi
 exit $(( rc > 0 ? 1 : 0 ))

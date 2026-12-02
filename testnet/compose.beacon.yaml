@@ -11,6 +11,15 @@
 services:
   # --rpc.txfeecap 0: anvil has no fee cap either; on an L1 with Gloas/Amsterdam op-deployer's
   # largest transaction (38.5 M gas x its 25-30 gwei bid) exceeded geth's default cap of 1 ETH.
+  # --rpc.gascap 0: geth caps eth_estimateGas / eth_call / debug_traceCall at 50 M gas by default.
+  # On Amsterdam (EIP-8037) `op-deployer apply` (OPCM deploy of the chain, one transaction) needs
+  # more than that, so the estimate reverted with "Proxy: delegatecall to new implementation
+  # contract failed" (an initializer out of gas at the cap). Root cause traced 2 Dec 2026, README 6.9.
+  # Block gas limit: the genesis has Sepolia's 200 M, but it drifts towards the clients' default
+  # 60 M by 1/1024 a block (179.6 M after 110 blocks, about 135 M after a full run). --miner.gaslimit
+  # alone does NOT stop it after Gloas (measured: the limit kept falling); Lighthouse's vc
+  # --gas-limit refuses to start without --builder-proposals, so it is not set. Run apply early
+  # (it needs 55.5 M; the limit stays above that for about 1,200 blocks = 2 h). README 6.9.
   l1:
     image: ${GETH_IMAGE}
     entrypoint: ["sh", "-c"]
@@ -21,7 +30,7 @@ services:
         --http --http.addr 0.0.0.0 --http.port 8545 --http.vhosts '*' --http.api eth,net,web3,debug,txpool
         --ws --ws.addr 0.0.0.0 --ws.port 8546 --ws.origins '*' --ws.api eth,net,web3
         --authrpc.addr 0.0.0.0 --authrpc.port 8551 --authrpc.vhosts '*' --authrpc.jwtsecret /l1/jwt/jwtsecret
-        --rpc.txfeecap 0 --nodiscover --maxpeers 0 --metrics --metrics.addr 0.0.0.0 --metrics.port 6060 --verbosity 2
+        --rpc.txfeecap 0 --rpc.gascap ${L1_RPC_GASCAP:-0} --miner.gaslimit 200000000 --nodiscover --maxpeers 0 --metrics --metrics.addr 0.0.0.0 --metrics.port 6060 --verbosity 2
     volumes:
       - ./.run/l1:/l1:ro
       - l1_el_data:/db

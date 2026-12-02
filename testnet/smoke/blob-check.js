@@ -40,11 +40,25 @@ async function slotOf(block, genesisTime, secondsPerSlot) {
   return Math.floor((Number(block.timestamp) - genesisTime) / secondsPerSlot);
 }
 
+// The block's blobs with their KZG commitments, as { kzg_commitment, blob, index }.
+//   before Gloas: /eth/v1/beacon/blob_sidecars (Lighthouse supernode: whole blobs after Fulu)
+//   Gloas (ePBS): blob_sidecars answers 400 "block is pre-Deneb and has no blobs"; the commitments
+//   are in the beacon block's signed_execution_payload_bid, the blobs (same order) come from
+//   /eth/v1/beacon/blobs — the endpoint op-node itself uses.
+async function sidecarsOf(slot) {
+  const blk = await beacon(`/eth/v2/beacon/blocks/${slot}`);
+  const bid = blk.data.message.body.signed_execution_payload_bid;
+  if (!bid) return (await beacon(`/eth/v1/beacon/blob_sidecars/${slot}`)).data;
+  const commitments = bid.message.blob_kzg_commitments || [];
+  const blobs = (await beacon(`/eth/v1/beacon/blobs/${slot}`)).data;
+  if (blobs.length !== commitments.length) throw new Error(`slot ${slot}: ${commitments.length} commitments in the payload bid but ${blobs.length} blobs served`);
+  return commitments.map((c, i) => ({ kzg_commitment: c, blob: blobs[i], index: i }));
+}
+
 async function blobsOfTx(tx, slot) {
-  // Blob sidecars of the block (Lighthouse supernode: whole blobs after Fulu), matched by hash.
-  const sc = await beacon(`/eth/v1/beacon/blob_sidecars/${slot}`);
+  const sc = await sidecarsOf(slot);
   const byHash = {};
-  for (const s of sc.data) byHash[versionedHash(s.kzg_commitment)] = s;
+  for (const s of sc) byHash[versionedHash(s.kzg_commitment)] = s;
   return tx.blobVersionedHashes.map((h) => {
     const s = byHash[h.toLowerCase()];
     if (!s) throw new Error(`blob ${h} of tx ${tx.hash} is not served by the beacon node at slot ${slot}`);

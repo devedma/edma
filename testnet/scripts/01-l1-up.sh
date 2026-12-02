@@ -80,6 +80,20 @@ if [ "$MODE" = "beacon" ]; then
   done
   [ "$n" -ge 2 ] || { docker logs --tail 15 edma-rehearsal-l1-bn 2>&1 | cut -c1-240 >&2; die "the beacon L1 produces no blocks"; }
   echo "   L1 block $n; beacon head slot $(curl -s -m 10 "http://127.0.0.1:$L1_BEACON_HOST_PORT/eth/v1/beacon/headers/head" | jq -r '.data.header.message.slot')"
+  # Gloas/Amsterdam scheduled (EDMA_L1_GLOAS_EPOCH): wait until the L1 head is past the fork.
+  # A transaction whose gas was estimated before the fork and mined in the fork block runs out of
+  # gas (EIP-8037 reprices creation 7.7 x): seen on 2 Dec 2026, bootstrap superchain's 2nd tx,
+  # "contract creation code storage out of gas" in block 8 = the first Amsterdam block.
+  ams="$(jq -r '.config.amsterdamTime // empty' "$RUN_DIR/l1/metadata/genesis.json")"
+  if [ -n "$ams" ]; then
+    for i in $(seq 1 120); do
+      ts=$(( $(rpc "$L1_HOST_PORT" eth_getBlockByNumber '["latest",false]' | jq -r '.result.timestamp // "0x0"') ))
+      [ "$ts" -gt "$ams" ] && break; sleep 3
+    done
+    [ "$ts" -gt "$ams" ] || die "the L1 did not reach Amsterdam (amsterdamTime $ams)"
+    echo "   Amsterdam active: head $(l1_block), timestamp $ts > amsterdamTime $ams; slotNumber $(rpc "$L1_HOST_PORT" eth_getBlockByNumber '["latest",false]' | jq -r '.result.slotNumber // "missing"')"
+    echo "L1_AMSTERDAM_TIME=$ams" >> "$RUN_DIR/l1.env"
+  fi
   say "Funding: genesis allocation (the faucet of this mode)"
   for r in L1_DEPLOYER BATCHER PROPOSER CHALLENGER L1_PROXY_ADMIN_OWNER SYSTEM_CONFIG_OWNER L1_GUARDIAN TEST_USER RELAYER EDMA_DEPLOYER KEEPER; do
     v="${r}_ADDRESS"; b="$(rpc "$L1_HOST_PORT" eth_getBalance "[\"${!v}\",\"latest\"]" | jq -r .result)"

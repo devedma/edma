@@ -35,6 +35,12 @@ Compose network `http://op-node:7300/metrics`, `http://op-reth:9001/metrics`,
 (1,158 / 10,341 / 391 / 235 lines; no host port). Then the whole run again in the new mode
 `beacon` (section 6.9): passed, with blobs.
 
+**2 Dec 2026 (afternoon): Gloas/Amsterdam.** The `apply` failure of the first Gloas trial was
+traced to the local L1's 50 M gas cap on `eth_estimateGas` (6.9); with it lifted, the **whole
+rehearsal passed on a post-Gloas L1** with blobs and a replica (records `.run.final-wave9-gloas/`).
+All L1 gas figures measured before this (sections 5, 6.8, 8, 8.1) are **pre-Amsterdam**; the
+Amsterdam figures are in 8.0 and 8.1. Fork mode (anvil) does not apply Amsterdam's rules (6.8).
+
 ## 1. Prerequisites
 
 - Docker with the compose plugin, `bash`, `jq`, `curl`. **Nothing else runs on the host** (no Go,
@@ -100,6 +106,15 @@ How they were chosen (all read on 2026-12-01):
   release `op-deployer/v0.10.0` still has **0 assets** and the registry
   (`us-docker.pkg.dev/oplabs-tools-artifacts/images/op-deployer`) has **no `v0.10.0` tag**; the
   newest image tag is `v0.9.0`. So the fallback applies: **D1 = (b)**.
+- **Re-checked 2 Dec 2026 (Gloas work):** `op-deployer/v0.10.1` (deploys op-contracts v10.0.0) was
+  released on 1 Dec 2026 16:43 UTC with 6 assets, and the registry now has a `v0.10.1` tag
+  (`v0.10.0` still has neither). **Not adopted:** the Amsterdam failure of 6.9 is not a release
+  problem (v0.9.0 already lets the L1 node estimate gas, since v0.8.0, and op-contracts v9.0.0
+  already carries the Glamsterdam gas constants: release notes of `op-deployer/v0.8.0` and
+  `op-contracts/v9.0.0` on GitHub, read 2 Dec 2026); v0.10.1 is one day old, has breaking changes
+  (on an L1 other than mainnet/Sepolia `bootstrap implementations` requires
+  `--sp1-verifier-address`; ZK dispute game always deployed; new withdrawal-delay flags) and the
+  relayer and keeper are tested against v9 only. D1 = (b) stands; re-decide on launch day.
 - Runtime images are the plan's set. `op-node/v1.22.0` and `op-reth/v2.11.0` were released on the
   day of the rehearsal (GitHub releases list, 2026-12-01); a same-day release was not adopted.
   Re-read the release list on launch day.
@@ -142,6 +157,8 @@ relayer reads the chain first and does only what is missing. `05c` is skipped wh
 `.run/edma/addresses.json` names a gate that has code on this chain; `05b`/`05d` when
 `bridge-addresses.json` already holds L2EDM / L1EDSD.
 
+`EDMA_L1_MODE=beacon EDMA_L1_GLOAS_EPOCH=1 bash testnet/scripts/run-all.sh` does the same on an L1
+with **Gloas/Amsterdam** from epoch 1, as Sepolia today (6.9); `01-l1-up.sh` waits for the fork.
 `EDMA_L1_MODE=fork bash testnet/scripts/01-l1-up.sh` starts the L1 as an anvil **fork of Sepolia**
 through a public endpoint instead (section 6.8). `EDMA_L1_MODE=beacon bash testnet/scripts/run-all.sh`
 runs everything against a **real L1 with a beacon node**, with the batcher posting **blobs**
@@ -314,6 +331,18 @@ L1 gas of the run: op-deployer 53.3 M (as before), EDMA deployer 5.35 M (PoVMirr
 L1EDSD 1.53 M, ledger + stand-in EDM 1.0 M, deposits), relayer 4.20 M for 10 transactions,
 keeper 1.15 M for 4.
 
+**These fork-mode numbers are pre-Amsterdam (checked 2 Dec 2026).** The pinned anvil (Foundry
+v1.8.3) forks Sepolia with hardfork **BPO2** by default (`anvil_nodeInfo` → `hardFork: Bpo2`), i.e.
+**without** Sepolia's Amsterdam rules: estimating a creation of 24,576 bytes of code on such a fork
+(block 12,256,827) gives **4,971,740** gas, against **38,118,330** on Sepolia itself and on the
+local Gloas L1. With `--hardfork amsterdam` the same anvil gives **37,817,028** — Amsterdam-like,
+but 301,302 gas below Sepolia, so anvil 1.8.3 implements a different revision of the repricing
+(`--hardfork osaka` / `prague`: 4,971,740; `glamsterdam` is unknown to it). Hence the 1 Dec fork
+run's 53.3 M gas and "everything works" say nothing about Sepolia today; mode `beacon` with
+`EDMA_L1_GLOAS_EPOCH` (6.9) is the Amsterdam rehearsal. Fork mode was not re-run with
+`--hardfork amsterdam` (the inexact repricing would give yet another set of numbers); what fork
+mode measured that still holds is *which* contracts already exist on Sepolia (section 8).
+
 What fork mode adds over local mode: op-deployer runs against Sepolia's real state. Many
 implementation contracts of op-contracts v9.0.0 already exist on Sepolia at the same CREATE2
 addresses and are reused, so the bootstrap is much smaller there (section 8). Still no ZK game
@@ -349,7 +378,7 @@ Amsterdam since epoch 353,024 (6 Oct 2026 13:53 UTC)**; 12 s slots, gas limit 20
 retention 4,096 epochs (≈ 18.2 days). The local L1 has **Cancun/Deneb, Prague/Electra,
 Osaka/Fulu, BPO1 and BPO2 at genesis** (BPO2's parameters are Sepolia's), gas limit 200 M, chain id
 7409, the **minimal preset** (8 slots of **6 s** per epoch, so finality comes in about 2.5 min
-instead of 13), and **no Gloas** — see "Not matched" below.
+instead of 13), and **no Gloas** unless `EDMA_L1_GLOAS_EPOCH` is set — see "Gloas/Amsterdam" below.
 
 | piece | image (tag @ digest in `versions.env`) | role |
 | --- | --- | --- |
@@ -452,37 +481,73 @@ difference is small (≈ 146), but short durations post more often than their va
   caught up within 30 s, no restart, no reorg. The batcher's balance alert must fire well before
   the caps of one transaction exceed it.
 
-**Not matched with Sepolia: Gloas/Amsterdam — and what a trial with it showed.** Sepolia runs
-Gloas/Amsterdam (ePBS, block access lists, `slotNumber` in the header) since 6 Oct 2026; the
-measured run above did not schedule it. A trial with it (`EDMA_L1_MODE=beacon
-EDMA_L1_GLOAS_EPOCH=1`, records `.run.final-wave9-gloas-trial/`): the L1 crossed the fork at slot 8
-(blocks carry `slotNumber` and `blockAccessListHash`), then:
+**Gloas/Amsterdam: the full rehearsal on a post-Gloas L1 (measured 2 Dec 2026).** Sepolia runs
+Gloas/Amsterdam (ePBS, block access lists, `slotNumber` in the header, EIP-8037 state-gas
+repricing) since 6 Oct 2026; the run above did not schedule it. A first trial (records
+`.run.final-wave9-gloas-trial/`) got through the bootstrap but `op-deployer apply` failed with
+`Proxy: delegatecall to new implementation contract failed`. Resolved:
 
-- **Contract creation costs about 7.7 times more gas on Amsterdam, and real Sepolia charges
-  exactly the same:** `eth_estimateGas` of a creation that deploys 24,576 bytes of code returned
-  **38,118,326** gas both from publicnode's Sepolia and from this local L1 (about 4.97 M before
-  Amsterdam). op-deployer's first 30 transactions (bootstrap superchain + 25 of the 29
-  implementation transactions) used **447,710,610 gas, largest 37,766,397** — against 81.6 M for the
-  same 34 transactions before Amsterdam (section 8). geth's default `--rpc.txfeecap` (1 ETH) refused
-  the 38.5 M-gas transaction at op-deployer's 27 gwei bid; `compose.beacon.yaml` now passes
-  `--rpc.txfeecap 0` (anvil has no cap); the resumed bootstrap finished (OPCM deployed).
-- **`op-deployer apply` (v0.9.0) then FAILED** on this Amsterdam L1: `failed to estimate gas:
-  execution reverted: Proxy: delegatecall to new implementation contract failed`, 30 attempts,
-  `Application failed: failed to broadcast stage deploy-opchain-…1cf2`. The cause was not traced
-  (nested calls under the new gas schedule are the obvious suspect). Because of it, op-node and the
-  batcher were **not** run against a post-Gloas L1.
-- Consequence for the launch: the fork-mode result (6.8: 53.3 M gas, everything works) was obtained
-  on anvil, which does not apply Amsterdam's rules, and **does not hold for Sepolia as it is
-  today**. Before launch day: run `bootstrap` + `apply` against an Amsterdam L1 (this mode with
-  `EDMA_L1_GLOAS_EPOCH`, or a fork with an Amsterdam-capable anvil) with the release that will be
-  used, find the cause of the `apply` revert or a release that fixes it, re-measure the deployer's
-  gas (H9: likely 5–6 times section 8's figures), and run op-node + batcher on that L1.
+- **Root cause of the `apply` failure: the L1 node's `eth_estimateGas` cap, not op-deployer or the
+  contracts.** `apply --deployment-target calldata` gave the one transaction (OPCM `deploy`,
+  selector `0xd576c5a0`); `debug_traceCall` with `callTracer` on the local geth showed the call
+  running with **50,000,000 gas** — geth's default `--rpc.gascap`, which also caps
+  `eth_estimateGas` — and the innermost failure: OPCM → `OPContractsManagerUtils` (delegatecall) →
+  `ProxyAdmin.upgradeAndCall` → the new `OptimismPortal` proxy → `upgradeToAndCall` → delegatecall
+  into the portal implementation's `initialize` (`0xc0c53b8b`): **out of gas**, re-thrown by the
+  proxy as the message above. Most of the 50 M had gone into the `CREATE2` deployments before it (each
+  proxy 3.26 M on Amsterdam: EIP-8037, as its text reads, charges 1,530 state gas per
+  byte of code and 183,600 per new account; 24,576 bytes → 38.1 M measured). With the cap lifted (`--rpc.gascap 0`) the same call succeeds with
+  **55,029,522 gas used**; `eth_estimateGas` returns **55,467,431**; `apply` then passed in 15 s.
+  The op-deployer v0.9.0 broadcaster lets the node estimate (since v0.8.0) and op-contracts v9.0.0
+  already carries the Glamsterdam gas constants (release notes, read 2 Dec 2026): no newer release
+  is needed. **Sepolia consequence:** the provider's estimate cap must exceed ≈ 60 M. publicnode's
+  Sepolia RPC answered an estimate of a 40,000-byte creation (≈ 61.9 M) with a number on some
+  requests and `out of gas: gas required exceeds: 50000000` on others (its backends differ); a
+  provider or own node without a 50 M cap is required for step 3 (section 7).
+- **A second trap: a transaction estimated before the fork and mined in the first Amsterdam block
+  runs out of gas.** With the fork at epoch 1 (slot 8 = block 8) the 2nd `bootstrap superchain`
+  transaction was estimated at 782,781 gas pre-fork and failed on chain in block 8 (`contract
+  creation code storage out of gas`). `01-l1-up.sh` now waits until the L1 head is past
+  `amsterdamTime` before returning. On Sepolia the fork is long past; nothing to do there.
+- **geth `--rpc.txfeecap 0`** stays (op-deployer's 38.5 M-gas transactions at its 25 gwei bids
+  exceed geth's 1 ETH default).
+- **The whole run then passed on the post-Gloas L1** (`EDMA_L1_MODE=beacon EDMA_L1_GLOAS_EPOCH=1`,
+  steps 1–7 and the gas report; about 12:45–13:25 UTC; records `.run.final-wave9-gloas/`): L1 genesis and
+  fork 75 s (fork at block 9 incl. waiting), bootstrap 31 + 173 s (5 + 29 transactions, no
+  failure), apply 15 s, first L2 block 4 s, **first safe head 27 s (blobs)**, finalized 135 s, first
+  game 135 s, step 5 32 + 177 + 302 + 174 s (12 contracts + PoVMirror, 211 wiring checks, deployer
+  retires; L1EDSD 15 checks), handover 3 s, smoke trade 216 s, energy 10 s, 16 attestors 44 s,
+  bridge out 43 s, **relay 265 s** (all 5 withdrawals relayed, mirror = gate), bridge back 27 s,
+  **keeper 224 s** (revocation REVOKED on L1 212 s after the L2 revocation; burn report 312.5 EDM
+  on the ledger). `SMOKE TEST PASSED`. Every L1 block the rollup used was an Amsterdam block (the
+  head carried `slotNumber` and `blockAccessListHash`); op-node v1.21.0 derived from them with no
+  header-verification error (its only two errors in the log were the planned geth restarts).
+- **Blobs after Gloas:** 153 batcher transactions, all type 3, one blob each, 0 bytes calldata.
+  Lighthouse v8.3.3 answers `/eth/v1/beacon/blob_sidecars` on a Gloas block with `400 block is
+  pre-Deneb and has no blobs`; the commitments are in the block's `signed_execution_payload_bid`
+  and the blobs come from `/eth/v1/beacon/blobs` (what op-node uses). `smoke/blob-check.js` now
+  reads it that way: sha256 of each commitment = the transaction's versioned hash, 83 bytes of
+  channel data per blob. **`replica-check.sh`**: a fresh op-reth + op-node derived to the
+  sequencer's safe head 984 in 13 s from L1 alone, same block hash `0xdc97d633…49c7` and state root
+  `0xa219b805…640b`.
+- **Not matched, still:** the L1 block gas limit starts at Sepolia's 200 M but drifts towards the
+  clients' 60 M default (135.7 M at the end of the run). geth's `--miner.gaslimit` does not stop it
+  after Gloas (the proposer's bid sets it) and Lighthouse's `vc --gas-limit` refuses to start
+  without `--builder-proposals` (tried: the L1 stopped producing blocks for about a minute until
+  reverted). Run `apply` (55.5 M) within the first ≈ 1,200 blocks of a fresh L1. Slots are 6 s
+  (minimal preset), Sepolia's are 12 s.
+- **Gas on Amsterdam:** section 8 ("Amsterdam"). In short: op-deployer 629.8 M gas from nothing
+  (7.0 × section 8's 90.5 M), ≈ 367 M on Sepolia's state; every L1 contract deployment 6–7 ×;
+  a proposer game 1.07 M (4.5 ×); relayer and keeper transactions 1.5–4 ×; and the L1 targets of
+  four of the seven relayed message types now use **more** gas than their L2 `minGasLimit` floor
+  (section 8.1).
 
 ## 7. What changes for the real Sepolia launch
 
 | input | rehearsal | launch |
 | --- | --- | --- |
 | L1 | anvil in Compose (`l1` service) | **no `l1` service**: every `http://l1:8545` becomes the provider's execution RPC, and op-node gets `--l1.beacon` (+ `--l1.beacon-fallbacks`) instead of `--l1.beacon.ignore`. The URLs contain the API key: server-side env file, never the repository (H3) |
+| L1 RPC limits (Amsterdam) | own geth with `--rpc.gascap 0`, `--rpc.txfeecap 0` (`compose.beacon.yaml`) | the provider's **`eth_estimateGas` must accept more than 60 M gas**: `apply` is one transaction of 55.5 M (6.9). Check before step 3 with a read-only estimate of a 40,000-byte creation (≈ 61.9 M on Amsterdam, `0x6200 9c40 6000 f3` as `data`); an RPC that answers `gas required exceeds: 50000000` cannot run `apply` (publicnode answered both ways, depending on the backend). Also no fee cap below ≈ 0.2 ETH a transaction (55.5 M × the bid) |
 | L1 chain id | 7409 | 11155111 (`EDMA_L1_MODE=fork` already exercises this id; `compose.fork.yaml` drops `--rollup.l1-chain-config`) |
 | role addresses | `.secrets/roles.env` generated with keys | `.secrets/roles.env` written by hand from `.env.example`: the **Safe addresses** (L1 ProxyAdmin owner, SystemConfig owner, Guardian), the **four operational key addresses** (batcher, proposer, challenger, sequencer / unsafe block signer), fee recipient. `L2_PROXY_ADMIN_OWNER_ADDRESS` = the **aliased** L1 Safe |
 | deployer key | from `.secrets/keys.env` | typed at a silent prompt by a human (`load_deployer_key` in `scripts/lib.sh` prompts when no key file exists); funded with Sepolia ETH (H7, H9) |
@@ -505,7 +570,7 @@ The commands of steps 2–7 are otherwise the same.
 
 ## 8. L1 gas (measured)
 
-Local mode, one complete run; read from the L1 with `scripts/gas-report.sh`
+**Pre-Amsterdam** (Sepolia today: section 8.0). Local mode, one complete run; read from the L1 with `scripts/gas-report.sh`
 (`.run/gas-report.json`). ETH columns = gas × price.
 
 | step | L1 tx | gas | largest tx | at 0.001 gwei | at 1 gwei | at 10 gwei | at 50 gwei |
@@ -525,7 +590,8 @@ The largest single transaction is 8.96 M gas, below the 16,777,216 cap of EIP-78
 stand-in enforced.
 
 What it means for the plan's budget (H9: deployer 2.0, batcher 1.0, proposer 0.5, challenger 1.0,
-two test wallets 0.25 each, Safes 0.1 each; about 5.5 ETH):
+two test wallets 0.25 each, Safes 0.1 each; about 5.5 ETH) — **pre-Amsterdam; superseded for the
+deployer and the proposer by 8.0** (deployer ≈ 367 M gas on Sepolia, hold 4.0 ETH; proposer 4.5 ×):
 
 - **Deployer.** 90.5 M gas on an empty L1, **53.3 M gas on Sepolia's state** (fork mode: 13 of the
   29 implementation transactions and one superchain transaction are not needed because the
@@ -553,6 +619,67 @@ mode, now measured (8.2): a quiet chain on calldata spends ≈ 0.007 ETH a day w
 (5.5 ETH ≈ 800 days), on blobs ≈ 0.03 (≈ 190 days at today's median blob fee, 59 at its maximum);
 a heavily used chain ≈ 0.4–2.2 ETH a day on blobs and ≈ 4.7 on calldata.
 
+### 8.0 On Amsterdam (Sepolia since 6 Oct 2026): measured 2 Dec 2026
+
+**The figures above are pre-Amsterdam and do not hold for Sepolia today.** The same steps on the
+post-Gloas L1 of 6.9 (`.run.final-wave9-gloas/gas-report.txt`, `scripts/gas-report.sh`; per-transaction
+list `deployer-txs.txt` from receipts and call traces). ETH = gas × price; "today" = Sepolia read by
+`scripts/sepolia-fees.sh` at 13:03 UTC (blocks 12,255,843–12,256,866: base fee median 8 wei, max
+12; suggested tip 2 wei, p90 0.05 gwei; blob base fee median 5.35 gwei). op-deployer, op-batcher
+and op-proposer bid at least a **1 gwei** tip (op-deployer's first bid here was 1 gwei, later
+ones rose to 5 and 25 gwei on this L1 as in 6.1), so "today" for them is ≈ 1 gwei; the Node
+scripts (EDMA deploy, relayer, keeper) bid the node's suggestion, ≈ 10 wei on Sepolia today.
+
+| step | L1 tx | gas (Amsterdam) | × pre-Amsterdam | largest tx | at 1 gwei | at 10 gwei |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `bootstrap superchain` | 5 | 19,462,834 | 6.7 | 10,404,725 | 0.019 | 0.195 |
+| `bootstrap implementations` | 29 | 555,303,006 | 7.1 | 38,215,705 | 0.555 | 5.553 |
+| `apply` | 1 | 55,029,522 (estimate 55,467,431) | 6.1 | 55,029,522 | 0.055 | 0.550 |
+| **op-deployer total, empty L1** | **35** | **629,795,362** | **7.0** | | **0.630** | **6.298** |
+| **op-deployer on Sepolia's state** (inferred, see below) | **16** | **≈ 367,092,146** | | 55,029,522 | **0.367** | **3.671** |
+| PoVMirror deployment | 1 | 10,183,897 | 7.0 | | 0.010 | 0.102 |
+| L1EDSD deployment (+ 2 role txs) | 3 | 10,176,328 (deploy 10,008,608) | 6.5 | | 0.010 | 0.102 |
+| L1EDMBurnLedger + stand-in EDM | 3 | 6,228,006 (largest 3,242,121) | 6.2 | | 0.006 | 0.062 |
+| ETH deposit L1→L2 | 1 | 634,051 (first: 731,971) | 1.02 | | 0.0006 | 0.006 |
+| prove one withdrawal | 1 | 535,794–565,082 | 1.8–2.0 | | 0.0006 | 0.006 |
+| finalize one withdrawal | 1 | 437,043 (status) – 4,079,203 (16 attestors) | 1.8–4.1 | | 0.0004–0.004 | 0.004–0.041 |
+| keeper: revocation + burn report (prove + finalize each) | 4 | 2,183,133 | 2.0 | 645,214 | 0.0022 | 0.022 |
+| relayer: 5 withdrawals | 10 | 11,911,666 | 2.9 | 4,079,203 | 0.012 | 0.119 |
+| **proposer, one game (dispute game creation)** | 1 | **1,070,444 avg** (largest 1,163,704) | 4.5 | | 0.0011 | 0.011 |
+| batcher, one blob transaction | 1 | **15,000** exec + 131,072 blob gas | 0.71 | | 0.000015 + blob | |
+
+- **Largest single transaction: `apply`, 55.0 M gas** (limit sent 55,467,431). Against Sepolia's
+  200 M block gas limit: fits. Against EIP-7825's 2^24 (16,777,216) per-transaction cap: the
+  transaction is far above it and was accepted — on Amsterdam that cap bounds only *execution* gas,
+  state gas above it is paid from a reservoir (EIP-8037 text; consistent with what we saw: 25 of
+  op-deployer's 35 transactions exceed 2^24). **The binding limit is the RPC's estimate cap
+  (6.9): > 60 M needed.**
+- **Shared implementations on Sepolia — the fork-mode saving still applies, re-checked on Amsterdam.**
+  For every contract op-deployer created here, `eth_getCode` at the same address on Sepolia
+  (publicnode, read-only): **12 implementation contracts (with the `SuperchainConfig` impl) and 7
+  further contracts of `bootstrap implementations` already exist there with identical code** (e.g. `SystemConfig`, `L1StandardBridge`, `MIPS`, `PreimageOracle`,
+  `SuperPermissionedDisputeGame`, `SuperchainConfig` impl). op-deployer skips existing CREATE2
+  addresses (fork mode: 4 + 11 transactions instead of 5 + 29), so on Sepolia the bootstrap needs
+  the 11 implementation transactions whose contracts are missing there (297,863,611 gas here) plus
+  4 superchain transactions (14,199,013, without the `SuperchainConfig` impl) plus `apply`:
+  **≈ 367 M gas**. This is an inference from code presence, not a run against Sepolia. The 11
+  missing ones are the OPCM set (OPCM, utils, migrator, validator, container) and the
+  implementations that carry the rehearsal's short clocks as immutables (`OptimismPortal`,
+  `DelayedWETH`, `AnchorStateRegistry`, three dispute games); with `EDMA_STANDARD_CLOCKS=1` some of
+  those may also exist on Sepolia (not checked).
+- **Deployer budget to hold** (`L1_DEPLOYER`, op-deployer only): 367 M gas × price. At ≈ 1 gwei
+  (today's base fee + op-deployer's minimum tip) **0.37 ETH**; at 10 gwei 3.7 ETH; if op-deployer's
+  bids climb to 25 gwei as they did on this L1, 9.2 ETH. H9's 2.0 ETH covers an effective price up
+  to **5.4 gwei** (3.2 gwei if nothing were shared). **Hold 4.0 ETH** on the deployer (10 gwei with
+  ≈ 10 % margin), watch op-deployer's `gasTipCap` in the log, and stop and top up rather than let it
+  run dry (the bootstrap resumes, 6.1). On this L1 op-deployer actually paid **7.12 ETH** (bids of
+  5–25 gwei on 629.8 M gas).
+- **Other roles at 1 gwei:** EDMA deployer ≈ 28.5 M gas = 0.029 ETH (3 ETH plenty); proposer at one
+  game an hour **25.7 M gas = 0.026 ETH a day** (was 0.0057) — H9's 0.5 ETH lasts ≈ 19 days at 1 gwei;
+  batcher on blobs 15,000 gas a transaction (EIP-2780 lowered the base cost); relayer ≈ 2.4 M gas per
+  message (prove + finalize) on average, 7.0 M for a record with its 16-attestor list; keeper ≈ 1.1 M per delivery.
+- Calldata batches on Amsterdam were not measured (the rehearsal's batcher posts blobs in this mode).
+
 ### 8.1 L1 gas of every relayed message type on op-contracts v9 (measured, wave 8)
 
 From `smoke/message-gas.js` (call traces of the finalize transactions on the L1 stand-in); development
@@ -576,6 +703,26 @@ devnet). The finalize transactions need gas **limits** of 1.0–2.5 M (estimates
 address plus 25 %), far above what they use. The keeper's L1 spend for one revocation and one burn
 report together: 1,109,113 gas by the table above (prove + finalize of both; no resolve needed on
 type 5); the final run's own total for the keeper's four transactions was 1,110,206.
+
+**On Amsterdam (run of 6.9, `smoke/message-gas.js`) four floors no longer cover their target:**
+
+| relayed by | message | target gas | floor | used | prove tx | finalize tx |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| relayer | `PoVMirror.receiveRecord` | 1,443,929 | 450,000 | **320.9 %** | 542,342 | 1,849,423 |
+| relayer | `receiveAttestors`, 1 attestor | 342,348 | 1,200,000 | 28.5 % | 538,094 | 742,911 |
+| relayer | `receiveAttestors`, **16 attestors** | 3,659,803 | 1,200,000 | **305.0 %** | 553,997 | 4,079,203 |
+| relayer | `finalizeBridgeERC20` (100 USDvf → L1EDSD) | 275,802 | 200,000 | **137.9 %** | 537,818 | 676,089 |
+| keeper | `receiveStatus` (REVOKED) | 38,396 | 100,000 | 38.4 % | 565,082 | 437,043 |
+| keeper | `L1EDMBurnLedger.receiveTotalBurned` | 247,525 | 150,000 | **165.0 %** | 535,794 | 645,214 |
+
+All of them were relayed at the first attempt, because the relayer and keeper send gas limits
+from `eth_estimateGas` and the messenger forwards everything it has, not just the floor. But the
+floor is what the L2 sender guarantees to *any* finalizer: under EIP-8037 the new storage slots and
+accounts of these targets are paid as state gas (the targets write fresh slots: 1,530 × 64 per
+slot per the EIP), so a finalization by someone else with just enough gas for the floor would make
+the message fail on L1 (it stays replayable on the `L1CrossDomainMessenger`; the replay path is
+still untested, section 11). That the "target gas" includes the state gas is our reading of the
+trace, not checked against the EIP's accounting in detail. Change needed outside `testnet/` (section 10 item 6).
 
 ### 8.2 Blob vs calldata: what the batcher costs (measured in mode `beacon`, 2 Dec 2026)
 
@@ -715,9 +862,29 @@ rehearsal's hardhat runs use `--network edma-testnet-rehearsal_default` and the 
    measured switch-over (≈ 0.55 MB/day); 2.4's estimate "≈ 0.2 ETH a week if forced onto blobs at
    the median" is now measured (0.16 ETH a week at a 3.54 gwei median, quiet, 150 blocks); 2.4 and
    H9 "neither was measured" / "blobs, which were not measured" are superseded by 8.2; 5.2's
-   archiver note should add that op-node v1.21.0 fetches `/eth/v1/beacon/blobs`; and the plan does
-   not mention that Sepolia runs Gloas/Amsterdam since 6 Oct 2026, with the consequences in 6.9
-   (deployer gas ≈ 5–6 ×, `apply` failing locally).
+   archiver note should add that op-node v1.21.0 fetches `/eth/v1/beacon/blobs`. (The plan's 2.4
+   now has the Gloas warning of 2 Dec; it is superseded by item 5.)
+5. **`docs/EDMA_L2_Testnet_Migration_Plan.md` after the Gloas rehearsal (2 Dec 2026)**: replace the
+   2.4 "Warning (found 2 Dec 2026, not resolved)" paragraph by the resolved finding (6.9 here:
+   cause = the RPC's `eth_estimateGas` cap, not op-deployer; the full rehearsal passed on a
+   post-Gloas L1), H9's deployer line by section 8's Amsterdam figures, and add to 5.x / H3 the
+   provider requirement "`eth_estimateGas` must accept ≥ 60 M gas" (7 here).
+6. **Message gas floors for Amsterdam (`packages/contracts/src`, not changed here)**: measured
+   targets on Amsterdam (8.1) exceed four floors. Suggested (≈ 1.5 × measured, rounded up; needs
+   the owners of those contracts, a redeploy, and the relayer/keeper tests' expectations):
+   `PoVExporter.MIN_RECORD_GAS_LIMIT` 450,000 → **2,200,000**; `MIN_ATTESTORS_GAS_LIMIT` 1,200,000 →
+   **5,500,000** (16 attestors used 3.66 M; it grows with the list: size it for the maximum list
+   length, or make it per-call ≈ 250,000 × attestors + 300,000); `L2EDM.MIN_REPORT_GAS_LIMIT`
+   150,000 → **400,000**; `MIN_STATUS_GAS_LIMIT` 100,000 stays (38 % used). The USDvf bridge-out
+   `minGasLimit` (200,000 in `smoke/smoke-bridge.js` and wherever the bridge UI sets it) →
+   **450,000**. Each new floor makes the L2 sender pay more L2 gas for the message (the L2
+   messenger charges for the floor) — small on L2.
+7. **Relayer / keeper (`script/relay`, `script/keeper`)**: no change needed for this run — both
+   worked unchanged on Amsterdam (op-contracts v9 stays). Their L1 budget rails should use the
+   Amsterdam figures of 8.0 (finalize up to 4.1 M gas; prove ≈ 0.55 M).
+8. **ops**: the L1 RPC provider must allow `eth_estimateGas` / `eth_call` above 60 M gas (7);
+   alerts on the proposer's balance must assume ≈ 0.026 ETH a day at 1 gwei (8.0), 4.5 × the
+   earlier figure.
 4. **BurnReserve sizing**: with the default limits (10,000 USDvf period cap) the minimum buyback is
    156.25 USDvf; one trade order's fees (2.5 USDvf to the reserve) are far below it, so the smoke test
    tops the reserve up from the supplier's USDvf. Launch: choose limits that fit the expected fees.
@@ -729,13 +896,18 @@ rehearsal's hardhat runs use `--network edma-testnet-rehearsal_default` and the 
 - [x] **Blobs** on a real L1 with a beacon node (mode `beacon`, 6.9 / 8.2): type-3 batches, derivation
       through the beacon API, a replica syncing from L1 alone, cost measured, beacon outage and an
       unfunded batcher.
-- [ ] **op-deployer v0.9.0 on Sepolia as it is since 6 Oct 2026 (Gloas/Amsterdam)**: `apply` failed
-      on a local Amsterdam L1 and the bootstrap used ≈ 5.5 × the gas (6.9); op-node and op-batcher
-      not run against a post-Gloas L1.
+- [x] **The whole launch on a Gloas/Amsterdam L1** (6.9, 2 Dec 2026): bootstrap, `apply` (once the
+      RPC's 50 M estimate cap was lifted), op-node deriving from post-Gloas blocks and blobs, batcher,
+      proposer, EDMA deployment, smoke test with relayer and keeper, replica from L1 alone.
+- [ ] Against **Sepolia's** Amsterdam: the provider's estimate cap (> 60 M needed; publicnode
+      inconsistent), the inferred 367 M gas of op-deployer on Sepolia's state, anvil's Amsterdam
+      (`--hardfork amsterdam`) differs from Sepolia by 301,302 gas on a 24 KB creation; the L1 gas
+      limit of the local L1 drifts (6.9); calldata batches on Amsterdam not measured; message
+      floors below their Amsterdam targets (8.1) — a finalization at the floor not tried.
 - [ ] Still open on blobs: the `auto` switch at real Sepolia prices (locally blobs always cost 1 wei),
       expired blobs and a blob archiver (retention was 4,096 epochs, nothing expired), the
-      provider's beacon API (rate limits, `/eth/v1/beacon/blobs` support), Sepolia's Gloas/Amsterdam
-      fork on the L1 (not scheduled locally, 6.9).
+      provider's beacon API (rate limits, `/eth/v1/beacon/blobs` support; after Gloas `blob_sidecars`
+      no longer serves blobs, 6.9).
 - [ ] The standard withdrawal clocks (7 d / 3.5 d). The export path was finalized with 12 s / 6 s.
 - [ ] Safes as L1 owners (EOAs here), the aliased L2 ProxyAdmin owner acting through a deposit,
       any transaction signed by owners in a Safe interface, hardware wallets.
@@ -777,4 +949,5 @@ on 127.0.0.1, own names, no devnet port), chain id 7410, a non-zero admin delay,
 intent, that the role addresses are set and distinct, that no committed file holds key material,
 and the registry entries; when a run exists it also checks the generated `roles.env`,
 `intent.toml`, `rollup.json` and `genesis.json`. Its self-test breaks a copy of this directory in
-21 ways and requires each to be detected (seven of them on `compose.beacon.yaml` and its pins).
+25 ways and requires each to be detected (seven of them on `compose.beacon.yaml` and its pins,
+four on the Gloas/Amsterdam settings: geth's estimate cap, the fork wait, the Gloas blob reader).
