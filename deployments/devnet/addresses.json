@@ -2,7 +2,7 @@
   "chainId": 741,
   "network": "edma_devnet",
   "deployer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
-  "deployedAt": "2026-12-02T09:12:22.000Z",
+  "deployedAt": "2026-12-02T14:51:15.000Z",
   "blockNumber": 165,
   "contracts": {
     "PoVRegistry": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
@@ -345,16 +345,17 @@
       "deployedHere": true,
       "l2Deployer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
       "l1Deployer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
-      "l2DeployTx": "0x9055c21355a84ed5b5296b0b413241af58cfad3a217b131b8fc2170bbe71132d",
-      "l2DeployBlock": 89,
-      "ledgerDeployTx": "0x0a8ce1f2187b82256c2121834d2e7d78b988d3617118b69f694ab6442304eef7",
-      "ledgerSetL2TokenTx": "0xb1ac8563b56b95f7613877769a8b74d50f21ac25a19a48ce38cf732551b859cf",
-      "standInDeployTx": "0xd8a73765fefb30040f8aae9dfa26d7953526f018d9d6440fcc3271e6b183120d"
+      "l2DeployTx": "0x2132cc80da5f9624bc4d22707432bc98f5b09699a394b50fbb97fbe200cb0b98",
+      "l2DeployBlock": 91,
+      "ledgerDeployTx": "0x697168618563c7576467fbd6dc30b383be52f7fd1c29a0afeaff2075c1c93c3f",
+      "ledgerSetL2TokenTx": "0xf45bc3f5d879b98c0942b43323189cd5a90e784583e2f4e05dc97236b8f1b624",
+      "standInDeployTx": "0x566c92fca177ec6d3de05f585789275ca617f4c155521b17b2dbe30834187659"
     },
     "gasLimits": {
-      "bridgeMessage": 200000,
-      "burnReport": 150000,
-      "minBurnReport": 150000,
+      "bridgeMessage": 450000,
+      "depositMessage": 200000,
+      "burnReport": 400000,
+      "minBurnReport": 400000,
       "maxBurnReport": 1000000
     }
   }
