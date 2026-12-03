@@ -672,11 +672,11 @@ class EnergyClient extends base_1.ContractClient {
     // ─── Certificate owner ──────────────────────────────────────────────────────
     /** Owner or approved: retire a certificate for good (it can no longer be transferred). */
     async retireCertificate(tokenId, retirementRef) {
-        return (0, base_1.sendTx)(this.certificate, "EnergyCertificate", "retire", [tokenId, retirementRef], this.book);
+        return (0, base_1.sendTx)(this.certificate, "EnergyCertificate", "retire", [tokenId, retirementRef], this.book, this.writeState);
     }
     /** Owner or approved: transfer a certificate (reverts for a retired one). */
     async transferCertificate(from, to, tokenId) {
-        return (0, base_1.sendTx)(this.certificate, "EnergyCertificate", "transferFrom", [from, to, tokenId], this.book);
+        return (0, base_1.sendTx)(this.certificate, "EnergyCertificate", "transferFrom", [from, to, tokenId], this.book, this.writeState);
     }
     // ─── Internal ───────────────────────────────────────────────────────────────
     sendMeterWindow(window, prevEntryId, povHash, attestations) {

@@ -10,6 +10,7 @@
 // Nothing in this file has a default consumer: it must always be given.
 
 import { ethers } from "ethers";
+import { contractOf } from "./base";
 import type { Attestation, Claim, Hex, SignedAttestation } from "./types";
 
 export const POV_DOMAIN_NAME = "EDMA PoV";
@@ -154,9 +155,18 @@ export interface AttestOptions {
   issuedAt: number;
   /** unix seconds; give this or `ttlSeconds`. */
   expiresAt?: number;
-  /** validity after `issuedAt` in seconds (default 3600) when `expiresAt` is not given. */
+  /**
+   * validity after `issuedAt` in seconds, when `expiresAt` is not given. Default (SDK 0.7.0):
+   * min(3600, the schema's `maxAgeSeconds`), the schema read from the gate's registry through
+   * the signer's provider; 3600 when it cannot be read (no provider, unknown schema, read error).
+   * The gate refuses an attestation older than `maxAgeSeconds` whatever its `expiresAt` says, so
+   * a longer window would only be misleading.
+   */
   ttlSeconds?: number;
 }
+
+/** The validity window `AttestorSigner.attest` uses when neither `expiresAt` nor `ttlSeconds` is given and the schema cannot be read (or allows more). */
+export const DEFAULT_ATTESTATION_TTL_SECONDS = 3600;
 
 /**
  * Signs attestations with one attestor key, for one gate on one chain and ONE consumer.
@@ -177,6 +187,25 @@ export class AttestorSigner {
     this.consumer = requireConsumer(consumer, "AttestorSigner");
   }
 
+  /**
+   * The validity window `attest` gives when none is asked for: min(3600, `maxAgeSeconds` of the
+   * claim's schema), read from the gate's registry through the signer's provider. 3600
+   * (`DEFAULT_ATTESTATION_TTL_SECONDS`) when the schema cannot be read: no provider, a schema
+   * that does not exist (max age 0), or a failed read.
+   */
+  async defaultTtlSeconds(claim: Pick<Claim, "appId" | "schemaId">): Promise<number> {
+    const provider = this.signer.provider;
+    if (!provider) return DEFAULT_ATTESTATION_TTL_SECONDS;
+    try {
+      const gate = contractOf("PoVGate", this.gateAddress, provider);
+      const registry = contractOf("PoVRegistry", await gate.registry(), provider);
+      const maxAge = Number((await registry.getSchema(claim.appId, claim.schemaId)).maxAgeSeconds);
+      return maxAge > 0 ? Math.min(DEFAULT_ATTESTATION_TTL_SECONDS, maxAge) : DEFAULT_ATTESTATION_TTL_SECONDS;
+    } catch {
+      return DEFAULT_ATTESTATION_TTL_SECONDS;
+    }
+  }
+
   /** The gate's EIP-712 domain this signer signs in. */
   domain(): ethers.TypedDataDomain {
     return povDomain(this.chainId, this.gateAddress);
@@ -195,7 +224,9 @@ export class AttestorSigner {
    */
   async attest(claim: Claim, role: Hex, options: AttestOptions): Promise<SignedAttestation> {
     const issuedAt = options.issuedAt;
-    const expiresAt = options.expiresAt ?? issuedAt + (options.ttlSeconds ?? 3600);
+    const ttl =
+      options.expiresAt !== undefined ? 0 : options.ttlSeconds ?? (await this.defaultTtlSeconds(claim));
+    const expiresAt = options.expiresAt ?? issuedAt + ttl;
     if (!Number.isSafeInteger(issuedAt) || !Number.isSafeInteger(expiresAt) || issuedAt < 0) {
       throw new Error("AttestorSigner.attest: issuedAt and expiresAt must be unix seconds");
     }

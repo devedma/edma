@@ -14,6 +14,7 @@ const {
   povHashOf,
   recordHashOf,
   recoverAttestor,
+  scanLogs,
   uniquenessKeyOf,
 } = require("@edma/sdk");
 
@@ -26,7 +27,8 @@ const {
  */
 async function attestationsOf(provider, gateAddress, record, fromBlock = 0) {
   const topic = interfaceOf("PoVGate").getEvent("ClaimPassed").topicHash;
-  const [log] = await provider.getLogs({ address: gateAddress, topics: [topic, null, null, record.recordId], fromBlock, toBlock: "latest" });
+  // paginated eth_getLogs (5 000 blocks per call by default; a chunk the node refuses is halved)
+  const [log] = await scanLogs(provider, { address: gateAddress, topics: [topic, null, null, record.recordId] }, { fromBlock });
   if (!log) return null;
   const tx = await provider.getTransaction(log.transactionHash);
   for (const name of ["TradeSettlement", "EnergyApplication", "PoVGate"]) {

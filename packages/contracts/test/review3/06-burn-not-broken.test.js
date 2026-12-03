@@ -129,6 +129,35 @@ describe("ROUND 3 — attempted, not broken: BurnReserve x L2EDM and the burn le
     });
   }
 
+  it("L1EDMBurnLedger: escrowedNotBurned and effectiveTotalSupply saturate at zero if the escrow or the supply ever fell below burnedOnL2 (only possible after a bridge upgrade; D-31)", async function () {
+    const f = await deployBridgeFixture();
+    const GASL = await f.l2Edm.MIN_REPORT_GAS_LIMIT();
+    await f.fundEdmOnL2(f.alice, e(1000));
+    await f.l2Edm.connect(f.alice)["burn(uint256)"](e(400));
+    await f.l2Edm.reportBurned(GASL);
+    await f.relayToL1((await f.l2Messenger.sentCount()) - 1n);
+    expect(await f.ledger.burnedOnL2()).to.equal(e(400));
+    expect(await f.ledger.escrowedNotBurned()).to.equal(e(600));
+    const coder = ethers.AbiCoder.defaultAbiCoder();
+    // MockStandardBridge.deposits is slot 0: deposits[EDM][L2EDM]. Pretend an upgraded bridge released
+    // burned EDM: the escrow falls to 100 < burnedOnL2 = 400.
+    const inner = ethers.keccak256(coder.encode(["address", "uint256"], [f.addr.l1Edm, 0]));
+    const slot = ethers.keccak256(coder.encode(["address", "bytes32"], [f.addr.l2Edm, inner]));
+    const bridgeAddr = await f.ledger.BRIDGE();
+    await ethers.provider.send("hardhat_setStorageAt", [bridgeAddr, slot, ethers.toBeHex(e(100), 32)]);
+    expect(await f.ledger.escrowed()).to.equal(e(100));
+    expect(await f.ledger.escrowedNotBurned()).to.equal(0n);
+    // Exactly equal is zero too.
+    await ethers.provider.send("hardhat_setStorageAt", [bridgeAddr, slot, ethers.toBeHex(e(400), 32)]);
+    expect(await f.ledger.escrowedNotBurned()).to.equal(0n);
+    // OpenZeppelin ERC20 keeps _totalSupply in slot 2: Ethereum's supply below burnedOnL2.
+    await ethers.provider.send("hardhat_setStorageAt", [f.addr.l1Edm, ethers.toBeHex(2, 32), ethers.toBeHex(e(399), 32)]);
+    expect(await f.l1Edm.totalSupply()).to.equal(e(399));
+    expect(await f.ledger.effectiveTotalSupply()).to.equal(0n);
+    await ethers.provider.send("hardhat_setStorageAt", [f.addr.l1Edm, ethers.toBeHex(2, 32), ethers.toBeHex(e(401), 32)]);
+    expect(await f.ledger.effectiveTotalSupply()).to.equal(e(1));
+  });
+
   it("L1EDMBurnLedger: a report relayed after every other EDM was withdrawn equals the escrow exactly; later reports heal an undelivered one; escrowedNotBurned and effectiveTotalSupply never underflow; totalBurned <= bridged in − bridged out", async function () {
     const f = await deployBridgeFixture();
     const GASL = await f.l2Edm.MIN_REPORT_GAS_LIMIT();

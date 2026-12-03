@@ -70,8 +70,17 @@ By hand, step by step (the fallback, and what the plan does):
    paused. Revoking a genuine record is harmful: its fact stays spent **for ever** (the One-Claim
    key is not freed, a re-attestation gets `FAIL_DUPLICATE`; drill: "a revoked record's fact can
    never be verified again"). Revoke only what you believe is false.
-6. **Hold the money that has not moved yet.** For funded orders whose pending milestones the
-   key could still have touched: operator `TradeSettlement.setFrozen(<orderId>, <milestoneId>, true, "INC-<n>")`.
+6. **Hold the money that has not moved yet.** A revocation does **not** reach
+   `TradeSettlement` (decision D-31; the contracts are deliberately not coupled): the tranche of
+   a milestone settled on a revoked record stays paid, and the **other, open milestones of the
+   same order stay settleable** by anyone who brings a PASS for them. List them with
+   `script/ops/run.sh revoked-settlements` (every open milestone, not frozen, of an order with a
+   settled milestone on a REVOKED record is a finding; `weekly-checks` repeats it, item 6b).
+   Decide per order and freeze what must wait: operator
+   `TradeSettlement.setFrozen(<orderId>, <milestoneId>, true, "INC-<n>")`, or all of them at once
+   with `script/ops/run.sh --out /tmp/ops revoked-settlements -- --freeze-plan --incident INC-<n> --safe-batch /out/freeze.json`.
+   Also freeze funded orders whose pending milestones the key could still touch. Cancel
+   (`TradeSettlement.cancelMilestone` / `TradeSettlement.cancelOrder`) only after a refund decision.
    Unfreeze after step 8.
 7. **Carry the revocations to Ethereum.** Anyone may call
    `PoVExporter.exportStatus(<recordId>, <minGasLimit ≥ PoVExporter.MIN_STATUS_GAS_LIMIT()>)` for

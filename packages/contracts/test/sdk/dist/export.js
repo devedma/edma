@@ -9,6 +9,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.MirrorClient = exports.ExporterClient = void 0;
 const base_1 = require("./base");
+const events_1 = require("./events");
 const deployment_1 = require("./deployment");
 const convert_1 = require("./convert");
 const decode_1 = require("./decode");
@@ -17,9 +18,16 @@ class ExporterClient extends base_1.ContractClient {
     constructor(address, runner) {
         super("PoVExporter", address, runner);
     }
-    /** From the address file: `contracts.PoVExporter` (else `export.exporter`); `runner` is on L2. */
+    /**
+     * From the address file: `contracts.PoVExporter` (else `export.exporter`); `runner` is on L2.
+     * Log scans (`exportedRecords`, `staleRecords`, `exportStaleStatuses`) then start by default at
+     * the file's `blockNumber` (no record can be exported before the deployment finished).
+     */
     static fromDeployment(deployment, runner) {
-        return new ExporterClient((0, deployment_1.deploymentAddress)(deployment, ["contracts.PoVExporter", "export.exporter"], "the PoV exporter"), runner);
+        const client = new ExporterClient((0, deployment_1.deploymentAddress)(deployment, ["contracts.PoVExporter", "export.exporter"], "the PoV exporter"), runner);
+        if (typeof deployment.blockNumber === "number")
+            client.deploymentBlock = deployment.blockNumber;
+        return client;
     }
     // ─── Reads ──────────────────────────────────────────────────────────────────
     /** The PoVMirror on L1; zero until `setMirror`. */
@@ -89,14 +97,17 @@ class ExporterClient extends base_1.ContractClient {
     }
     /**
      * Ids of the records exported between `fromBlock` and `toBlock`, each once, in the order of
-     * their first export: read from the exporter's `RecordExported` events.
+     * their first export: read from the exporter's `RecordExported` events, in chunks of
+     * `chunkSize` blocks (default DEFAULT_LOG_CHUNK_SIZE; a chunk the node refuses is halved).
+     * `fromBlock` defaults to `deploymentBlock` (set by `fromDeployment`), else 0; `toBlock` to
+     * "latest". Either `(fromBlock, toBlock)` or one `LogRange` object.
      */
-    async exportedRecords(fromBlock = 0, toBlock = "latest") {
+    async exportedRecords(fromBlock, toBlock) {
         const provider = this.runner.provider;
         if (!provider)
             throw new Error("the runner has no provider");
         const topic = this.contract.interface.getEvent("RecordExported").topicHash;
-        const logs = await provider.getLogs({ address: this.address, topics: [topic], fromBlock, toBlock });
+        const logs = await (0, events_1.scanLogs)(provider, { address: this.address, topics: [topic] }, (0, events_1.rangeOf)(fromBlock, toBlock, this.deploymentBlock));
         const seen = new Set();
         const ids = [];
         for (const log of logs) {
@@ -110,12 +121,12 @@ class ExporterClient extends base_1.ContractClient {
     }
     /**
      * For a keeper: the exported records whose revocation has not been sent to L1 yet. Every
-     * record with a `RecordExported` event between `fromBlock` (default 0: give the exporter's
-     * deployment block on a long chain) and `toBlock` is asked `isStatusStale`; the stale ones are
-     * returned with the status last sent and the number of messages so far. Call `exportStatus`
-     * for each (see `exportStaleStatuses`).
+     * record with a `RecordExported` event in the range (as `exportedRecords`: default from the
+     * deployment block, paginated) is asked `isStatusStale`; the stale ones are returned with the
+     * status last sent and the number of messages so far. Call `exportStatus` for each (see
+     * `exportStaleStatuses`).
      */
-    async staleRecords(fromBlock = 0, toBlock = "latest") {
+    async staleRecords(fromBlock, toBlock) {
         const ids = await this.exportedRecords(fromBlock, toBlock);
         const stale = await Promise.all(ids.map((id) => this.isStatusStale(id)));
         const out = [];
@@ -134,11 +145,13 @@ class ExporterClient extends base_1.ContractClient {
     /**
      * Keeper: send the current status of every stale record found by `staleRecords` (one
      * `exportStatus` transaction each, in order). Returns the results; stops at the first revert.
+     * Either `(fromBlock, toBlock, minGasLimit)` or `({ fromBlock, toBlock, chunkSize, minGasLimit })`.
      */
-    async exportStaleStatuses(fromBlock = 0, toBlock = "latest", minGasLimit) {
+    async exportStaleStatuses(fromBlock, toBlock, minGasLimit) {
+        const gas = fromBlock !== null && typeof fromBlock === "object" ? fromBlock.minGasLimit ?? minGasLimit : minGasLimit;
         const results = [];
         for (const record of await this.staleRecords(fromBlock, toBlock)) {
-            results.push(await this.exportStatus(record.recordId, minGasLimit));
+            results.push(await this.exportStatus(record.recordId, gas));
         }
         return results;
     }
@@ -269,13 +282,18 @@ class MirrorClient extends base_1.ContractClient {
      *                   record of the subject with the same top `verifiedAt` is also stored VALID
      *                   (at most one of them is VALID on L2). The only REVOKED that can turn
      *                   VALID again, once the other revocations are delivered.
+     * `blockTag` (default "latest") is a block number (number, bigint, decimal or hex string) or
+     * "latest", "safe", "finalized", "pending"; a named tag is resolved to its number first, and
+     * the three values are read at that number (returned as `blockNumber`; for "pending" they are
+     * read at the tag, and `blockNumber` is the pending block's number).
      */
     async statusDetail(recordId, blockTag) {
         const provider = this.runner.provider;
         if (!provider)
             throw new Error("the runner has no provider");
-        const blockNumber = blockTag === undefined ? await provider.getBlockNumber() : Number(blockTag);
-        const at = { blockTag: blockNumber };
+        const blockNumber = await (0, base_1.resolveBlockNumber)(provider, blockTag ?? "latest");
+        // "pending" has no number a node accepts for eth_call yet: read at the tag itself.
+        const at = { blockTag: blockTag === "pending" ? "pending" : blockNumber };
         const [status, storedStatus, superseded] = await Promise.all([
             this.view("statusOf", recordId, at),
             this.view("storedStatusOf", recordId, at),

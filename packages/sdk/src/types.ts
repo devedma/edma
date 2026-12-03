@@ -404,6 +404,11 @@ export interface DecodedError {
 export interface TxResult {
   txHash: Hex;
   blockNumber: number;
+  /**
+   * hash of the block the transaction was mined in (SDK 0.7.0): on an OP Stack chain that block
+   * is first only in the unsafe head; `waitForFinality(provider, result, "safe")` checks it
+   */
+  blockHash: Hex;
   /** every log of the transaction that belongs to an EDMA contract, decoded, in log order */
   events: DecodedEvent[];
 }

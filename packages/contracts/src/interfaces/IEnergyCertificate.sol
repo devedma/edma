@@ -76,7 +76,7 @@ interface IEnergyCertificate {
         bytes32 programmeType;        // optional, e.g. keccak256("REC"); zero = none.
                                       // GRO: attested. CLE: declared at mint, attested once a
                                       // serial is bound (bindRecordId != 0).
-        bytes32 registryId;           // external registry, e.g. keccak256("VERRA"); zero = none (unbound CLE)
+        bytes32 registryId;           // external registry, e.g. keccak256("registry.VERRA"); zero = none (unbound CLE)
         string serial;                // serial in that registry; empty exactly when registryId is zero
         bytes32 recordId;             // PoV record that authorised the issue (GRO); zero for CLE
         bytes32 bindRecordId;         // PoV record that bound the serial (bound CLE); zero otherwise
@@ -178,8 +178,9 @@ interface IEnergyCertificate {
     /// @notice Attach a registry serial to an existing CLE certificate. Once per certificate.
     /// @dev Reverts unless: caller is the application; the token exists, is a CLE, has no serial
     ///      yet and is not retired; registryId and bindRecordId are non-zero; the serial is
-    ///      1..MAX_SERIAL_LENGTH bytes and canonical; the (registryId, serial) pair is unused by any
-    ///      certificate of either family. The contract does not look at the PoV gate: the
+    ///      1..MAX_SERIAL_LENGTH bytes and canonical; it fits the registry's format as the
+    ///      application reports it (`SerialFormatMismatch`); the (registryId, serial) pair is unused
+    ///      by any certificate of either family. The contract does not look at the PoV gate: the
     ///      application is trusted to pass the record id of a PASS it has just obtained.
     function bindSerial(uint256 tokenId, bytes32 registryId, string calldata serial, bytes32 bindRecordId)
         external;

@@ -215,12 +215,12 @@ class BurnReserveClient extends base_1.ContractClient {
     /** The caller approves the reserve to pull `amount` EDM (needed before `closeBuyback`). */
     async approveEdm(amount) {
         const { edm } = await this.tokenContracts();
-        return (0, base_1.sendTx)(edm, "EDM", "approve", [this.address, amount], this.book);
+        return (0, base_1.sendTx)(edm, "EDM", "approve", [this.address, amount], this.book, this.writeState);
     }
     /** The caller approves the reserve to pull `amount` USDvf (needed before `cancelBuyback`). */
     async approveEdsd(amount) {
         const { edsd } = await this.tokenContracts();
-        return (0, base_1.sendTx)(edsd, "EDSD", "approve", [this.address, amount], this.book);
+        return (0, base_1.sendTx)(edsd, "EDSD", "approve", [this.address, amount], this.book, this.writeState);
     }
     /**
      * OPERATOR_ROLE: burn the EDM bought with an OPEN buyback's USDvf and mark it CLOSED. The

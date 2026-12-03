@@ -10,7 +10,7 @@
 // for that consumer only: through any other consumer the gate answers FAIL_SIG / E_SIG_INVALID.
 // Nothing in this file has a default consumer: it must always be given.
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.AttestorSigner = exports.ATTESTATION_TYPES = exports.ATTESTATION_TYPEHASH = exports.ATTESTATION_TYPE = exports.POV_DOMAIN_VERSION = exports.POV_DOMAIN_NAME = void 0;
+exports.AttestorSigner = exports.DEFAULT_ATTESTATION_TTL_SECONDS = exports.ATTESTATION_TYPES = exports.ATTESTATION_TYPEHASH = exports.ATTESTATION_TYPE = exports.POV_DOMAIN_VERSION = exports.POV_DOMAIN_NAME = void 0;
 exports.povDomain = povDomain;
 exports.domainSeparator = domainSeparator;
 exports.requireConsumer = requireConsumer;
@@ -18,6 +18,7 @@ exports.attestationDigest = attestationDigest;
 exports.recoverAttestor = recoverAttestor;
 exports.isSignedFor = isSignedFor;
 const ethers_1 = require("ethers");
+const base_1 = require("./base");
 exports.POV_DOMAIN_NAME = "EDMA PoV";
 exports.POV_DOMAIN_VERSION = "1";
 /** The type string behind `PoVGate.ATTESTATION_TYPEHASH` (no spaces after commas). */
@@ -109,6 +110,8 @@ function isSignedFor(chainId, gateAddress, claim, consumer, attestation) {
         return false;
     }
 }
+/** The validity window `AttestorSigner.attest` uses when neither `expiresAt` nor `ttlSeconds` is given and the schema cannot be read (or allows more). */
+exports.DEFAULT_ATTESTATION_TTL_SECONDS = 3600;
 /**
  * Signs attestations with one attestor key, for one gate on one chain and ONE consumer.
  * The consumer is mandatory: `EdmaClient.attestorSigner` and `EnergyClient.attestorSigner`
@@ -120,6 +123,26 @@ class AttestorSigner {
         this.chainId = BigInt(chainId);
         this.gateAddress = ethers_1.ethers.getAddress(gateAddress);
         this.consumer = requireConsumer(consumer, "AttestorSigner");
+    }
+    /**
+     * The validity window `attest` gives when none is asked for: min(3600, `maxAgeSeconds` of the
+     * claim's schema), read from the gate's registry through the signer's provider. 3600
+     * (`DEFAULT_ATTESTATION_TTL_SECONDS`) when the schema cannot be read: no provider, a schema
+     * that does not exist (max age 0), or a failed read.
+     */
+    async defaultTtlSeconds(claim) {
+        const provider = this.signer.provider;
+        if (!provider)
+            return exports.DEFAULT_ATTESTATION_TTL_SECONDS;
+        try {
+            const gate = (0, base_1.contractOf)("PoVGate", this.gateAddress, provider);
+            const registry = (0, base_1.contractOf)("PoVRegistry", await gate.registry(), provider);
+            const maxAge = Number((await registry.getSchema(claim.appId, claim.schemaId)).maxAgeSeconds);
+            return maxAge > 0 ? Math.min(exports.DEFAULT_ATTESTATION_TTL_SECONDS, maxAge) : exports.DEFAULT_ATTESTATION_TTL_SECONDS;
+        }
+        catch {
+            return exports.DEFAULT_ATTESTATION_TTL_SECONDS;
+        }
     }
     /** The gate's EIP-712 domain this signer signs in. */
     domain() {
@@ -137,7 +160,8 @@ class AttestorSigner {
      */
     async attest(claim, role, options) {
         const issuedAt = options.issuedAt;
-        const expiresAt = options.expiresAt ?? issuedAt + (options.ttlSeconds ?? 3600);
+        const ttl = options.expiresAt !== undefined ? 0 : options.ttlSeconds ?? (await this.defaultTtlSeconds(claim));
+        const expiresAt = options.expiresAt ?? issuedAt + ttl;
         if (!Number.isSafeInteger(issuedAt) || !Number.isSafeInteger(expiresAt) || issuedAt < 0) {
             throw new Error("AttestorSigner.attest: issuedAt and expiresAt must be unix seconds");
         }

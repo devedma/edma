@@ -323,13 +323,13 @@ export class BurnReserveClient extends ContractClient {
   /** The caller approves the reserve to pull `amount` EDM (needed before `closeBuyback`). */
   async approveEdm(amount: bigint): Promise<TxResult> {
     const { edm } = await this.tokenContracts();
-    return sendTx(edm, "EDM", "approve", [this.address, amount], this.book);
+    return sendTx(edm, "EDM", "approve", [this.address, amount], this.book, this.writeState);
   }
 
   /** The caller approves the reserve to pull `amount` USDvf (needed before `cancelBuyback`). */
   async approveEdsd(amount: bigint): Promise<TxResult> {
     const { edsd } = await this.tokenContracts();
-    return sendTx(edsd, "EDSD", "approve", [this.address, amount], this.book);
+    return sendTx(edsd, "EDSD", "approve", [this.address, amount], this.book, this.writeState);
   }
 
   /**

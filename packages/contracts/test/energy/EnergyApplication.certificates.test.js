@@ -732,6 +732,21 @@ describe("EnergyApplication — certificates", function () {
       await expect(submitCarbon(f, other, await carbonEvidence(f, other))).to.be.revertedWithCustomError(f.app, "SerialAlreadyUsed");
     });
 
+    it("a GRO's programme type is attested, deliberately not checked against the energy-programme allow-list (spec §8.3, D-31)", async function () {
+      const f = await loadFixture(deployFixture);
+      const p = carbonParams(f); // attested as VCU, a carbon programme
+      // VCU is not (and must not need to be) an allowed ENERGY programme: that list is for CLE labels.
+      expect(await f.app.energyProgrammeAllowed(PROG_VCU)).to.equal(false);
+      await expect(submitCarbon(f, p, await carbonEvidence(f, p))).to.emit(f.app, "CarbonCertificateIssued");
+      expect((await f.certificate.getCertificate(1)).programmeType).to.equal(PROG_VCU);
+      // Withdrawing an energy programme from the list does not affect a GRO labelled with it either:
+      // whatever the attestors signed is what the certificate carries.
+      const q = { ...p, serial: p.serial.slice(0, -1) + "1", programmeType: PROG_REC };
+      await f.app.connect(f.energyAdmin).setEnergyProgramme(PROG_REC, false);
+      await expect(submitCarbon(f, q, await carbonEvidence(f, q))).to.emit(f.app, "CarbonCertificateIssued");
+      expect((await f.certificate.getCertificate(2)).programmeType).to.equal(PROG_REC);
+    });
+
     it("stale attestations, a suspended attestor and a deactivated schema are rejected", async function () {
       const f = await loadFixture(deployFixture);
       const p = carbonParams(f);

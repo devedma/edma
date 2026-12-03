@@ -48,19 +48,8 @@ async function hasCode(runner, address) {
     return (await provider.getCode(address)) !== "0x";
 }
 /** Send through a contract, wait, decode the events, and also return the receipt's logs. */
-async function send(contract, label, method, args, book) {
-    let tx;
-    let receipt;
-    try {
-        tx = await contract.getFunction(method).send(...args);
-        receipt = await tx.wait();
-    }
-    catch (error) {
-        throw (0, base_1.wrapError)(`${label}.${method}`, error);
-    }
-    if (!receipt || receipt.status !== 1)
-        throw new Error(`${label}.${method}: transaction ${tx.hash} failed`);
-    return { txHash: tx.hash, blockNumber: receipt.blockNumber, events: (0, decode_1.decodeLogs)(receipt.logs, book), logs: receipt.logs };
+function send(contract, label, method, args, book, write) {
+    return (0, base_1.sendTxWithLogs)(contract, label, method, args, book, write);
 }
 /**
  * USDvf between EDMA L2 and Ethereum through the canonical StandardBridge.
@@ -82,6 +71,14 @@ async function send(contract, label, method, args, book) {
  * `EdsdNotBridgedError` instead of building a client.
  */
 class EdsdBridgeClient {
+    /**
+     * A copy of this client whose transactions (on either chain) use `options`: nonce, gas,
+     * fees, confirmations, finality (see `WriteOptions`). A `nonce` is used by the first
+     * transaction and counted up by each one after it (an approve and a bridge call are two).
+     */
+    withTxOptions(options) {
+        return (0, base_1.cloneWithWriteState)(this, (0, base_1.writeStateOf)(this.writeState, options));
+    }
     constructor(addresses, runners) {
         this.book = {};
         this.addresses = {
@@ -241,16 +238,16 @@ class EdsdBridgeClient {
         let approveTxHash = null;
         const allowance = await (0, base_1.callView)(edsd, "EDSD", "allowance", [from, this.addresses.l2Bridge]);
         if (allowance < amount) {
-            approveTxHash = (await send(edsd, "EDSD", "approve", [this.addresses.l2Bridge, amount], this.book)).txHash;
+            approveTxHash = (await send(edsd, "EDSD", "approve", [this.addresses.l2Bridge, amount], this.book, this.writeState)).txHash;
         }
         const gas = options.minGasLimit ?? opstack_1.DEFAULT_BRIDGE_GAS_LIMIT;
         const extra = options.extraData ?? "0x";
         const bridge = this.l2Bridge();
         const to = options.to !== undefined ? ethers_1.ethers.getAddress(options.to) : from;
         const tx = options.to === undefined
-            ? await send(bridge, "L2StandardBridge", "bridgeERC20", [this.addresses.edsd, this.addresses.l1Edsd, amount, gas, extra], this.book)
-            : await send(bridge, "L2StandardBridge", "bridgeERC20To", [this.addresses.edsd, this.addresses.l1Edsd, to, amount, gas, extra], this.book);
-        return { txHash: tx.txHash, blockNumber: tx.blockNumber, events: tx.events, approveTxHash, from, to, amount, withdrawals: (0, opstack_1.parseWithdrawals)(tx) };
+            ? await send(bridge, "L2StandardBridge", "bridgeERC20", [this.addresses.edsd, this.addresses.l1Edsd, amount, gas, extra], this.book, this.writeState)
+            : await send(bridge, "L2StandardBridge", "bridgeERC20To", [this.addresses.edsd, this.addresses.l1Edsd, to, amount, gas, extra], this.book, this.writeState);
+        return { txHash: tx.txHash, blockNumber: tx.blockNumber, blockHash: tx.blockHash, events: tx.events, approveTxHash, from, to, amount, withdrawals: (0, opstack_1.parseWithdrawals)(tx) };
     }
     // ─── L1 → L2 ────────────────────────────────────────────────────────────────
     /** Would `bridgeToL2(amount, options)` be accepted and arrive? `from` defaults to the L1 signer. */
@@ -311,9 +308,9 @@ class EdsdBridgeClient {
         const bridge = await this.l1Bridge();
         const to = options.to !== undefined ? ethers_1.ethers.getAddress(options.to) : from;
         const tx = options.to === undefined
-            ? await send(bridge, "L1StandardBridge", "bridgeERC20", [this.addresses.l1Edsd, this.addresses.edsd, amount, gas, extra], this.book)
-            : await send(bridge, "L1StandardBridge", "bridgeERC20To", [this.addresses.l1Edsd, this.addresses.edsd, to, amount, gas, extra], this.book);
-        return { txHash: tx.txHash, blockNumber: tx.blockNumber, events: tx.events, approveTxHash: null, from, to, amount, withdrawals: [] };
+            ? await send(bridge, "L1StandardBridge", "bridgeERC20", [this.addresses.l1Edsd, this.addresses.edsd, amount, gas, extra], this.book, this.writeState)
+            : await send(bridge, "L1StandardBridge", "bridgeERC20To", [this.addresses.l1Edsd, this.addresses.edsd, to, amount, gas, extra], this.book, this.writeState);
+        return { txHash: tx.txHash, blockNumber: tx.blockNumber, blockHash: tx.blockHash, events: tx.events, approveTxHash: null, from, to, amount, withdrawals: [] };
     }
     // ─── Withdrawals and events ─────────────────────────────────────────────────
     /** The stage on L1 of the withdrawal(s) an L2 transaction (e.g. `bridgeToL1`) initiated. See `withdrawalStatus`. */
@@ -421,6 +418,10 @@ exports.BridgeRefusedError = BridgeRefusedError;
  * through the L2 messenger; it arrives after the withdrawal is proven and finalized.
  */
 class EdmClient {
+    /** A copy of this client whose transactions use `options` (see `EdsdBridgeClient.withTxOptions`). */
+    withTxOptions(options) {
+        return (0, base_1.cloneWithWriteState)(this, (0, base_1.writeStateOf)(this.writeState, options));
+    }
     constructor(addresses, runners) {
         this.book = {};
         this.addresses = {
@@ -526,13 +527,13 @@ class EdmClient {
                 throw new BridgeRefusedError(account ? "burnFrom" : "burn", check);
         }
         const tx = account
-            ? await send(this.l2Edm(), "L2EDM", "burnFrom", [account, amount], this.book)
-            : await send(this.l2Edm(), "L2EDM", "burn(uint256)", [amount], this.book);
+            ? await send(this.l2Edm(), "L2EDM", "burnFrom", [account, amount], this.book, this.writeState)
+            : await send(this.l2Edm(), "L2EDM", "burn(uint256)", [amount], this.book, this.writeState);
         const e = tx.events.find((x) => x.name === "PermanentBurn");
         if (!e)
             throw new Error(`burn: transaction ${tx.txHash} has no PermanentBurn event`);
         return {
-            txHash: tx.txHash, blockNumber: tx.blockNumber, events: tx.events,
+            txHash: tx.txHash, blockNumber: tx.blockNumber, blockHash: tx.blockHash, events: tx.events,
             account: e.args.account, amount: e.args.amount, totalBurned: e.args.totalBurned,
         };
     }
@@ -568,12 +569,12 @@ class EdmClient {
             if (!check.ok)
                 throw new BridgeRefusedError("reportBurned", check);
         }
-        const tx = await send(this.l2Edm(), "L2EDM", "reportBurned", [gas], this.book);
+        const tx = await send(this.l2Edm(), "L2EDM", "reportBurned", [gas], this.book, this.writeState);
         const e = tx.events.find((x) => x.name === "BurnReported");
         if (!e)
             throw new Error(`reportBurned: transaction ${tx.txHash} has no BurnReported event`);
         return {
-            txHash: tx.txHash, blockNumber: tx.blockNumber, events: tx.events,
+            txHash: tx.txHash, blockNumber: tx.blockNumber, blockHash: tx.blockHash, events: tx.events,
             reported: e.args.totalBurned, ledger: e.args.ledger, minGasLimit: Number(e.args.minGasLimit),
             withdrawals: (0, opstack_1.parseWithdrawals)(tx),
         };

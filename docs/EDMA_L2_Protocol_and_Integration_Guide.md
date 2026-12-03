@@ -2,9 +2,9 @@
 
 How EDMA L2 works, what each contract does, and how other companies can use it and integrate it into their own processes.
 
-**Version:** 3 December 2026 · contracts at branch `pov-core` · SDK 0.6.0 · specification draft 0.13
+**Version:** 3 December 2026 · contracts at branch `pov-core` · SDK 0.7.0 · specification draft 0.14
 
-**Status in one paragraph.** EDMA L2 is built and tested locally: 1,873 contract tests pass and the code has been through three internal review rounds. A local development network runs it, and a full launch rehearsal passes on a local Ethereum with Sepolia's current rules. There is no public testnet or mainnet yet, no external audit, and the SDK is not published to a package registry. Nothing in this guide is a commitment to dates, prices or service levels.
+**Status in one paragraph.** EDMA L2 is built and tested locally: 1,910 contract tests pass and the code has been through three internal review rounds. A local development network runs it, and a full launch rehearsal passes on a local Ethereum with Sepolia's current rules. There is no public testnet or mainnet yet, no external audit, and the SDK is not published to a package registry. Nothing in this guide is a commitment to dates, prices or service levels.
 
 **How to read it.** Part A (sections 1–7) explains the system: concepts, architecture, every contract, the verification step, end-to-end flows and the security model. Part B (sections 8–17) is for integrators: who integrates and how, onboarding, step-by-step guides per role with code, data access, environments and an FAQ. Every code example in Part B is a file in the repository that the test suite runs; the suite also checks that the text here is identical to those files.
 
@@ -38,11 +38,11 @@ No contract hard-codes a chain id. Attestation signatures and record hashes incl
 
 Read this before relying on anything else in this guide.
 
-- **Built and tested locally.** The contracts are complete and covered by 1,873 contract tests run on an in-process Hardhat network, with mocks standing in for the OP Stack messenger, the standard bridge and the EDM token.
+- **Built and tested locally.** The contracts are complete and covered by 1,910 contract tests run on an in-process Hardhat network, with mocks standing in for the OP Stack messenger, the standard bridge and the EDM token.
 - **Three internal review rounds** were run, and their findings were fixed or accepted as documented limits (section 7.6). **There has been no external audit**, none is under way, and internal reviews do not replace one.
 - **Local chains only.** A local devnet (L2 chain id 741) runs the contracts. A full launch of the planned public testnet's chain has been rehearsed on a local Ethereum chain with Sepolia's current rules, and passed end to end with USDvf closed. Both chains ran with throw-away or public keys and withdrawal clocks of seconds.
 - **There is no public testnet and no mainnet yet.** The planned chain ids are 7410 (public testnet, settling on Sepolia) and 7411 (mainnet). Chain id 741 belongs to another network in the public chain registry and is for local use only. This guide gives no URLs or addresses; they will be published when the public testnet is live.
-- **The SDK (version 0.6.0) is not published to a package registry.** It lives in the repository (`packages/sdk`).
+- **The SDK (version 0.7.0) is not published to a package registry.** It lives in the repository (`packages/sdk`); `packages/sdk/scripts/pack.sh` builds a tarball that installs from a file path (section 15.1).
 - **The contracts are not upgradeable.** A change of logic is a new deployment at new addresses.
 - **USDvf starts as a closed loop** (decision D-30): only participants admitted by the admin can receive it, it is not bridged to Ethereum, and the only exit is redemption with EDMA. Opening it is a later, one-way admin action. This guide describes the closed loop as the default.
 
@@ -260,7 +260,7 @@ Residual risk, accepted and documented in `IPoVRegistry`: after a network-wide s
 
 | What | Function (network admin) | Read with | Notes |
 |---|---|---|---|
-| The fact type exists | `registerFactType(factType, registered)` | `isFactTypeRegistered` | Can be unregistered. Unregistering stops every global schema on the type from passing (gate check 1b). |
+| The fact type exists | `registerFactType(factType, registered)` | `isFactTypeRegistered` | Can be unregistered. Unregistering stops every global schema on the type from passing (gate check 1b). It clears nothing: application allowances and attestor approvals stay stored and come back, with their old `approvedSince`, when the type is registered again; withdraw them first (accepted while the type is unregistered) to start afresh. |
 | Which applications may use it | `setFactTypeApplication(factType, appId, allowed)` | `isFactTypeAllowed` | Checked at `setSchema` and again at every verification. |
 | Which purposes exist for it | `registerFactPurpose(factType, purpose)` | `isFactPurposeRegistered` | Permanent: no function removes a purpose. Registering twice emits again. |
 | Which keys may attest it | `setFactTypeAttestor(factType, attestor, approved)` | `isFactTypeAttestor`, `approvedSince` | Per fact type, not per application. Every change from not approved to approved records `approvedSince`. Can be withdrawn. |
@@ -297,10 +297,10 @@ Network admin:
 - `setGuardian(guardian)` sets, replaces or removes (zero) the guardian. The right to pause follows the registry at once. Refuses: `NotNetworkAdmin`.
 - `setOpenRegistration(open)` opens or closes application registration to anyone. Refuses: `NotNetworkAdmin`.
 - `setApplicationActive(appId, active)` deactivates or reactivates an application. Refuses: `NotNetworkAdmin`, `ApplicationNotFound`.
-- `registerFactType(factType, registered)` registers or unregisters a shared fact type. Refuses: `NotNetworkAdmin`, `ZeroValue` for a zero fact type.
-- `setFactTypeApplication(factType, appId, allowed)` allows or disallows an application for a shared fact type. Refuses: `NotNetworkAdmin`, `SchemaFactTypeNotRegistered`, `ApplicationNotFound`.
-- `registerFactPurpose(factType, purpose)` registers a purpose of a shared fact type, permanently. Refuses: `NotNetworkAdmin`, `SchemaFactTypeNotRegistered`, `ZeroValue` for a zero purpose.
-- `setFactTypeAttestor(factType, attestor, approved)` approves or withdraws a key for a shared fact type; a change to approved records `approvedSince`. Refuses: `NotNetworkAdmin`, `SchemaFactTypeNotRegistered`, `ZeroAddress`.
+- `registerFactType(factType, registered)` registers or unregisters a shared fact type. Refuses: `NotNetworkAdmin`, `ZeroValue` for a zero fact type. Unregistering keeps allowances and approvals; re-registering restores those not withdrawn (see the table above).
+- `setFactTypeApplication(factType, appId, allowed)` allows or disallows an application for a shared fact type. Refuses: `NotNetworkAdmin`, `FactTypeNotRegistered(factType)` when allowing on an unregistered fact type (disallowing is accepted either way), `ApplicationNotFound`.
+- `registerFactPurpose(factType, purpose)` registers a purpose of a shared fact type, permanently. Refuses: `NotNetworkAdmin`, `FactTypeNotRegistered(factType)`, `ZeroValue` for a zero purpose.
+- `setFactTypeAttestor(factType, attestor, approved)` approves or withdraws a key for a shared fact type; a change to approved records `approvedSince`. Refuses: `NotNetworkAdmin`, `FactTypeNotRegistered(factType)` when approving on an unregistered fact type (withdrawing is accepted either way), `ZeroAddress`.
 - `setNetworkSuspended(attestor, suspended, reason)` suspends or lifts a key in every application; lifting records the moment. Refuses: `NotNetworkAdmin`, `ZeroAddress`.
 
 Registration (network admin, or anyone while registration is open):
@@ -322,7 +322,6 @@ Gate only (each refuses `NotGate` for any other caller and `AttestorNotFound` fo
 - `recordPasses(appId, attestors)` adds one to `passCount` of each attestor of a passed claim.
 - `recordFail(appId, attestor)` adds one to `failCount`.
 - `recordReversal(appId, attestor)` adds one to `reversalCount`.
-- `recordPass(appId, attestor)` adds one to `passCount` of one attestor. The current gate does not call it.
 
 Views (anyone): `networkAdmin`, `pendingNetworkAdmin`, `gate`, `guardian`, `openRegistration`, `applicationOwner`, `pendingApplicationOwner`, `isApplicationActive`, `isConsumer`, `getSchema` (an unknown schema returns empty: no required roles, inactive), `getAttestor` (returns `PoVTypes.AttestorInfo`), `hasRole`, `isAttestorActive` (`ACTIVE` here and not suspended network-wide), `activeSince`, `networkSuspensionLiftedAt`, `isFactTypeRegistered`, `isFactTypeAllowed`, `isFactPurposeRegistered`, `isFactTypeAttestor` (fact type registered and key approved now), `approvedSince` (keeps its value while an approval is withdrawn). Two views exist for the gate and are usable by anyone: `claimContext(appId, schemaId, consumer)` and `attestorContext(appId, attestor, role, sharedFactType)`.
 
@@ -379,7 +378,7 @@ The gate calls `isClaimed(key)` as check 6 of `verify` and `claim` when it write
 
 The uniqueness key is computed by the gate, not by the ledger (formula in 4.3).
 
-The ledger has no admin and no pause. The deployer's only power is the one-time `setGate`. Unlike `PoVRegistry.setGate`, the ledger's `setGate` does not check that the gate names this ledger; the deployment script checks the wiring afterwards. If a wrong gate is set, the ledger must be redeployed.
+The ledger has no admin and no pause. The deployer's only power is the one-time `setGate`. Like `PoVRegistry.setGate`, the ledger's `setGate` checks that the gate names it: `gate.ledger()` must return this ledger, so a gate built on another ledger is refused. The deployment script also checks the wiring afterwards. A right but unwanted gate cannot be replaced: the ledger must then be redeployed.
 
 #### Roles
 
@@ -391,7 +390,7 @@ The ledger has no admin and no pause. The deployer's only power is the one-time 
 
 #### Main functions
 
-- `setGate(gate)` (deployer) fixes the gate. Refuses: `NotDeployer`, `ZeroAddress`, `GateAlreadySet`.
+- `setGate(gate)` (deployer) fixes the gate. Refuses: `NotDeployer`, `ZeroAddress`, `GateAlreadySet`, and `GateLedgerMismatch(gate)` unless `gate.ledger()` returns this ledger (an address without code also fails).
 - `claim(uniquenessKey, recordId, appId)` (gate) claims a key for a record. Refuses: `NotGate`, `ZeroRecordId`, `AlreadyClaimed(uniquenessKey, recordId)` (the second parameter is the record that already holds the key).
 - `isClaimed(uniquenessKey)` (view) is true once a key has been claimed.
 - `claimedBy(uniquenessKey)` (view) returns the record id that claimed the key, or zero if free.
@@ -997,7 +996,7 @@ The supplier does not need to be a participant at settlement time, because the n
 
 **Receipt.** `getReceipt(receiptId)` returns a `Receipt` with `receiptId`, `recordId`, `orderId`, `milestoneId`, `corridorId`, `povHash` (read from the gate's record), `supplier`, `trancheGross`, `fee`, `treasuryAmount`, `burnReserveAmount`, `netToSupplier` and `settledAt`. The receipt is rebuilt from data that cannot change after settlement. An unknown id reads as all zero. `receiptId = keccak256(abi.encode(block.chainid, TradeSettlement address, orderId, milestoneId, n))`, where `n` is the receipt counter. The buyer is not recorded on-chain, and nothing links a receipt to the later EDM buyback.
 
-**Freeze.** `setFrozen(orderId, milestoneId, frozen, reason)` freezes or unfreezes a PENDING milestone of a CREATED or FUNDED order. It moves no USDvf. A frozen milestone is rejected by `settle` (`E_MILESTONE_FROZEN`) without consuming evidence. A frozen milestone can be unfrozen or cancelled. A PoV record being revoked does not freeze anything automatically; the operator must call `setFrozen`.
+**Freeze.** `setFrozen(orderId, milestoneId, frozen, reason)` freezes or unfreezes a PENDING milestone of a CREATED or FUNDED order. It moves no USDvf. A frozen milestone is rejected by `settle` (`E_MILESTONE_FROZEN`) without consuming evidence. A frozen milestone can be unfrozen or cancelled. A PoV record being revoked does not freeze anything automatically; the operator must call `setFrozen`. In particular, when the record of a settled milestone is revoked, the order's other, open milestones stay settleable by anyone with a PASS for them. The operations tool `revoked-settlements` (and the weekly checks) lists those milestones and can plan their freezing (`--freeze-plan`); see `ops/runbooks/emergency-attestor-compromise.md` step 6.
 
 **Cancellation.**
 
@@ -1046,7 +1045,7 @@ The constructor grants only the admin role.
 
 *Views*
 
-`getOrder(orderId)` (supplier, corridor, total, status, fees charged, milestone count, open count, payment reference), `getMilestone(orderId, milestoneId)`, `getMilestoneIds(orderId)`, `getReceipt(receiptId)`, `feeTermsOf(orderId)`, `trancheFeeCapOf(orderId, milestoneId)`, `subjectOf(orderId, milestoneId)`, `orderCount`, `receiptCount`, `treasury`, `burnReserve`, `gate`, `registry`, `edsd`, `feeRouter`, `appId`.
+`getOrder(orderId)` (supplier, corridor, total, status, fees charged, milestone count, open count, payment reference; the number of settled milestones is not returned: count the milestones of `getMilestoneIds` whose `getMilestone` status is SETTLED), `getMilestone(orderId, milestoneId)`, `getMilestoneIds(orderId)`, `getReceipt(receiptId)`, `feeTermsOf(orderId)`, `trancheFeeCapOf(orderId, milestoneId)`, `subjectOf(orderId, milestoneId)`, `orderCount`, `receiptCount`, `treasury`, `burnReserve`, `gate`, `registry`, `edsd`, `feeRouter`, `appId`.
 
 #### Main events
 
@@ -1358,8 +1357,8 @@ There is no owner, admin, pause or upgrade.
 *Views:*
 
 - `burnedOnL2()`: EDM burned on L2, as last reported. `updatedAt()`: Ethereum time of its last increase (0: never).
-- `effectiveTotalSupply()`: `EDM.totalSupply()` − `burnedOnL2`.
-- `escrowed()`: what the `L1StandardBridge` holds for (EDM, `L2EDM`): everything on L2, in transit, or burned on L2. `escrowedNotBurned()`: `escrowed()` − `burnedOnL2`, the most that can ever come back to Ethereum through the bridge.
+- `effectiveTotalSupply()`: `EDM.totalSupply()` − `burnedOnL2`, or zero if the supply were ever below `burnedOnL2` (the view does not revert).
+- `escrowed()`: what the `L1StandardBridge` holds for (EDM, `L2EDM`): everything on L2, in transit, or burned on L2. `escrowedNotBurned()`: `escrowed()` − `burnedOnL2`, the most that can ever come back to Ethereum through the bridge; zero, not a revert, if the escrow ever fell below `burnedOnL2`, which only an upgraded bridge releasing burned EDM could cause (compare `escrowed()` with `burnedOnL2` to detect it).
 - `l2Token()`, `MESSENGER()`, `BRIDGE()`, `EDM()`.
 
 **Events.**
@@ -1571,7 +1570,7 @@ No role can mint: ETT needs a `PASS` for a device window, a GRO a `PASS` for a r
 *Anyone.*
 
 - `submitMeterWindow(deviceId, windowStart, windowEnd, kWh, prevEntryId, povHash, attestations)` → `(minted, outcome, entryId)`: verify and mint ETT. Reverts with `EnforcedPause`, `DeviceNotFound`, `InvalidWindow`, `WindowTooLong`, `WindowNotEnded`, `WindowBeforeValidFrom`, `WindowAfterValidUntil`, `ZeroKWh`, `KWhNotMultipleOfTen`, `ReadingAboveCapacity`, `SchemaNotConfigured`, `InvalidWindowHint`, `WindowOverlap`, or the gate's own errors (for example `GatePaused`). A gate verdict other than `PASS`, and an exact duplicate, return `minted = false` without reverting.
-- `submitCarbonClaim(beneficiary, tCO2Amount, programmeType, registryId, serial, projectId, vintage, povHash, attestations)` → `(issued, outcome, tokenId)`: verify and mint one GRO. Reverts with `EnforcedPause`, `ZeroAddress`, `ZeroAmount`, `ZeroRegistryId`, `RegistryNotAllowed`, `EmptySerial`, `SerialTooLong`, `SerialNotCanonical`, `SerialFormatMismatch`, `SerialAlreadyUsed`, `SchemaNotConfigured`, or gate errors. A non-`PASS` verdict returns `issued = false` and emits `CarbonClaimRejected`. `programmeType` is not checked against the energy-programme allow-list; it is attested.
+- `submitCarbonClaim(beneficiary, tCO2Amount, programmeType, registryId, serial, projectId, vintage, povHash, attestations)` → `(issued, outcome, tokenId)`: verify and mint one GRO. Reverts with `EnforcedPause`, `ZeroAddress`, `ZeroAmount`, `ZeroRegistryId`, `RegistryNotAllowed`, `EmptySerial`, `SerialTooLong`, `SerialNotCanonical`, `SerialFormatMismatch`, `SerialAlreadyUsed`, `SchemaNotConfigured`, or gate errors. A non-`PASS` verdict returns `issued = false` and emits `CarbonClaimRejected`. `programmeType` is not checked against the energy-programme allow-list, deliberately: that list holds the labels a producer may declare on a CLE, while a GRO's label is a carbon programme (for example VCU) that the registry attestor signs as part of the subject. A GRO's label is therefore exactly what its attestors signed.
 - `bindSerial(tokenId, registryId, serial, povHash, attestations)` → `(bound, outcome)`: verify and attach a serial to a CLE. Reverts with `EnforcedPause`, `ZeroRegistryId`, `ERC721NonexistentToken` (from the certificate contract), `NotCLE`, `SerialAlreadyBound`, `CertificateIsRetired`, `RegistryNotAllowed`, `EmptySerial`, `SerialTooLong`, `SerialNotCanonical`, `SerialFormatMismatch`, `SerialAlreadyUsed`, `SchemaNotConfigured`, or gate errors. A non-`PASS` verdict returns `bound = false` and emits `SerialBindRejected`.
 
 *ETT holder.*
@@ -1872,7 +1871,7 @@ It does not:
 
 - free the uniqueness key: a revoked fact can never be claimed again;
 - change the record hash or the stored attestors, or suspend any attestor;
-- notify or reverse anything in an application. A settled milestone stays SETTLED and its USDvf stays released; ETT stays minted; certificates and their serials stay. An application or integrator that must react has to read the record's status itself (for example before accepting a certificate) or act through its own functions (for example `TradeSettlement.setFrozen` on milestones not yet paid);
+- notify or reverse anything in an application. A settled milestone stays SETTLED and its USDvf stays released; ETT stays minted; certificates and their serials stay. An application or integrator that must react has to read the record's status itself (for example before accepting a certificate) or act through its own functions (for example `TradeSettlement.setFrozen` on milestones not yet paid; the operations tool `revoked-settlements` lists them);
 - reach Ethereum by itself: the new status must be exported (`PoVExporter.exportStatus`), and on Ethereum the record reads VALID until that message is finalized (section 6.5).
 
 A revoked record cannot be revoked again or reinstated.
@@ -1910,7 +1909,8 @@ Amounts of USDvf are in base units (6 decimals). Addresses come from `deployment
 3. To cancel the whole order: `TradeSettlement.cancelOrder(orderId, refundRef)`. A CREATED order is only marked CANCELLED; on a FUNDED order every PENDING milestone is reclaimed and settled milestones stay paid. Event `OrderCancelled`.
 4. EDMA refunds the buyer off-chain under `refundRef`. Released USDvf is never taken back.
 5. Freezing and cancelling work while `TradeSettlement`, the USDvf token or the PoV gate is paused.
-6. Recovery case: if `TradeSettlement` lost `CONTROLLER_ROLE` with locks still open, either the admin grants the role back, or the admin calls `EDSD.reclaimFor(tradeSettlement, lockId, refundRef)` per lock (which retires that controller for good), after which the operator cancels the affected milestones.
+6. After a revocation: revoking the record of a settled milestone freezes nothing. `script/ops/run.sh revoked-settlements` lists, for every order with a settled milestone whose record is now REVOKED, the milestones still open and whether each is frozen (an unfrozen one is a finding; the weekly checks repeat it), and `revoked-settlements -- --freeze-plan --incident INC-<n>` plans `setFrozen` for each, sent by the operator.
+7. Recovery case: if `TradeSettlement` lost `CONTROLLER_ROLE` with locks still open, either the admin grants the role back, or the admin calls `EDSD.reclaimFor(tradeSettlement, lockId, refundRef)` per lock (which retires that controller for good), after which the operator cancels the affected milestones.
 
 ### 6.3 Fee, buyback, EDM burn and report to Ethereum
 
@@ -2046,7 +2046,7 @@ The OP Stack contracts of the rollup are standard and upgradeable by their own o
 
 ### 7.5 Reviews and audit
 
-- Three internal adversarial review rounds were run on 1 Dec 2026 (the first split into PoV core and export, money, and energy). Their findings were fixed or accepted as documented limits, each with a regression test. 1,873 contract tests run locally.
+- Three internal adversarial review rounds were run on 1 Dec 2026 (the first split into PoV core and export, money, and energy). Their findings were fixed or accepted as documented limits, each with a regression test. 1,910 contract tests run locally.
 - **No external audit has been done, none has started, and the code is not frozen.** Internal reviews do not replace an audit.
 - Not covered by the internal reviews: the relayer and keeper in any recorded depth; a line-by-line review of `L1EDSD`, `L2EDM` and `L1EDMBurnLedger` (they were reached through invariant tests); the USDvf closed loop, which was added after the three rounds; the operations material, the demo script, the SDK and the explorer; the OP Stack configuration; economic and legal questions. No formal verification or coverage figure is reported.
 
@@ -2056,7 +2056,7 @@ These are accepted as built. Each follows from the code and is documented in the
 
 1. **A PASS is as good as the attestors.** Colluding or compromised attestors can produce a PASS for an event that did not happen, limited by the schema's roles, one attestation per organisation, freshness, the one-claim rule and, for meters, the device's validity interval and power bound. There is no bond and no automatic suspension; fail and reversal counters are informative only.
 2. **Post-dated signatures after a network-level lift** are honoured (section 5.4). Remedy by procedure: revoke and replace.
-3. **Revocation reverses nothing** in an application: settled milestones stay paid, ETT and certificates stay (section 5.5).
+3. **Revocation reverses nothing** in an application: settled milestones stay paid, ETT and certificates stay (section 5.5). It does not freeze anything either: when the record of a settled milestone is revoked, the order's open milestones stay settleable until the operator freezes or cancels them. The contracts are deliberately not coupled; the operations tool `revoked-settlements` and the weekly checks list such milestones (section 6.2).
 4. **Ethereum learns slowly, and only if someone sends.** Records and revocations reach the mirror only after somebody exports them and the withdrawal delay passes: 7 days on a public network with the rehearsed release and standard values. Meanwhile a revoked record reads VALID on Ethereum. The keeper exists but is not operated as a service. While the rollup's L1 messenger is paused, nothing arrives and the mirror gives no sign.
 5. **Mirror corner cases.** When two records of one subject are verified and both revoked within one L2 block, `recordOf` returns the lower id, which may be the earlier record. When two records of one subject from one L2 block are both stored VALID on the mirror, they read REVOKED until the missing revocation arrives, including the one that is VALID on L2. `storedStatusOf` and `isSuperseded` tell the cases apart. Attestor suspensions are not mirrored, and "not on the mirror" says nothing about the L2 ledger.
 6. **USDvf is a claim on EDMA.** The token proves no reserves; funding, redemption, holder verification and refunds are off-chain statements of EDMA's keys. That an order's money arrived is the operator's statement.
@@ -2202,7 +2202,7 @@ What travels on-chain per attestation is `(attestor, role, issuedAt, expiresAt, 
 | `factHash` | application-defined: the hash of the fields that identify the fact, so that the same fact always gives the same hash. Trade (bill of lading): `keccak256(abi.encode(string blId, string[] sortedContainerIds, string voyageId))` (SDK `billOfLadingFactHash`, containers sorted by UTF-16 code unit, duplicates removed). Energy: device and window for a meter reading; registry and serial key for a serial | the application. All attestors of one application must use the same rule, or one fact gets two hashes and one-claim no longer protects it |
 | `povHash` | `keccak256(utf8(canonicalJson(evidence)))` with the SDK's canonical JSON (keys sorted by code unit, no whitespace, `undefined` dropped, bigint as decimal string; arrays keep their order, so a set must be sorted first) | the evidence format is agreed between the application and its attestors; the hashing rule is the SDK's `povHashOf` |
 | `issuedAt` | the latest block's timestamp, not the local clock: the gate refuses `issuedAt` later than the verifying block (`E_NOT_YET_VALID`) and earlier than the key's active period (`E_SIGNED_WHILE_INACTIVE`) | the attestor |
-| `expiresAt` | `issuedAt` + a validity the attestor chooses; the schema's `maxAgeSeconds` also applies (3,600 s for the trade and meter schemas, 86,400 s for the carbon and binding schemas, as the deploy script configures them) | the attestor, within the schema |
+| `expiresAt` | `issuedAt` + a validity the attestor chooses; the schema's `maxAgeSeconds` also applies (3,600 s for the trade and meter schemas, 86,400 s for the carbon and binding schemas, as the deploy script configures them). The SDK's `attest` without `expiresAt` or `ttlSeconds` uses min(3,600 s, the schema's `maxAgeSeconds`), the schema read through the signer's provider; 3,600 s when it cannot be read | the attestor, within the schema |
 
 The uniqueness key the gate derives is `keccak256(abi.encode(scope, factType, purpose, factHash))`, with scope zero for a shared fact type and the application id otherwise. One key backs one record, for ever: revoking the record does not free it (decision D-23). A wrong `factHash` therefore cannot be corrected under the same purpose: the fact it names is spent.
 
@@ -2450,6 +2450,10 @@ async function settleMilestone(submitter, orderId, milestoneId, hashes, attestat
 
 The rejections answered by `TradeSettlement` itself, before the gate is asked, are `E_ORDER_NOT_FUNDED`, `E_MILESTONE_FROZEN` and `E_LOCK_RECLAIMED`; every other reason is the gate's (section 10.7).
 
+The `receipt` that `settle` returns is built from its own mined transaction (the `MilestoneSettled` event, the two fee transfers, the block's timestamp), not read back from the chain afterwards; it equals `getReceipt(receiptId)`.
+
+**Transaction options.** The write methods take no extra arguments. `client.withTxOptions({ nonce, gasLimit, maxFeePerGas, maxPriorityFeePerGas, confirmations, finality })` (or `gasPrice` instead of the two fee fields) returns a copy of the client whose writes use them; the client itself is unchanged. A `nonce` is used by the copy's first transaction and counted up by each one after it. An ERP that manages its own nonces, or that must replace a stuck transaction with the same nonce and a higher fee, uses this. There is no `value`: no EDMA function is payable.
+
 ### 11.4 Fees: fixed at funding
 
 `fundOrder` copies the fee router's rate and cumulative cap for the order's corridor, and each milestone's per-tranche cap, into the order (`OrderFeeTermsFixed`). Every `settle` of that order uses the copy; a later change of the fee router reaches only orders funded afterwards.
@@ -2473,47 +2477,59 @@ The rejections answered by `TradeSettlement` itself, before the gate is asked, a
 
 From `EDSD`, for the supplier's treasury: `LockedMint`, `Released`, `Reclaimed` (each with the controller), and `RedemptionRequested`, `RedemptionSettled`, `RedemptionRejected`.
 
-**Finality on an OP Stack chain.** A block exists at three levels: `latest` (the sequencer's head, "unsafe"), `safe` (derived from batch data posted to Ethereum; it changes only if Ethereum itself reorganises), and `finalized` (that batch is in a finalized Ethereum block). The SDK's write methods return once a transaction is mined at the `latest` level. For money-relevant ERP steps (marking an invoice paid, releasing goods), act on `safe` or `finalized`, and show `latest` as provisional. The repository's keeper uses `safe` by default for the same reason.
+**Finality on an OP Stack chain.** A block exists at three levels: `latest` (the sequencer's head, "unsafe"), `safe` (derived from batch data posted to Ethereum; it changes only if Ethereum itself reorganises), and `finalized` (that batch is in a finalized Ethereum block). By default the SDK's write methods return once a transaction is mined, which is the `latest` level: the block can still be replaced. For money-relevant ERP steps (marking an invoice paid, releasing goods), act on `safe` or `finalized`, and show `latest` as provisional. The repository's keeper uses `safe` by default for the same reason. Two ways to wait with the SDK:
 
-The ERP view below is a pure function of the events, so a reorganisation is handled by rebuilding it:
+<!-- example: packages/sdk/examples/trade-erp.js#finality -->
+```js
+/**
+ * Fund an order and return only once that is final enough to act on off-chain. "Mined" on an
+ * OP Stack chain is the sequencer's unsafe head; "safe" is derived from data posted to L1.
+ */
+async function fundOrderWhenSafe(op, provider, orderId, paymentRef) {
+  // the write itself returns only once its block is under the safe head
+  const funded = await op.withTxOptions({ finality: "safe", timeoutMs: 600_000 }).fundOrder(orderId, paymentRef);
+  // or wait afterwards for any result (every write result carries blockNumber and blockHash);
+  // throws TransactionReorgedError if the block was replaced, FinalityTimeoutError after timeoutMs
+  const final = await waitForFinality(provider, funded, "finalized", { pollIntervalMs: 2000, timeoutMs: 3_600_000 });
+  return { txHash: funded.txHash, blockNumber: funded.blockNumber, finalizedHead: final.headNumber };
+}
+```
+
+`waitForFinality` polls `eth_getBlockByNumber("safe" | "finalized")` until that head reaches the transaction's block, and on every poll checks that the block at that height still has the hash the transaction was mined in. If it does not, it throws `TransactionReorgedError` (with `reincludedIn`: where the node has the transaction now, or null); after `timeoutMs` it throws `FinalityTimeoutError`.
+
+The ERP view below is a pure function of the events, so a reorganisation is handled by rebuilding it. The SDK's `EventIndexer` reads the events page by page up to the chosen head and reports a reorganisation of the last block applied (section 15.5):
 
 <!-- example: packages/sdk/examples/trade-erp.js#sync -->
 ```js
 /**
- * The ERP's view of its orders, rebuilt from TradeSettlement's events. It reads only blocks at
- * `level` ("safe" by default: derived from batches posted to L1; "latest" is the sequencer's
- * unsafe head; "finalized" waits for L1 finality). The state is a pure function of the events,
- * so after a reorganisation it is simply rebuilt from `fromBlock`.
+ * The ERP's view of its orders, rebuilt from TradeSettlement's events. The SDK's EventIndexer
+ * reads them page by page up to `level` ("safe" by default: derived from batches posted to L1;
+ * "latest" is the sequencer's unsafe head; "finalized" waits for L1 finality) and checks that
+ * the last block applied is still on the chain. The state is a pure function of the events, so
+ * after a reorganisation it is simply rebuilt from `fromBlock`. A production ERP stores
+ * `checkpoint` in the same database transaction as the state it derived.
  */
 class ErpOrderSync {
   constructor(provider, settlementAddress, { fromBlock = 0, level = "safe" } = {}) {
-    this.provider = provider;
-    this.address = ethers.getAddress(settlementAddress);
-    this.fromBlock = fromBlock;
-    this.level = level;
+    this.indexer = new EventIndexer(provider, { contracts: { [settlementAddress]: "TradeSettlement" }, fromBlock, head: level });
     this.reset();
   }
 
   reset() {
     this.orders = new Map();
-    this.nextBlock = this.fromBlock;
-    this.cursor = null; // { number, hash } of the last block applied
+    this.checkpoint = null; // { blockNumber, blockHash, history } of the last block applied
     this.resets = (this.resets ?? -1) + 1;
   }
 
   async poll() {
-    if (this.cursor) {
-      const seen = await this.provider.getBlock(this.cursor.number);
-      if (!seen || seen.hash !== this.cursor.hash) this.reset(); // reorganised: rebuild
+    const batch = await this.indexer.poll(this.checkpoint);
+    if (batch.reorg) {
+      this.reset(); // reorganised: rebuild
+      return this.poll();
     }
-    const head = await this.provider.getBlock(this.level);
-    if (!head || head.number < this.nextBlock) return [];
-    const logs = await this.provider.getLogs({ address: this.address, fromBlock: this.nextBlock, toBlock: head.number });
-    const events = decodeLogs(logs, { [this.address]: "TradeSettlement" });
-    for (const e of events) this.apply(e);
-    this.nextBlock = head.number + 1;
-    this.cursor = { number: head.number, hash: head.hash };
-    return events;
+    for (const e of batch.events) this.apply(e);
+    this.checkpoint = batch.checkpoint;
+    return batch.events;
   }
 
   apply(e) {
@@ -3021,11 +3037,14 @@ async function checkCertificate(energy, gate, tokenId) {
 
 ### 15.1 Installing the SDK from the repository
 
-`@edma/sdk` 0.6.0 lives in `packages/sdk`. It is marked `private` and is not published to any package registry. Its build output (`packages/sdk/dist`) is not committed.
+`@edma/sdk` 0.7.0 lives in `packages/sdk`. It is marked `private` and is not published to any package registry. Its build output (`packages/sdk/dist`) is not committed.
 
-1. Build it: `packages/sdk/scripts/build.sh` (TypeScript compiler in Docker; it also copies the JavaScript into `packages/contracts/test/sdk/dist`), or, on a host with a working `npm install`, `npm install && npm run build` in `packages/sdk`.
-2. Depend on it by path from your project: `npm install <path-to-checkout>/packages/sdk`. Its one runtime dependency is ethers v6.
-3. Pin the SDK to the commit whose contracts were deployed. The SDK's ABIs are generated from the compiled contracts (`abis.ts`); a deployment from another commit may have other ABIs.
+1. Pack it: `packages/sdk/scripts/pack.sh` builds it from its sources with the TypeScript compiler in Docker and runs `npm pack`. The result is `packages/sdk/pack/edma-sdk-0.7.0.tgz` (not committed), with its SHA-256 next to it: `package.json`, the SDK's README and `dist/` (JavaScript, `.d.ts` declarations, and `SOURCE_SHA256`, the fingerprint of the sources it was built from). The same sources give the same tarball.
+2. Install it from that file in your project: `npm install /path/to/edma-sdk-0.7.0.tgz`. Its one runtime dependency, ethers v6 (^6.13), comes from your registry. Then `require("@edma/sdk")` or `import { EdmaClient } from "@edma/sdk"`, with the TypeScript declarations.
+3. `packages/sdk/scripts/pack.sh --test` checks that step in a clean `node:22` container: the tarball installs into an empty project, `require("@edma/sdk")` loads with its main exports, and a strict TypeScript file compiles against the installed declarations.
+4. Pin the SDK to the commit whose contracts were deployed. The SDK's ABIs are generated from the compiled contracts (`abis.ts`); a deployment from another commit may have other ABIs.
+
+For work inside the repository, `packages/sdk/scripts/build.sh` builds `packages/sdk/dist` (and a copy of the JavaScript in `packages/contracts/test/sdk/dist` for the tests).
 
 ### 15.2 Configuration from a deployment file
 
@@ -3061,7 +3080,7 @@ async function connect(deployment, providerOrUrl, signer) {
 }
 ```
 
-Every client also has a constructor that takes addresses, and `EdmaClient.connect(settlementAddress, runner)` / `EnergyClient.connect(applicationAddress, runner)` read the other addresses from the chain. A client built on a provider is read-only; built on a signer it can send transactions, each of which waits until mined and returns `{ txHash, blockNumber, events }`.
+Every client's `fromDeployment` throws a `DeploymentKeyError` naming the missing key (`e.key`, for example `contracts.EDSD`) when the address file lacks an address it needs. Every client also has a constructor that takes addresses, and `EdmaClient.connect(settlementAddress, runner)` / `EnergyClient.connect(applicationAddress, runner)` read the other addresses from the chain. A client built on a provider is read-only; built on a signer it can send transactions, each of which waits until mined (by default; see the transaction options of section 11.3 and the finality rule of section 11.5) and returns `{ txHash, blockNumber, blockHash, events }`.
 
 ### 15.3 Modules
 
@@ -3078,6 +3097,8 @@ Every client also has a constructor that takes addresses, and `EdmaClient.connec
 | `burn.ts`, `roles.ts` | `BurnReserveClient`, `RoleAdmin` |
 | `decode.ts` | `decodeError`, `EdmaRevertError`, `isRevert`, `decodeLogs`, `findEvent`, `describeOutcome`, `REASONS` |
 | `deployment.ts` | `fromDeployment` helpers, `DeploymentKeyError`, `closedLoopFromDeployment`, `isEdsdBridged` |
+| `base.ts` | `withTxOptions` (on every client), `WriteOptions`, `waitForFinality`, `TransactionReorgedError`, `FinalityTimeoutError`, `resolveBlockNumber` |
+| `events.ts` | `EventIndexer`, `scanLogs`, `logPages`, `DEFAULT_LOG_CHUNK_SIZE` |
 
 ### 15.4 Reading records, orders and tokens
 
@@ -3089,7 +3110,14 @@ Every client also has a constructor that takes addresses, and `EdmaClient.connec
 
 ### 15.5 Events and indexing
 
-The SDK has no subscription or indexing service. Read logs with your provider (`getLogs`, or a WebSocket subscription), and decode them with `decodeLogs(logs, addressBook)`, which knows every event of every EDMA contract. Index by contract address and topic; apply the finality rule of section 11.5; keep a cursor (block number and hash) to detect reorganisations. `ErpOrderSync` in section 11.5 is a complete small example. Two details an indexer must apply: the mirror's superseded and ambiguous-record rules change `statusOf` without an event (`IPoVMirror`), and the registry's attestor counters change without an event (read them with `getAttestor`).
+There is no EDMA indexing service; the SDK has the pieces to run one.
+
+- **Paginated reads.** Nodes and RPC providers limit `eth_getLogs`. `scanLogs(provider, { address, topics }, { fromBlock, toBlock, chunkSize })` reads in chunks of `chunkSize` blocks (default 5,000) and halves a chunk the node refuses as too large; `logPages` gives the same page by page. Every scan of the SDK uses it: `ExporterClient.exportedRecords`, `staleRecords` and `exportStaleStatuses`, which start by default at the address file's `blockNumber` when the client comes from `fromDeployment`, and `RoleAdmin.holdersOf` / `roleHolders`, which start at block 0 because roles are granted during the deployment itself.
+- **`EventIndexer`.** `EventIndexer.fromDeployment(deployment, provider, { contracts: ["TradeSettlement", "EDSD"], head: "safe" })` reads the decoded events of the named contracts (default: every contract of the file the SDK has an ABI for). Each `poll(checkpoint)` reads from the block after the checkpoint (the first time, from the file's `blockNumber`) up to the head chosen (`"safe"` by default, `"latest"` or `"finalized"`, minus `confirmations`), at most `maxBlocksPerPoll` blocks, and returns `{ events, checkpoint, reorg, caughtUp }`. Each event carries `contract`, `name`, `args`, `blockNumber`, `blockHash`, `txHash` and `logIndex`. The checkpoint is plain JSON (`{ blockNumber, blockHash, history }`); store it in the same database transaction as the effects of the events.
+- **Reorganisations.** Before reading, `poll` checks that the checkpoint's block still has its hash. If it does not, nothing is read and `reorg.rewindTo` is the newest earlier checkpoint still on the chain: discard what you derived from the blocks after it and poll again from it (`rewindTo` is null when none survives: start over). Reading up to `"safe"` makes this rare; reading `"latest"` makes it routine. `ErpOrderSync` in section 11.5 is a complete small example: its state is a pure function of the events, so it simply rebuilds.
+- `decodeLogs(logs, addressBook)` decodes logs you read yourself (a WebSocket subscription, for example); it knows every event of every EDMA contract.
+
+The address file's `blockNumber` is the latest block when the deploy script finished. Every order, settlement, export or meter reading comes after it; the events of the deployment itself (role grants, schemas, admitted participants) come before it: give `fromBlock: 0` to read those. Two details an indexer must apply: the mirror's superseded and ambiguous-record rules change `statusOf` without an event (`IPoVMirror`), and the registry's attestor counters change without an event (read them with `getAttestor`). `MirrorClient.statusDetail(recordId, blockTag)` reads the mirror's statuses at one block: a number, or `"latest"`, `"safe"`, `"finalized"`, `"pending"`.
 
 ### 15.6 Verifying a record independently
 
@@ -3105,7 +3133,8 @@ Everything a record commits to can be recomputed by a third party from the chain
  */
 async function attestationsOf(provider, gateAddress, record, fromBlock = 0) {
   const topic = interfaceOf("PoVGate").getEvent("ClaimPassed").topicHash;
-  const [log] = await provider.getLogs({ address: gateAddress, topics: [topic, null, null, record.recordId], fromBlock, toBlock: "latest" });
+  // paginated eth_getLogs (5 000 blocks per call by default; a chunk the node refuses is halved)
+  const [log] = await scanLogs(provider, { address: gateAddress, topics: [topic, null, null, record.recordId] }, { fromBlock });
   if (!log) return null;
   const tx = await provider.getTransaction(log.transactionHash);
   for (const name of ["TradeSettlement", "EnergyApplication", "PoVGate"]) {
@@ -3200,7 +3229,7 @@ Neither exists. The testnet is planned as chain 7410 settling on Sepolia, mainne
 
 - The contracts are not upgradeable. A new deployment means new addresses for every contract, a new gate, new application spaces, and a new exporter and mirror. Records, orders and balances do not move to a new deployment.
 - Attestations are bound to the chain id, the gate and the consumer: signatures made for one deployment are worthless on another.
-- The SDK is versioned with the contracts (0.6.0 follows decision D-30). Use the SDK of the commit that was deployed; its changelog is in `packages/sdk/README.md`.
+- The SDK is versioned with the contracts (0.6.0 follows decision D-30; 0.7.0 adds transaction options, finality waiting, paginated scans, the `EventIndexer` and the installable tarball, without changing what it reads from the contracts). Use the SDK of the commit that was deployed; its changelog is in `packages/sdk/README.md`.
 
 ### 16.4 Pauses and incidents as an integrator sees them
 

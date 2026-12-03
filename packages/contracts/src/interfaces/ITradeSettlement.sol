@@ -51,9 +51,14 @@ interface ITradeSettlement {
     struct MilestoneInput {
         bytes32 milestoneId;
         uint16 weightBps;   // share of the order total; all weights of an order sum to 10000
-        bytes32 schemaId;   // must be an active schema of this application in the PoV registry
+        bytes32 schemaId;   // must be an active schema of this application in the PoV registry,
+                            // and a `globalFact` schema (`SchemaNotGlobal` otherwise)
     }
 
+    /// @dev The number of SETTLED milestones is kept internally but not returned here (the
+    ///      return shape stays as it is): count the milestones of `getMilestoneIds(orderId)` whose
+    ///      `getMilestone(...).status` is SETTLED (at most MAX_MILESTONES reads). The SDK's
+    ///      `EdmaClient.getMilestoneIds` / `getMilestone` read the same.
     struct Order {
         address supplier;
         bytes32 corridorId;

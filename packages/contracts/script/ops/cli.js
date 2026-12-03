@@ -4,7 +4,8 @@
 //   node script/ops/cli.js <tool> [options]
 //   script/ops/run.sh <tool> -- [options]        (in a container on the devnet's Docker network)
 //
-// Tools: verify-deployment, pause-all, unpause-all, records-by-attestor, weekly-checks, participants.
+// Tools: verify-deployment, pause-all, unpause-all, records-by-attestor, revoked-settlements, weekly-checks,
+// participants.
 // See script/ops/README.md for every option, the exit codes and what each tool reads and sends.
 //
 // `main(argv, deps)` is also called in-process by test/ops-tools with deps = { l2, l1, abis,
@@ -19,8 +20,9 @@ const weekly = require("./lib/weekly");
 const pause = require("./lib/pause");
 const records = require("./lib/records");
 const participants = require("./lib/participants");
+const settlements = require("./lib/settlements");
 
-const TOOLS = ["verify-deployment", "pause-all", "unpause-all", "records-by-attestor", "weekly-checks", "participants"];
+const TOOLS = ["verify-deployment", "pause-all", "unpause-all", "records-by-attestor", "revoked-settlements", "weekly-checks", "participants"];
 
 const COMMON = {
   help: "bool", json: "bool", strict: "bool",
@@ -36,6 +38,7 @@ const SPECS = {
   "pause-all": { ...COMMON, ...WRITE, only: "list" },
   "unpause-all": { ...COMMON, ...WRITE, only: "list", decision: "string" },
   "records-by-attestor": { ...COMMON, ...WRITE, attestor: "string", app: "string", "to-block": "string", "revoke-plan": "bool", incident: "string", records: "list" },
+  "revoked-settlements": { ...COMMON, ...WRITE, "to-block": "string", orders: "list", "freeze-plan": "bool", incident: "string" },
   participants: { ...COMMON, ...WRITE, admit: "list", remove: "list", "open-transfers": "bool", decision: "string", force: "bool" },
 };
 
@@ -51,6 +54,7 @@ pause-all:           --only <Contract,...>  (EDSD, PoVGate, TradeSettlement, Ene
 unpause-all:         --only <Contract,...>  --decision <incident decision ref>   (refused while a precondition fails)
 records-by-attestor: <attestor> | --attestor <addr>  --app trade|energy|<appId>  --to-block <n>
                      --revoke-plan --incident <INC-n> [--records <id,...>]
+revoked-settlements: --orders <orderId,...>  --to-block <n>  --freeze-plan --incident <INC-n>   (sender: the operator)
 participants:        (no action: the USDvf closed loop as it is)  --admit <0xaddr,...>  --remove <0xaddr,...> [--force]
                      --open-transfers --decision <owner's decision ref>      (default admin of the EDSD contract: the admin Safe)
 exit codes: 0 clean/done, 1 findings (or something left undone), 2 usage, 3 chain/runtime error, 4 refused`;
@@ -80,6 +84,7 @@ async function main(argv, deps = {}) {
       case "pause-all": return await runPause(ctx, expected, args, opts, out, human, deps);
       case "unpause-all": return await runUnpause(ctx, expected, args, opts, out, human, deps);
       case "records-by-attestor": return await runRecords(ctx, expected, args, opts, out, human, deps);
+      case "revoked-settlements": return await runRevokedSettlements(ctx, expected, args, opts, out, human, deps);
       case "participants": return await runParticipants(ctx, expected, args, opts, out, human, deps);
     }
   } catch (e) {
@@ -277,6 +282,9 @@ async function runRecords(ctx, expected, args, opts, out, human, deps) {
     if (!args.incident) throw new UsageError("--revoke-plan needs --incident <INC-n> (the reason recorded on chain)");
     const mode = writeMode(args);
     const plan = await records.revokePlan(ctx, attestor, found, key, { incident: args.incident, records: args.records });
+    // A revoked trade record does not stop the other milestones of its order (D-31): say so.
+    const toRevoke = found.records.filter((r) => r.status === "VALID" && (!args.records.length || args.records.map((x) => x.toLowerCase()).includes(String(r.recordId).toLowerCase())));
+    plan.notes.push(...(await settlements.notesForRevocations(ctx, toRevoke)));
     for (const n of plan.notes) human(`  NOTE: ${n}`);
     const ex = await execute(ctx, plan.calls, args, mode, out, human, deps, { name: `EDMA ${args.incident}: attestor ${attestor}`, pipeline: false });
     json.plan = plan.calls.map(callJson);
@@ -291,6 +299,38 @@ async function runRecords(ctx, expected, args, opts, out, human, deps) {
       human("  after:");
       records.render(found, key, human, attestor);
     }
+  }
+  if (args.json) out(toJson({ ...json, findings: [...f] }));
+  else verify.renderFindings(f, human);
+  return core.exitFor(f, args.strict);
+}
+
+// ─── revoked-settlements ─────────────────────────────────────────────────────
+async function runRevokedSettlements(ctx, expected, args, opts, out, human, deps) {
+  for (const o of args.orders) if (!/^0x[0-9a-fA-F]{64}$/.test(o)) throw new UsageError(`--orders: not a bytes32 order id: ${o}`);
+  const scanOpts = { ...opts, toBlock: blockArg(args["to-block"], "--to-block"), orders: args.orders };
+  let found = await settlements.findRevokedSettlements(ctx, scanOpts);
+  settlements.render(found, human);
+  let f = settlements.settlementFindings(found);
+  const json = { tool: "revoked-settlements", scan: { from: found.from, to: found.to, events: found.settledScanned }, orders: found.orders };
+  if (args["freeze-plan"]) {
+    if (!args.incident) throw new UsageError("--freeze-plan needs --incident <INC-n> (the reason recorded on chain)");
+    const mode = writeMode(args);
+    const calls = settlements.freezePlan(ctx, found, { incident: args.incident, operator: expected.operator });
+    const ex = await execute(ctx, calls, args, mode, out, human, deps, { name: `EDMA ${args.incident}: freeze open milestones of orders with revoked records`, pipeline: false });
+    json.plan = calls.map(callJson);
+    json.safeBatches = ex.written;
+    if (mode.send) {
+      json.results = ex.results.map(resultJson);
+      found = await settlements.findRevokedSettlements(ctx, scanOpts);
+      f = settlements.settlementFindings(found);
+      for (const u of ex.unsent) f.error("revoked-settlements", `${u.call.contract}.${u.call.fn} not sent: ${u.reason}`);
+      json.after = { orders: found.orders };
+      human("  after:");
+      settlements.render(found, human);
+    }
+  } else if (args.send || args["safe-batch"]) {
+    throw new UsageError("nothing to send: give --freeze-plan --incident <INC-n>");
   }
   if (args.json) out(toJson({ ...json, findings: [...f] }));
   else verify.renderFindings(f, human);

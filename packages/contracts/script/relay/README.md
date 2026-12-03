@@ -130,8 +130,11 @@ run stops and says so; the next run proves again against another game.
 The L2 messenger puts `baseGas(message, minGasLimit)` on the withdrawal: 200 000 + 16 per message
 byte + `minGasLimit · 64/63` + 85 000. The portal reverts unless it can forward that much to the
 L1 messenger, and the messenger marks the message *failed* unless `minGasLimit` (+ 45 000) is
-still available for the target. So a finalize transaction for an attestor export
-(`minGasLimit` 1 200 000) needs a gas *limit* of about 1.7 M although it used 244 360. A plain
+still available for the target. So a finalize transaction for an attestor export needs a
+gas *limit* well above what it uses: with the pre-Amsterdam flat floor of 1 200 000 it needed about
+1.7 M although it used 244 360; today the floor is `ATTESTORS_BASE_GAS_LIMIT` + n ×
+`ATTESTOR_GAS_LIMIT` = 200 000 + 335 000 × n (5 560 000 for 16 attestors, decision D-27), so the
+limit is about `minGasLimit · (64/63)²` + 0.3 M: ≈ 0.85 M for one attestor, ≈ 6.0 M for 16. A plain
 `eth_estimateGas` returns less than that (the gas at which the outer call merely does not
 revert) and the message then fails inside the messenger; this is why the estimate is taken from
 the estimation address.

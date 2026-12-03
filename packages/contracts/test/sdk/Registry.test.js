@@ -370,7 +370,8 @@ describe("SDK RegistryClient and GateClient: the PoV core", function () {
       expect(await registry.isFactPurposeRegistered(FACT_NEW, id("STORAGE"))).to.equal(true);
       expect(await f.registry.isFactPurposeRegistered(FACT_NEW, id("STORAGE"))).to.equal(true);
       e = await revertOf(() => registryAs(f.admin).registerFactPurpose(id("UNKNOWN_TYPE"), id("STORAGE")));
-      expect(e.errorName).to.equal("SchemaFactTypeNotRegistered");
+      expect(e.errorName).to.equal("FactTypeNotRegistered");
+      expect(e.errorArgs).to.deep.equal({ factType: id("UNKNOWN_TYPE") });
       e = await revertOf(() => registryAs(f.admin).registerFactPurpose(FACT_NEW, ethers.ZeroHash));
       expect(e.errorName).to.equal("ZeroValue");
       await registryAs(f.ownerA).setSchema(core.APP_A, SCHEMA_NEW, schema);

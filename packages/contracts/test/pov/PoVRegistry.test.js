@@ -647,19 +647,31 @@ describe("PoVRegistry", function () {
         .to.be.revertedWithCustomError(registry, "NotNetworkAdmin");
     });
 
-    it("reverts SchemaFactTypeNotRegistered for a fact type that is not registered (never, zero, or unregistered again)", async function () {
+    it("allowing on a fact type that is not registered (never, zero, or unregistered again) reverts FactTypeNotRegistered; disallowing does not", async function () {
       const { registry, admin } = await loadFixture(deployWithApps);
-      for (const allowed of [true, false]) {
-        await expect(registry.connect(admin).setFactTypeApplication(FACT_X, APP_A, allowed))
-          .to.be.revertedWithCustomError(registry, "SchemaFactTypeNotRegistered");
-        await expect(registry.connect(admin).setFactTypeApplication(ZERO32, APP_A, allowed))
-          .to.be.revertedWithCustomError(registry, "SchemaFactTypeNotRegistered");
+      for (const ft of [FACT_X, ZERO32]) {
+        await expect(registry.connect(admin).setFactTypeApplication(ft, APP_A, true))
+          .to.be.revertedWithCustomError(registry, "FactTypeNotRegistered").withArgs(ft);
+        await expect(registry.connect(admin).setFactTypeApplication(ft, APP_A, false))
+          .to.emit(registry, "FactTypeApplicationSet").withArgs(ft, APP_A, false);
       }
       expect(await registry.isFactTypeAllowed(FACT_X, APP_A)).to.equal(false);
 
       await registry.connect(admin).registerFactType(FACT_BOL, false);
       await expect(registry.connect(admin).setFactTypeApplication(FACT_BOL, APP_A, true))
-        .to.be.revertedWithCustomError(registry, "SchemaFactTypeNotRegistered");
+        .to.be.revertedWithCustomError(registry, "FactTypeNotRegistered").withArgs(FACT_BOL);
+    });
+
+    it("an allowance withdrawn while the fact type is unregistered stays withdrawn when it is registered again; one not withdrawn comes back", async function () {
+      const { registry, admin } = await loadFixture(deployWithApps);
+      expect(await registry.isFactTypeAllowed(FACT_BOL, APP_A)).to.equal(true);
+      expect(await registry.isFactTypeAllowed(FACT_BOL, APP_B)).to.equal(true);
+      await registry.connect(admin).registerFactType(FACT_BOL, false);
+      await registry.connect(admin).setFactTypeApplication(FACT_BOL, APP_A, false); // withdrawn while unregistered
+      await registry.connect(admin).registerFactType(FACT_BOL, true);
+      expect(await registry.isFactTypeAllowed(FACT_BOL, APP_A)).to.equal(false);
+      // documented (IPoVRegistry.registerFactType, D-31): what was not withdrawn returns
+      expect(await registry.isFactTypeAllowed(FACT_BOL, APP_B)).to.equal(true);
     });
 
     it("reverts ApplicationNotFound for an application that does not exist", async function () {
@@ -1027,23 +1039,24 @@ describe("PoVRegistry", function () {
       await expect(registry.connect(gateEoa).recordPasses(APP_A, [attestor.address, stranger.address]))
         .to.be.revertedWithCustomError(registry, "AttestorNotFound");
       expect((await registry.getAttestor(APP_A, attestor.address)).passCount).to.equal(1n);
-      // same counter as the single-attestor function
-      await registry.connect(gateEoa).recordPass(APP_A, attestor.address);
-      expect((await registry.getAttestor(APP_A, attestor.address)).passCount).to.equal(2n);
+      // the single-attestor recordPass no longer exists (decision D-31)
+      expect(registry.interface.getFunction("recordPass")).to.equal(null);
     });
 
-    for (const fn of ["recordPass", "recordFail", "recordReversal"]) {
+    // recordPasses takes a list; the others one key.
+    const arg = (fn, a) => (fn === "recordPasses" ? [a] : a);
+    for (const fn of ["recordPasses", "recordFail", "recordReversal"]) {
       it(`${fn}: only the gate`, async function () {
         const { registry, admin, ownerA, stranger, attestor } = await loadFixture(eoaGate);
         for (const s of [admin, ownerA, stranger, attestor]) {
-          await expect(registry.connect(s)[fn](APP_A, attestor.address))
+          await expect(registry.connect(s)[fn](APP_A, arg(fn, attestor.address)))
             .to.be.revertedWithCustomError(registry, "NotGate");
         }
       });
 
       it(`${fn}: reverts for a key not admitted in the application`, async function () {
         const { registry, gateEoa, other } = await loadFixture(eoaGate);
-        await expect(registry.connect(gateEoa)[fn](APP_A, other.address))
+        await expect(registry.connect(gateEoa)[fn](APP_A, arg(fn, other.address)))
           .to.be.revertedWithCustomError(registry, "AttestorNotFound");
       });
     }
@@ -1053,14 +1066,14 @@ describe("PoVRegistry", function () {
       const registry = await (await ethers.getContractFactory("PoVRegistry")).deploy(admin.address);
       await registry.connect(admin).registerApplication(APP_A, ownerA.address, "A");
       await registry.connect(ownerA).admitAttestor(APP_A, attestor.address, ORG_1, [ROLE_INSPECTOR]);
-      await expect(registry.connect(admin).recordPass(APP_A, attestor.address))
+      await expect(registry.connect(admin).recordPasses(APP_A, [attestor.address]))
         .to.be.revertedWithCustomError(registry, "NotGate");
     });
 
     it("counters are kept per (application, attestor)", async function () {
       const { registry, gateEoa, attestor } = await loadFixture(eoaGate);
-      await registry.connect(gateEoa).recordPass(APP_A, attestor.address);
-      await registry.connect(gateEoa).recordPass(APP_A, attestor.address);
+      await registry.connect(gateEoa).recordPasses(APP_A, [attestor.address]);
+      await registry.connect(gateEoa).recordPasses(APP_A, [attestor.address]);
       await registry.connect(gateEoa).recordFail(APP_A, attestor.address);
       await registry.connect(gateEoa).recordReversal(APP_B, attestor.address);
 
@@ -1198,7 +1211,7 @@ describe("PoVRegistry", function () {
           .to.be.revertedWithCustomError(registry, "NotNetworkAdmin").withArgs(s.address);
       }
       await expect(registry.connect(admin).registerFactPurpose(FACT_X, PURPOSE_X))
-        .to.be.revertedWithCustomError(registry, "SchemaFactTypeNotRegistered");
+        .to.be.revertedWithCustomError(registry, "FactTypeNotRegistered").withArgs(FACT_X);
       await expect(registry.connect(admin).registerFactPurpose(FACT_BOL, ZERO32))
         .to.be.revertedWithCustomError(registry, "ZeroValue");
       expect(await registry.isFactPurposeRegistered(FACT_BOL, PURPOSE_X)).to.equal(false);
@@ -1236,7 +1249,7 @@ describe("PoVRegistry", function () {
           .to.be.revertedWithCustomError(registry, "NotNetworkAdmin").withArgs(s.address);
       }
       await expect(registry.connect(admin).setFactTypeAttestor(FACT_X, outsider.address, true))
-        .to.be.revertedWithCustomError(registry, "SchemaFactTypeNotRegistered");
+        .to.be.revertedWithCustomError(registry, "FactTypeNotRegistered").withArgs(FACT_X);
       await expect(registry.connect(admin).setFactTypeAttestor(FACT_BOL, ethers.ZeroAddress, true))
         .to.be.revertedWithCustomError(registry, "ZeroAddress");
 
@@ -1256,6 +1269,36 @@ describe("PoVRegistry", function () {
       expect(await registry.isFactTypeAttestor(FACT_BOL, inspector.address)).to.equal(false);
       await registry.connect(admin).registerFactType(FACT_BOL, true);
       expect(await registry.isFactTypeAttestor(FACT_BOL, inspector.address)).to.equal(true);
+    });
+
+    it("setFactTypeAttestor: withdrawing is accepted while the fact type is unregistered (approving is not), and the withdrawal survives re-registration; a kept approval returns with its old approvedSince", async function () {
+      const { registry, admin, inspector, carrier, outsider } = await loadFixture(deployWithApps);
+      const sinceInspector = await registry.approvedSince(FACT_BOL, inspector.address);
+      const sinceCarrier = await registry.approvedSince(FACT_BOL, carrier.address);
+      expect(sinceInspector).to.be.greaterThan(0n);
+      expect(await registry.isFactTypeAttestor(FACT_BOL, carrier.address)).to.equal(true);
+
+      await registry.connect(admin).registerFactType(FACT_BOL, false);
+      await expect(registry.connect(admin).setFactTypeAttestor(FACT_BOL, outsider.address, true))
+        .to.be.revertedWithCustomError(registry, "FactTypeNotRegistered").withArgs(FACT_BOL);
+      await expect(registry.connect(admin).setFactTypeAttestor(FACT_BOL, inspector.address, false))
+        .to.emit(registry, "FactTypeAttestorSet").withArgs(FACT_BOL, inspector.address, false);
+      // zero address still refused when withdrawing
+      await expect(registry.connect(admin).setFactTypeAttestor(FACT_BOL, ethers.ZeroAddress, false))
+        .to.be.revertedWithCustomError(registry, "ZeroAddress");
+      // a fact type never registered: withdrawing is accepted too (no-op that emits)
+      await expect(registry.connect(admin).setFactTypeAttestor(id("FACT_NEVER"), outsider.address, false))
+        .to.emit(registry, "FactTypeAttestorSet");
+
+      await ethers.provider.send("evm_increaseTime", [100]);
+      await registry.connect(admin).registerFactType(FACT_BOL, true);
+      expect(await registry.isFactTypeAttestor(FACT_BOL, inspector.address)).to.equal(false);
+      // the kept approval is back, with the approvedSince of before (documented, D-31)
+      expect(await registry.isFactTypeAttestor(FACT_BOL, carrier.address)).to.equal(true);
+      expect(await registry.approvedSince(FACT_BOL, carrier.address)).to.equal(sinceCarrier);
+      // re-approving the withdrawn key starts a new period
+      await registry.connect(admin).setFactTypeAttestor(FACT_BOL, inspector.address, true);
+      expect(await registry.approvedSince(FACT_BOL, inspector.address)).to.be.greaterThan(sinceInspector);
     });
   });
 

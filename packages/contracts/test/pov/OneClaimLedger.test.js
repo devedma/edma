@@ -4,10 +4,24 @@ const { loadFixture } = require("@nomicfoundation/hardhat-network-helpers");
 const { id, APP_A, APP_B } = require("./_fixture");
 
 describe("OneClaimLedger", function () {
+  // The gate must be a contract whose `ledger()` is this ledger (GateLedgerMismatch otherwise).
+  // A LedgerGateStub plays the gate; its address is impersonated so `claim` can be called from it.
+  async function stubSigner(stub) {
+    const addr = await stub.getAddress();
+    await ethers.provider.send("hardhat_impersonateAccount", [addr]);
+    await ethers.provider.send("hardhat_setBalance", [addr, "0x56BC75E2D63100000"]);
+    return ethers.getSigner(addr);
+  }
+
   async function deploy() {
-    const [deployer, gateEoa, stranger, other] = await ethers.getSigners();
+    const [deployer, stranger] = await ethers.getSigners();
     const ledger = await (await ethers.getContractFactory("OneClaimLedger")).deploy();
-    return { ledger, deployer, gateEoa, stranger, other };
+    const Stub = await ethers.getContractFactory("LedgerGateStub");
+    const stub = await Stub.deploy(await ledger.getAddress());
+    const otherStub = await Stub.deploy(await ledger.getAddress());
+    const gateEoa = await stubSigner(stub); // name kept: the account that acts as the gate
+    const other = await stubSigner(otherStub);
+    return { ledger, deployer, gateEoa, stranger, other, Stub };
   }
 
   async function withGate() {
@@ -49,6 +63,43 @@ describe("OneClaimLedger", function () {
       await expect(ledger.connect(deployer).setGate(gateEoa.address))
         .to.be.revertedWithCustomError(ledger, "GateAlreadySet");
       expect(await ledger.gate()).to.equal(gateEoa.address);
+    });
+  });
+
+  describe("setGate: the gate must name this ledger", function () {
+    it("rejects an account without code", async function () {
+      const { ledger, deployer, stranger } = await loadFixture(deploy);
+      await expect(ledger.connect(deployer).setGate(stranger.address))
+        .to.be.revertedWithCustomError(ledger, "GateLedgerMismatch").withArgs(stranger.address);
+    });
+
+    it("rejects a gate of another ledger", async function () {
+      const { ledger, deployer, Stub } = await loadFixture(deploy);
+      const otherLedger = await (await ethers.getContractFactory("OneClaimLedger")).deploy();
+      const foreign = await Stub.deploy(await otherLedger.getAddress());
+      await expect(ledger.connect(deployer).setGate(await foreign.getAddress()))
+        .to.be.revertedWithCustomError(ledger, "GateLedgerMismatch").withArgs(await foreign.getAddress());
+      expect(await ledger.gate()).to.equal(ethers.ZeroAddress);
+    });
+
+    it("rejects a contract without ledger()", async function () {
+      const { ledger, deployer } = await loadFixture(deploy);
+      const noLedger = await (await ethers.getContractFactory("OneClaimLedger")).deploy();
+      await expect(ledger.connect(deployer).setGate(await noLedger.getAddress()))
+        .to.be.revertedWithCustomError(ledger, "GateLedgerMismatch");
+    });
+
+    it("accepts a real PoVGate built on this ledger, refuses one built on another", async function () {
+      const [admin] = await ethers.getSigners();
+      const registry = await (await ethers.getContractFactory("PoVRegistry")).deploy(admin.address);
+      const ledger = await (await ethers.getContractFactory("OneClaimLedger")).deploy();
+      const otherLedger = await (await ethers.getContractFactory("OneClaimLedger")).deploy();
+      const Gate = await ethers.getContractFactory("PoVGate");
+      const wrong = await Gate.deploy(await registry.getAddress(), await otherLedger.getAddress());
+      await expect(ledger.setGate(await wrong.getAddress()))
+        .to.be.revertedWithCustomError(ledger, "GateLedgerMismatch");
+      const right = await Gate.deploy(await registry.getAddress(), await ledger.getAddress());
+      await expect(ledger.setGate(await right.getAddress())).to.emit(ledger, "GateSet");
     });
   });
 

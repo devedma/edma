@@ -159,7 +159,7 @@ deployed on a public network (the token is immutable; it is a change of about 40
 `L2EDM.burn` plus the `L1EDMBurner`). `deploy-edm.js` prints whether the L1 token's bytecode
 contains the `burn(uint256)` selector, as a first hint.
 
-**What must be known about EDM on Ethereum** (spec §6: `0xf6fb…5029`, 500M fixed) before a
+**What must be known about EDM on Ethereum** (spec §5 and O-26: a fixed supply of 500M) before a
 public deployment: is `burn(uint256)` public (option 3)? 18 decimals (BurnReserve requires it)?
 no fee on transfer, no rebasing (the standard bridge does not support them)? is it a proxy,
 and who can upgrade, mint, pause or blacklist (a blacklisted or paused bridge address would

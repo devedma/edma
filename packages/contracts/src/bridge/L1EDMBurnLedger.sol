@@ -127,12 +127,24 @@ contract L1EDMBurnLedger is IEDMBurnReceiver {
 
     /// @notice Escrowed EDM that is not known to be burned: at most this much can ever come
     ///         back to Ethereum through the bridge.
+    /// @dev Saturates at zero instead of reverting. Every update checks `burnedOnL2 <= escrowed()`,
+    ///      so the escrow can fall below `burnedOnL2` only if the L1StandardBridge releases burned
+    ///      EDM (an upgrade of the bridge, outside this contract's control). A view used by
+    ///      monitoring must still answer then; compare `escrowed()` with `burnedOnL2` to detect
+    ///      that case (decision D-31).
     function escrowedNotBurned() external view returns (uint256) {
-        return escrowed() - burnedOnL2;
+        uint256 held = escrowed();
+        uint256 burned = burnedOnL2;
+        return held > burned ? held - burned : 0;
     }
 
     /// @notice `EDM.totalSupply()` on Ethereum minus the EDM burned on L2.
+    /// @dev Saturates at zero instead of reverting, for the same reason as `escrowedNotBurned`
+    ///      (Ethereum's supply can fall below `burnedOnL2` only if EDM burned on L2 were released
+    ///      and then burned on Ethereum).
     function effectiveTotalSupply() external view returns (uint256) {
-        return IERC20(EDM).totalSupply() - burnedOnL2;
+        uint256 supply = IERC20(EDM).totalSupply();
+        uint256 burned = burnedOnL2;
+        return supply > burned ? supply - burned : 0;
     }
 }

@@ -17,6 +17,7 @@ Object.defineProperty(exports, "FEE_ROUTER_ABI", { enumerable: true, get: functi
 Object.defineProperty(exports, "POV_GATE_ABI", { enumerable: true, get: function () { return abis_1.POV_GATE_ABI; } });
 Object.defineProperty(exports, "TRADE_SETTLEMENT_ABI", { enumerable: true, get: function () { return abis_1.TRADE_SETTLEMENT_ABI; } });
 const base_1 = require("./base");
+const deployment_1 = require("./deployment");
 const convert_1 = require("./convert");
 const decode_1 = require("./decode");
 const evidence_1 = require("./evidence");
@@ -73,18 +74,42 @@ class EdmaClient {
         const [gate, edsd, feeRouter] = await Promise.all([settlement.gate(), settlement.edsd(), settlement.feeRouter()]);
         return new EdmaClient({ settlement: settlementAddress, gate, edsd, feeRouter }, runner);
     }
-    /** Build a client from the address file written by the deploy script. */
+    /**
+     * Build a client from the address file written by the deploy script: `contracts.TradeSettlement`,
+     * `contracts.PoVGate`, `contracts.EDSD` (and `contracts.FeeRouter` when present). A missing key
+     * throws a `DeploymentKeyError` naming it, like every other client's `fromDeployment`.
+     */
     static fromDeployment(deployment, runner) {
-        const c = deployment.contracts;
-        for (const name of ["TradeSettlement", "PoVGate", "EDSD"]) {
-            if (!c[name])
-                throw new Error(`deployment file has no address for ${name}`);
-        }
-        return new EdmaClient({ settlement: c.TradeSettlement, gate: c.PoVGate, edsd: c.EDSD, feeRouter: c.FeeRouter }, runner);
+        return new EdmaClient({
+            settlement: (0, deployment_1.deploymentAddress)(deployment, ["contracts.TradeSettlement"], "TradeSettlement"),
+            gate: (0, deployment_1.deploymentAddress)(deployment, ["contracts.PoVGate"], "the PoV gate"),
+            edsd: (0, deployment_1.deploymentAddress)(deployment, ["contracts.EDSD"], "the EDSD contract (USDvf)"),
+            feeRouter: (0, deployment_1.optionalDeploymentAddress)(deployment, ["contracts.FeeRouter"]),
+        }, runner);
     }
     /** True when this client can send transactions. */
     get canWrite() {
         return (0, base_1.canWrite)(this.runner);
+    }
+    /** The write options of this client (empty for a client not made by `withTxOptions`). */
+    get txOptions() {
+        return this.writeState?.options ?? {};
+    }
+    /**
+     * A copy of this client whose writes use `options` (merged over this client's own): nonce,
+     * gas limit, fees, confirmations, finality. This client is not changed. The copy's `pov`,
+     * `settlementRoles`, `edsdRoles` and `feeRouterRoles()` use the same options and share one
+     * nonce counter: a `nonce` is used by the copy's first transaction, whichever client sends it,
+     * and counted up by each one after it.
+     *
+     *   const r = await client.withTxOptions({ gasLimit: 900_000n, finality: "safe" }).settle(…);
+     */
+    withTxOptions(options) {
+        return (0, base_1.cloneWithWriteState)(this, (0, base_1.writeStateOf)(this.writeState, options));
+    }
+    /** @internal a copy that shares an existing write state */
+    withWriteState(state) {
+        return (0, base_1.cloneWithWriteState)(this, state);
     }
     // ─── Reads: orders ──────────────────────────────────────────────────────────
     /** The PoV application id TradeSettlement is a consumer of (cached). */
@@ -369,7 +394,7 @@ class EdmaClient {
             const router = await this.feeRouter();
             this.cachedFeeRouterRoles = new roles_1.RoleAdmin("FeeRouter", await router.getAddress(), this.runner);
         }
-        return this.cachedFeeRouterRoles;
+        return this.writeState ? this.cachedFeeRouterRoles.withWriteState(this.writeState) : this.cachedFeeRouterRoles;
     }
     /**
      * `FeeRouter.quote`: the fee on `baseAmount` for an order of `orderTotal` that has already paid
@@ -490,15 +515,15 @@ class EdmaClient {
      * `InvalidCumulativeCap`). Affects quotes and orders funded afterwards, never a funded order.
      */
     async setGlobalFee(feeCode, rateBps, cumulativeCapBps) {
-        return (0, base_1.sendTx)(await this.feeRouter(), "FeeRouter", "setGlobalFee", [feeCode, rateBps, cumulativeCapBps], this.book);
+        return (0, base_1.sendTx)(await this.feeRouter(), "FeeRouter", "setGlobalFee", [feeCode, rateBps, cumulativeCapBps], this.book, this.writeState);
     }
     /** FeeRouter default admin: override an active fee code in one corridor (same bounds as `setGlobalFee`). */
     async setCorridorOverride(corridorId, feeCode, rateBps, cumulativeCapBps) {
-        return (0, base_1.sendTx)(await this.feeRouter(), "FeeRouter", "setCorridorOverride", [corridorId, feeCode, rateBps, cumulativeCapBps], this.book);
+        return (0, base_1.sendTx)(await this.feeRouter(), "FeeRouter", "setCorridorOverride", [corridorId, feeCode, rateBps, cumulativeCapBps], this.book, this.writeState);
     }
     /** FeeRouter default admin: remove a corridor override; the corridor falls back to the global fee. */
     async clearCorridorOverride(corridorId, feeCode) {
-        return (0, base_1.sendTx)(await this.feeRouter(), "FeeRouter", "clearCorridorOverride", [corridorId, feeCode], this.book);
+        return (0, base_1.sendTx)(await this.feeRouter(), "FeeRouter", "clearCorridorOverride", [corridorId, feeCode], this.book, this.writeState);
     }
     // ─── Writes: orders ─────────────────────────────────────────────────────────
     /** Operator: create an order with its full milestone schedule. */
@@ -521,6 +546,9 @@ class EdmaClient {
      * TradeSettlement, the EDSD contract or the gate is paused.
      */
     async settle(orderId, milestoneId, povHash, factHash, attestations) {
+        // Read alongside the transaction, not after it: the order's corridor (fixed at createOrder)
+        // and the two fee recipients, which tell the fee shares apart in the transaction's logs.
+        const context = Promise.all([this.read("getOrder", orderId).then(convert_1.toOrder), this.feeRecipients()]).catch(() => null);
         const tx = await this.write("settle", orderId, milestoneId, povHash, factHash, attestations);
         const settled = (0, decode_1.findEvent)(tx.events, "MilestoneSettled", "TradeSettlement");
         if (settled) {
@@ -530,7 +558,7 @@ class EdmaClient {
                 ...(0, decode_1.describeOutcome)(types_1.Outcome.PASS, "PASS"),
                 receiptId,
                 recordId: settled.args.recordId,
-                receipt: await this.getReceipt(receiptId),
+                receipt: await this.receiptFromTransaction(tx, settled, orderId, milestoneId, povHash, await context),
                 ...tx,
             };
         }
@@ -720,6 +748,60 @@ class EdmaClient {
         return (0, decode_1.describeOutcome)(outcome, reason);
     }
     // ─── Internal ───────────────────────────────────────────────────────────────
+    /**
+     * The receipt of a settlement, from the mined transaction itself: ids, supplier and amounts
+     * from `MilestoneSettled`, the treasury and burn-reserve shares from the USDvf `Transfer`s the
+     * release made (treasury first, then burn reserve; a zero share makes none), `povHash` from
+     * the call, `settledAt` from the block the transaction is in (read by its hash). Only when
+     * the shares cannot be told apart from the logs (both recipients the same address and one
+     * share zero, or a recipient changed while the transaction was pending) is `getReceipt` read,
+     * pinned to the transaction's block.
+     */
+    async receiptFromTransaction(tx, settled, orderId, milestoneId, povHash, context) {
+        const a = settled.args;
+        const receiptId = a.receiptId;
+        const pinned = async () => (0, convert_1.toReceipt)(await (0, base_1.callView)(this.settlement, "TradeSettlement", "getReceipt", [receiptId, { blockTag: tx.blockNumber }]));
+        if (!context)
+            return pinned();
+        const [order, { treasury, burnReserve }] = context;
+        const supplier = ethers_1.ethers.getAddress(a.supplier);
+        const fee = a.fee;
+        const shares = tx.events.filter((e) => e.contract === "EDSD" && e.name === "Transfer" && ethers_1.ethers.getAddress(e.args.from) === supplier);
+        const to = shares.map((e) => ethers_1.ethers.getAddress(e.args.to));
+        const value = shares.map((e) => e.args.value);
+        let split = null;
+        if (shares.length === 0 && fee === 0n)
+            split = [0n, 0n];
+        else if (shares.length === 2 && to[0] === treasury && to[1] === burnReserve)
+            split = [value[0], value[1]];
+        else if (shares.length === 1 && to[0] === treasury && to[0] !== burnReserve)
+            split = [value[0], 0n];
+        else if (shares.length === 1 && to[0] === burnReserve && to[0] !== treasury)
+            split = [0n, value[0]];
+        if (!split || split[0] + split[1] !== fee || order.corridorId === ethers_1.ethers.ZeroHash)
+            return pinned();
+        const provider = this.runner.provider;
+        if (!provider)
+            throw new Error("the runner has no provider");
+        const block = await provider.getBlock(tx.blockHash);
+        if (!block)
+            return pinned();
+        return {
+            receiptId,
+            recordId: a.recordId,
+            orderId,
+            milestoneId,
+            corridorId: order.corridorId,
+            povHash,
+            supplier,
+            trancheGross: a.trancheGross,
+            fee,
+            treasuryAmount: split[0],
+            burnReserveAmount: split[1],
+            netToSupplier: a.netToSupplier,
+            settledAt: block.timestamp,
+        };
+    }
     useFeeRouter(address) {
         const feeRouter = ethers_1.ethers.getAddress(address);
         this.addresses.feeRouter = feeRouter;
@@ -739,10 +821,10 @@ class EdmaClient {
         return (0, base_1.callView)(this.edsd, "EDSD", method, args);
     }
     write(method, ...args) {
-        return (0, base_1.sendTx)(this.settlement, "TradeSettlement", method, args, this.book);
+        return (0, base_1.sendTx)(this.settlement, "TradeSettlement", method, args, this.book, this.writeState);
     }
     writeEdsd(method, ...args) {
-        return (0, base_1.sendTx)(this.edsd, "EDSD", method, args, this.book);
+        return (0, base_1.sendTx)(this.edsd, "EDSD", method, args, this.book, this.writeState);
     }
 }
 exports.EdmaClient = EdmaClient;

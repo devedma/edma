@@ -1,6 +1,10 @@
 # @edma/sdk
 
-TypeScript client (ethers v6) for the EDMA L2 contracts. Version 0.6.0 follows decision D-30:
+TypeScript client (ethers v6) for the EDMA L2 contracts. Version 0.7.0 adds what an integrator
+running it in production needs: transaction options and a wait policy for every write, OP Stack
+finality (`waitForFinality`), paginated log scans and an `EventIndexer` with reorganisation
+detection, and an installable tarball (`scripts/pack.sh`); nothing is removed, see
+[Changes in 0.7.0](#changes-in-070). Version 0.6.0 follows decision D-30:
 USDvf is a closed loop at launch (only participants can receive it until the default admin opens
 transfers for good); see [Changes in 0.6.0](#changes-in-060) and
 [The closed loop of USDvf](#the-closed-loop-of-usdvf-d-30). Version 0.5.3 follows the hardening of
@@ -26,13 +30,112 @@ and wallets: [Integrating USDvf on Ethereum](#integrating-usdvf-on-ethereum).
 | `export.ts` | `ExporterClient` (L2) and `MirrorClient` (L1): export a record and its attestors, find and send stale statuses (`isStatusStale`, `staleRecords`, `exportStaleStatuses`), read the mirrored record (`statusDetail`: reported and stored status at one block), recompute and check its hash |
 | `bridge.ts` | `EdsdBridgeClient`: USDvf between EDMA L2 and Ethereum (`EDSD` ↔ `L1EDSD`) through the canonical StandardBridge, every documented foot-gun refused before sending, escrow vs L1 supply (`supplyCheck`). `EdmClient`: L2EDM (balances, holder `burn` / `burnFrom`, counters, `reportBurned` with the gas floor read from chain) and the L1EDMBurnLedger (`burnedOnL2`, `escrowed`, `effectiveTotalSupply`), `checkConsistency` across the two chains |
 | `opstack.ts` | The OP Stack contracts the bridge tokens use (StandardBridge, CrossDomainMessenger, L2ToL1MessagePasser, OptimismPortal2; hand-written fragments, decoded like the EDMA ones); withdrawal hashing (`hashWithdrawal`, `parseWithdrawals`, `hashCrossDomainMessage`) and `withdrawalStatus`: the stage of an L2 withdrawal on L1 |
-| `deployment.ts` | Reading `deployments/<network>/addresses.json`: every client's `fromDeployment`, `DeploymentKeyError` naming a missing key, the `closedLoop` section (`closedLoopFromDeployment`), `isEdsdBridged` / `EdsdNotBridgedError` for a deployment without L1EDSD |
+| `base.ts` | What every client shares: write options (`withTxOptions`: nonce, gas, fees, confirmations, finality), `waitForFinality` (safe / finalized head with a block-hash check), `resolveBlockNumber` |
+| `events.ts` | Reading events: `scanLogs` / `logPages` (paginated `eth_getLogs`), `EventIndexer` (decoded events of the EDMA contracts from a checkpoint, up to the safe head, with reorganisation detection) |
+| `deployment.ts` | Reading `deployments/<network>/addresses.json`: every client's `fromDeployment` (`EdmaClient` included), `DeploymentKeyError` naming a missing key, the `closedLoop` section (`closedLoopFromDeployment`), `isEdsdBridged` / `EdsdNotBridgedError` for a deployment without L1EDSD |
 | `abis.ts` | The ABIs of the fifteen EDMA contracts (the twelve core ones and `L1EDSD`, `L2EDM`, `L1EDMBurnLedger`), generated from the compiled artifacts |
 | `types.ts` | The Solidity structs and enums as TypeScript types |
 
 A client built on a `Provider` is read-only; built on a `Signer` it can send transactions.
-Every write waits until its transaction is mined and returns `{ txHash, blockNumber, events }`,
-`events` being the decoded logs of the EDMA contracts.
+Every write waits until its transaction is mined and returns `{ txHash, blockNumber, blockHash,
+events }`, `events` being the decoded logs of the EDMA contracts.
+
+Every client's `fromDeployment(deployment, runner)` reads its addresses from the address file
+and throws a `DeploymentKeyError` (with `key`, the first path tried) when one is missing:
+
+```ts
+try {
+  EdmaClient.fromDeployment(deployment, provider);
+} catch (e) {
+  if (e instanceof DeploymentKeyError) e.key; // "contracts.EDSD"
+}
+```
+
+## Writes: options, waiting, and finality on an OP Stack chain
+
+Writes take no extra arguments. `withTxOptions(options)` returns a **copy** of a client whose
+writes use the options (merged over the copy's own); the client itself is unchanged. Every
+client has it (`EdmaClient`, `GateClient`, `RegistryClient`, `BurnReserveClient`,
+`EnergyClient`, `ExporterClient`, `RoleAdmin`, `EdsdBridgeClient`, `EdmClient`); the clients a
+copy holds (`EdmaClient.pov`, `.settlementRoles`, `.edsdRoles`, `feeRouterRoles()`, `.roles`)
+use the same options and share one nonce counter.
+
+```ts
+const c = client.withTxOptions({
+  nonce: 42,                         // the copy's first transaction; each one after it takes the next
+  gasLimit: 900_000n,
+  maxFeePerGas: 2_000_000_000n,      // or gasPrice (legacy), not both
+  maxPriorityFeePerGas: 1_000_000n,
+  confirmations: 1,                  // blocks on top of the inclusion block (default 1)
+  finality: "safe",                  // "mined" (default) | "safe" | "finalized"
+  pollIntervalMs: 2000,              // how often the safe / finalized head is read
+  timeoutMs: 120_000,                // for mining, and separately for the finality wait
+});
+const result = await c.settle(orderId, milestoneId, povHash, factHash, attestations);
+```
+
+There is no `value`: no EDMA contract function is payable. `checkWriteOptions(options)` throws
+for a bad field before anything is sent.
+
+**"Mined" is the unsafe head.** On an OP Stack chain a transaction is mined as soon as the
+sequencer puts it in a block. That block is first only in the sequencer's *unsafe* head: it
+becomes *safe* once the batch holding it is posted to L1 and derived from there, and
+*finalized* once that L1 data is final (about two L1 epochs later, roughly 13 minutes on
+Ethereum). Before it is safe, the block can be replaced by a reorganisation. Act off-chain
+(release goods, book revenue) on `finality: "safe"` or later, or wait afterwards:
+
+```ts
+const result = await client.fundOrder(orderId, paymentRef);   // returns when mined (unsafe head)
+await waitForFinality(provider, result, "safe");               // polls eth_getBlockByNumber("safe")
+```
+
+`waitForFinality(provider, { blockNumber, blockHash, txHash? }, "safe" | "finalized")` polls the
+head until it reaches the block, and on every poll checks that the block at that height still
+has the hash the transaction was mined in. A replaced block throws `TransactionReorgedError`
+(`reincludedIn` says where the node has the transaction now, or null); `timeoutMs` throws
+`FinalityTimeoutError`. Any `TxResult` carries the `blockHash` it needs.
+
+## Reading events: pagination and the EventIndexer
+
+Nodes and RPC providers limit `eth_getLogs`. Every scan of the SDK reads in chunks of
+`chunkSize` blocks (default `DEFAULT_LOG_CHUNK_SIZE`, 5 000) and halves a chunk the node refuses
+as too large: `scanLogs(provider, filter, { fromBlock, toBlock, chunkSize })`, `logPages` (the
+same, page by page), and the scan methods `ExporterClient.exportedRecords` / `staleRecords` /
+`exportStaleStatuses` and `RoleAdmin.holdersOf` / `roleHolders`. These take `(fromBlock, toBlock)`
+as before, or one `{ fromBlock, toBlock, chunkSize }` object. The exporter's scans start by
+default at the address file's `blockNumber` when the client was built with `fromDeployment`
+(`client.deploymentBlock`), else at 0. The role scans start at 0: roles are granted by the
+constructors and the deploy script, before that block.
+
+`EventIndexer` is the loop an ERP runs: decoded events of chosen contracts, from a checkpoint up
+to a head it trusts, with reorganisation detection by block hash.
+
+```ts
+const indexer = EventIndexer.fromDeployment(deployment, provider, {
+  contracts: ["TradeSettlement", "EDSD"],   // default: every contract of the file with an ABI
+  head: "safe",                             // default; "latest" = unsafe head, "finalized"
+  confirmations: 0,                         // blocks to stay behind that head
+  chunkSize: 5_000, maxBlocksPerPoll: 100_000,
+  events: ["MilestoneSettled", "Transfer"], // default: all
+});
+let checkpoint = await db.loadCheckpoint();  // null the first time: start at the file's blockNumber
+const r = await indexer.poll(checkpoint);
+if (r.reorg) {
+  // the checkpoint's block was replaced: drop what came from blocks after r.reorg.rewindTo
+  // (null: from the start), then poll again from r.checkpoint
+} else {
+  for (const e of r.events) { e.contract; e.name; e.args; e.blockNumber; e.blockHash; e.txHash; e.logIndex; }
+}
+await db.saveCheckpoint(r.checkpoint);       // with the effects of the events, in one transaction
+```
+
+The checkpoint is plain JSON (`{ blockNumber, blockHash, history }`): the last block processed
+and the earlier checkpoints (`historySize`, default 32) the indexer uses to find the newest one
+still on the chain after a reorganisation. `fromDeployment` starts at the file's `blockNumber`,
+the latest block when the deploy script finished: every order, settlement, export or meter
+reading comes after it; the events of the deployment itself (role grants, schemas, participants)
+come before it (give `fromBlock: 0` for those). `indexer.scan(range)` / `indexer.events(range)`
+read a range once, without a checkpoint.
 
 ## Outcomes: verdicts and reverts
 
@@ -105,7 +208,11 @@ await client.checkSignatures(claim, attestations);              // [true, false]
 ```
 
 `attest` returns the on-chain struct plus `consumer` (informational; not sent to the chain).
-Take `issuedAt` from the chain, and not earlier than
+Without `expiresAt` or `ttlSeconds` the validity window is min(3600 s, the schema's
+`maxAgeSeconds`), the schema read from the gate's registry through the signer's provider
+(`signer.defaultTtlSeconds(claim)`); 3600 s (`DEFAULT_ATTESTATION_TTL_SECONDS`) when it cannot
+be read (no provider, unknown schema). The gate refuses an attestation older than `maxAgeSeconds`
+whatever its `expiresAt` says. Take `issuedAt` from the chain, and not earlier than
 `RegistryClient.earliestIssuedAt(appId, attestor, sharedFactType?)`: what a key dated before its
 admission, before the lift of a network-wide suspension or — under a shared ("global") fact
 type — before the network's approval of the key is `E_SIGNED_WHILE_INACTIVE`.
@@ -297,6 +404,8 @@ check.ok;                                           // true: fields, L2 chain id
 // A keeper: revocations do not travel by themselves.
 const stale = await exporter.staleRecords(exporterDeploymentBlock);   // exported records whose revocation was not sent
 await exporter.exportStaleStatuses(exporterDeploymentBlock);          // one exportStatus per stale record
+// ExporterClient.fromDeployment starts these scans at the file's blockNumber; both read the logs in chunks:
+await exporter.exportStaleStatuses({ chunkSize: 2_000 });                // or { fromBlock, toBlock, chunkSize, minGasLimit }
 ```
 
 The gas floors (`MIN_RECORD_GAS_LIMIT` is 2,200,000 on the current exporter; the attestor floor
@@ -313,6 +422,7 @@ d.status;                // statusOf: what a consumer that pays out acts on (REV
 d.storedStatus;          // storedStatusOf: what the relayed messages left
 d.revocationDelivered;   // the record's own revocation reached L1
 d.revokedBySupersession; // REVOKED only because a later record of the subject is mirrored
+await mirror.statusDetail(recordId, "finalized"); // or "safe", "pending", a number, a bigint, "0x…"
 ```
 
 ## The closed loop of USDvf (D-30)
@@ -464,6 +574,9 @@ The chain's own computation is the oracle for every hash, subject, digest, quote
 | `Energy.test.js` | `EnergyClient`: devices, windows, serials (client-side and forced), allow-lists, simulations, roles |
 | `Export.test.js` | `ExporterClient` and `MirrorClient`, the stale-status helpers, `statusDetail` through supersession and delivery |
 | `Bridge.test.js` | `EdsdBridgeClient` and `EdmClient` on the real tokens with the StandardBridge / messenger mocks (ports of the OP Stack code paths): every refusal against what the chain does when the transfer is sent anyway; `withdrawalStatus` hashes against withdrawals a real devnet hashed on-chain, its stages against a scripted October-2024 portal; `fromDeployment` of every client |
+| `WriteOptions.test.js` | `withTxOptions` (nonce counter across held clients, gas and fee fields, legacy pricing), confirmations, finality, `waitForFinality` on a reorganised block and on a timeout, the receipt `settle` builds from its own transaction, the attestation validity default |
+| `Events.test.js` | `scanLogs` / `logPages` chunks and halving, block tags, the paginated exporter and role scans with their defaults, `statusDetail` with every tag, `EventIndexer` (checkpoints, bounded polls, confirmations, reorganisation and rewind) |
+| `Devnet.test.js` | read-only, against the running devnet (skipped elsewhere): the indexer on op-geth's safe head, `waitForFinality` on safe / finalized, `simulateSettle`, `simulateVerifyAs` as TradeSettlement, `checkTransfer`; sends no transaction (checks the dev keys' nonces) |
 | `Loader.test.js` | the stale-build guard of the test loader |
 
 ## Build and test (Docker only)
@@ -475,8 +588,33 @@ the dependencies of the Docker volume `edma-contracts-work`.
 packages/sdk/scripts/build.sh            # tsc → packages/sdk/dist, and a copy of the js in packages/contracts/test/sdk/dist
 packages/sdk/scripts/build.sh --check    # tsc --noEmit
 packages/sdk/scripts/test.sh             # build, then the test/sdk files in Hardhat
+packages/sdk/scripts/pack.sh             # build from src/ and pack → packages/sdk/pack/edma-sdk-<version>.tgz
+packages/sdk/scripts/pack.sh --test      # … then install it into an empty project in a clean container and load it
 scripts/docker-hardhat.sh --only "src test script" -- test    # the full contract suite (from edma-contracts/; build first)
+# read-only against the running devnet (deployments/devnet/addresses.json); sends no transaction:
+scripts/docker-hardhat.sh --devnet --only "src test/sdk" -- test test/sdk/Devnet.test.js --network edma_devnet
 ```
+
+### Installing the SDK in another project
+
+The package is not published (it is `private`) and `dist/` is not committed. `pack.sh` builds it
+from `src/` in Docker and runs `npm pack`: the tarball holds `package.json`, this README and
+`dist/` (JavaScript and `.d.ts` declarations, and `SOURCE_SHA256`, the fingerprint of the
+sources it was built from). npm gives every file a fixed timestamp, so the same sources give the
+same tarball; its SHA-256 is written next to it. An integrator installs it from a file path:
+
+```sh
+npm install /path/to/edma-sdk-0.7.0.tgz     # ethers ^6.13 comes from the integrator's registry
+```
+
+```ts
+import { EdmaClient, EventIndexer, waitForFinality } from "@edma/sdk"; // CommonJS: require("@edma/sdk")
+```
+
+`pack.sh --test` checks exactly that in a clean `node:22` container: `npm install` of the tarball
+into an empty project (ethers from the npm registry; without network access it says so and
+takes ethers from the Docker volume), `require("@edma/sdk")` with its main exports, and a
+`tsc --strict` compile against the installed declarations.
 
 ### The tests cannot run against a stale build
 
@@ -505,6 +643,44 @@ packages/sdk/scripts/build.sh
 `Abi.test.js` fails until this is done, naming the contract whose ABI moved.
 
 With a working `npm install` on the host, `npm run build` (`tsc`) and `npm run typecheck` do the same.
+
+## Changes in 0.7.0
+
+For integrators running the SDK in production. New API, nothing removed; one default changed
+(the attestation validity window) and one error type (`EdmaClient.fromDeployment`).
+
+- `EdmaClient.fromDeployment` throws a `DeploymentKeyError` (key `contracts.TradeSettlement`,
+  `contracts.PoVGate` or `contracts.EDSD`) through `deploymentAddress`, like every other
+  client, instead of a plain `Error`; a missing `contracts` section or a zero address is the
+  same error. `contracts.FeeRouter` stays optional.
+- Write options: `withTxOptions(options)` on every client returns a copy whose writes use
+  `nonce`, `gasLimit`, `gasPrice` or `maxFeePerGas` / `maxPriorityFeePerGas`, `confirmations`,
+  `timeoutMs`, `finality` ("mined" | "safe" | "finalized") and `pollIntervalMs`; `txOptions` reads
+  them back; `checkWriteOptions` validates. Types `WriteOptions`, `TxOverrides`, `WaitPolicy`,
+  `Finality`.
+- OP Stack finality: `waitForFinality(provider, mined, "safe" | "finalized", { pollIntervalMs,
+  timeoutMs })` with `TransactionReorgedError` and `FinalityTimeoutError`; `TxResult` has
+  `blockHash`.
+- Block tags: `resolveBlockNumber(provider, tag)`. `MirrorClient.statusDetail(recordId, tag)`
+  accepts "latest", "safe", "finalized", "pending", numbers, bigints, decimal and hex strings
+  (it did `Number(tag)`, so a named tag read at block NaN).
+- Paginated scans: `scanLogs`, `logPages`, `DEFAULT_LOG_CHUNK_SIZE`, `LogRange`. The exporter's
+  `exportedRecords` / `staleRecords` / `exportStaleStatuses` and `RoleAdmin.holdersOf` /
+  `roleHolders` read in chunks and also take a `{ fromBlock, toBlock, chunkSize }` object
+  (`exportStaleStatuses` also `minGasLimit` in it). `ExporterClient.fromDeployment` sets
+  `deploymentBlock` (the file's `blockNumber`), the default start of its scans.
+- `EventIndexer` (`poll(checkpoint)`, `scan`, `events`, `fromDeployment`) with `IndexedEvent`,
+  `IndexerCheckpoint`, `IndexerPoll`, `ReorgReport`, `EventIndexerOptions`.
+- `AttestorSigner.attest` without `expiresAt` / `ttlSeconds`: min(3600, the schema's
+  `maxAgeSeconds`) instead of 3600 always; `defaultTtlSeconds(claim)`,
+  `DEFAULT_ATTESTATION_TTL_SECONDS`.
+- `EdmaClient.settle` builds `receipt` from its own mined transaction (the `MilestoneSettled`
+  event, the fee `Transfer`s, the block's timestamp) instead of reading `getReceipt` after
+  mining; `getReceipt` is read, pinned to the transaction's block, only when the fee shares
+  cannot be told apart from the logs.
+- `scripts/pack.sh [--test]`: an installable tarball (see
+  [Installing the SDK in another project](#installing-the-sdk-in-another-project)).
+- Example `trade-erp.js`: `ErpOrderSync` uses `EventIndexer`; `verify-record.js` uses `scanLogs`.
 
 ## Changes in 0.6.0
 

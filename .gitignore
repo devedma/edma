@@ -10,6 +10,8 @@ packages/contracts/typechain-types/
 packages/contracts/coverage/
 packages/contracts/coverage.json
 packages/sdk/dist/
+# Output of packages/sdk/scripts/pack.sh (the npm tarball of the SDK)
+packages/sdk/pack/
 
 # Output of `npm run deploy:devnet` / `demo:devnet` (scripts/docker-hardhat.sh --out)
 .out/

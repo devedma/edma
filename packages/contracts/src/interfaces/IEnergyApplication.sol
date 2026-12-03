@@ -533,7 +533,12 @@ interface IEnergyApplication {
     ///      (registryId, serial) pair already belongs to a certificate of either family (a GRO,
     ///      or a CLE it was bound to).
     ///      The programme type is attested: a value other than the one the attestors signed
-    ///      yields FAIL_SIG.
+    ///      yields FAIL_SIG. It is deliberately NOT checked against the energy-programme
+    ///      allow-list (`setEnergyProgramme`), unlike `mintCLE`: that list holds the labels a
+    ///      producer may DECLARE on a CLE (REC, GO, …), and a GRO's label is a carbon programme
+    ///      (e.g. VCU) that the registry attestor signs as part of the subject (spec §8.3, B-12).
+    ///      Consequence (spec §16): a GRO's label is only as good as its attestors; any value,
+    ///      zero included, is accepted if they signed it.
     ///      Returns issued=false WITHOUT reverting, emitting CarbonClaimRejected with the gate's
     ///      outcome and reason, when the gate does not return PASS.
     function submitCarbonClaim(

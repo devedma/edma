@@ -46,7 +46,12 @@ interface IPoVRegistry {
     error SchemaMaxAgeTooLow();
     error SchemaZeroFactType();
     error SchemaZeroPurpose();
+    /// @dev `setSchema` of a `globalFact` schema on a fact type that is not registered.
     error SchemaFactTypeNotRegistered();
+    /// @dev A network-admin grant on a fact type that is not registered: `registerFactPurpose`,
+    ///      or `setFactTypeApplication` / `setFactTypeAttestor` with `allowed` / `approved` true.
+    ///      Withdrawing (false) is accepted whether or not the fact type is registered.
+    error FactTypeNotRegistered(bytes32 factType);
     error SchemaFactTypeNotAllowed();
     /// @dev A `globalFact` schema whose (factType, purpose) the network admin has not registered.
     error SchemaPurposeNotRegistered();
@@ -114,11 +119,21 @@ interface IPoVRegistry {
     function setOpenRegistration(bool open) external;
 
     /// @notice Register (or unregister) a fact type whose uniqueness is shared by all applications.
+    ///         Unregistering stops every global schema of the fact type from passing claims
+    ///         (`isFactTypeAllowed` and `isFactTypeAttestor` read false) but clears nothing:
+    ///         application allowances, attestor approvals (with their `approvedSince`) and
+    ///         purposes stay stored. Registering the fact type again therefore brings back every
+    ///         allowance and approval that was not withdrawn, with its old `approvedSince`. To
+    ///         start afresh, withdraw them first (`setFactTypeApplication(…, false)`,
+    ///         `setFactTypeAttestor(…, false)`: both accepted while the fact type is unregistered)
+    ///         and then register it again. Clearing on unregistration is not done because the
+    ///         sets are unbounded mappings (decision D-31).
     function registerFactType(bytes32 factType, bool registered) external;
 
     /// @notice Allow (or disallow) an application to define schemas on a shared fact type.
     ///         Without this an application cannot use `globalFact` for that type, so it cannot
-    ///         occupy facts that belong to other applications. Fact type and application must exist.
+    ///         occupy facts that belong to other applications. The application must exist; the
+    ///         fact type must be registered to allow (`FactTypeNotRegistered`), not to disallow.
     ///         The gate checks this at every verification (IPoVGate.verify, check 1b): disallowing
     ///         an application, or unregistering the fact type, stops its existing global schemas
     ///         from passing claims until the allowance is restored. Records already written stay.
@@ -134,8 +149,8 @@ interface IPoVRegistry {
     function registerFactPurpose(bytes32 factType, bytes32 purpose) external;
 
     /// @notice Approve `attestor` (or withdraw its approval) for claims under global schemas of
-    ///         `factType`. Only the network admin; the fact type must be registered and
-    ///         `attestor` non-zero. An application still admits the key and gives it roles
+    ///         `factType`. Only the network admin; `attestor` non-zero; the fact type must be
+    ///         registered to approve (`FactTypeNotRegistered`), not to withdraw. An application still admits the key and gives it roles
     ///         (`admitAttestor`); for a global schema the gate additionally requires this
     ///         approval for every attestation of the claim (IPoVGate.verify, check 3.b2).
     ///         Otherwise the owner of any allowed application could spend other applications'
@@ -222,9 +237,9 @@ interface IPoVRegistry {
     function setAttestorStatus(bytes32 appId, address attestor, PoVTypes.AttestorStatus status, string calldata reason) external;
 
     // ─── Written by the gate ────────────────────────────────────────────────────
-    function recordPass(bytes32 appId, address attestor) external;
-    /// @notice `recordPass` for every attestor of one claim, in one call. Reverts if any of them
-    ///         is not admitted in the application.
+    /// @notice Count one pass for every attestor of one claim, in one call. Reverts if any of
+    ///         them is not admitted in the application. (A single-attestor `recordPass` existed
+    ///         until decision D-31; the gate never called it and it was removed.)
     function recordPasses(bytes32 appId, address[] calldata attestors) external;
     /// @notice Count one failed attestation of `attestor`. The gate calls it at most once per
     ///         attestation (per signed digest), so replaying a failing attestation does not

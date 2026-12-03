@@ -12,7 +12,10 @@ import {IOptimismMintableERC20} from "./interfaces/IOptimismMintableERC20.sol";
 /// @title L1EDSD — USDvf on Ethereum, "USD Verified (bridged)" (the L1 representation of the L2-native USDvf)
 /// @notice The token's public name is USD Verified (USDvf); "EDSD" remains the internal contract name
 ///         (this contract: `L1EDSD`, public name "USD Verified (bridged)", symbol "USDvf").
-///         Spec §7.2 E-6 / C-4: free USDvf can be bridged to Ethereum. EDSD lives on EDMA L2;
+///         Spec §7.2 E-6 / C-4: free USDvf can be bridged to Ethereum, once the closed loop has
+///         ended (decision D-30): while `EDSD.transfersOpen()` is false the L2StandardBridge is
+///         not a participant and cannot receive EDSD, so nothing can be bridged until the L2
+///         default admin calls the one-way `EDSD.openTransfers()`. EDSD lives on EDMA L2;
 ///         this token is what a holder has on Ethereum after bridging through the rollup's
 ///         canonical StandardBridge. Every L1EDSD is backed by one EDSD held in escrow by the
 ///         L2StandardBridge for this pair: `totalSupply() <= deposits(EDSD, L1EDSD)` always,

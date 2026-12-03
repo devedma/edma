@@ -1,6 +1,6 @@
 # EDMA L2 · Referința contractelor
 
-Cum funcționează fiecare contract și fiecare funcție din EDMA L2. Documentul e scris direct din codul sursă (`packages/contracts/src`, ramura `pov-core`, 2 decembrie 2026) și se citește împreună cu specificația (`EDMA_L2_Specification.md`), unde sunt deciziile și limitele cunoscute.
+Cum funcționează fiecare contract și fiecare funcție din EDMA L2. Documentul e scris direct din codul sursă (`packages/contracts/src`, ramura `pov-core`, 2 decembrie 2026; actualizat pe 3 decembrie 2026 cu decizia D-31) și se citește împreună cu specificația (`EDMA_L2_Specification.md`), unde sunt deciziile și limitele cunoscute.
 
 **Cum e organizat**
 
@@ -182,7 +182,7 @@ Atestatorul trimite, pe lângă semnătură, `(attestor, role, issuedAt, expires
 
 **La ce folosește.** Este „cartea funciară" a sistemului PoV: ține evidența aplicațiilor, a proprietarilor lor, a contractelor consumator, a schemelor și a atestatorilor fiecărei aplicații. Tot aici rețeaua (administratorul de rețea) păstrează un minim comun pentru toți: fiecare atestator are o organizație, cifre publice de performanță și poate fi suspendat în toate aplicațiile deodată. Pentru faptele partajate între aplicații, tot rețeaua decide cine le poate folosi, în ce scopuri și cu ce chei.
 
-**Cum se leagă de restul.** `PoVGate` îl citește la fiecare verificare (`claimContext`, `attestorContext`) și este singurul care scrie cifrele atestatorilor (`recordPass(es)`, `recordFail`, `recordReversal`). Poarta citește tot de aici administratorul de rețea și gardianul (pentru `pause`, `unpause`, `revoke`). `PoVExporter.setMirror` citește administratorul de rețea. Registrul nu apelează niciun alt contract.
+**Cum se leagă de restul.** `PoVGate` îl citește la fiecare verificare (`claimContext`, `attestorContext`) și este singurul care scrie cifrele atestatorilor (`recordPasses`, `recordFail`, `recordReversal`). Poarta citește tot de aici administratorul de rețea și gardianul (pentru `pause`, `unpause`, `revoke`). `PoVExporter.setMirror` citește administratorul de rețea. Registrul nu apelează niciun alt contract.
 
 **Roluri și cine le deține.**
 | Rol | Ce poate face | Ce NU poate face |
@@ -246,26 +246,26 @@ Atestatorul trimite, pe lângă semnătură, `(attestor, role, issuedAt, expires
 - **Ce face:** înregistrează (sau scoate din registru) un tip de fapt cu unicitate comună tuturor aplicațiilor.
 - **Când refuză:** `NotNetworkAdmin`; `factType` zero → `ZeroValue`.
 - **Ce evenimente emite:** `FactTypeRegistered`.
-- **De reținut:** scoaterea din registru oprește imediat verificările prin schemele globale existente pe acel tip (verificarea 1b din poartă); înregistrările deja făcute rămân.
+- **De reținut:** scoaterea din registru oprește imediat verificările prin schemele globale existente pe acel tip (verificarea 1b din poartă); înregistrările deja făcute rămân. Scoaterea nu șterge nimic: permisiunile aplicațiilor și aprobările cheilor rămân salvate și revin, cu vechiul `approvedSince`, dacă tipul e înregistrat din nou. Ca să începeți de la zero, retrageți-le întâi (`setFactTypeApplication(…, false)`, `setFactTypeAttestor(…, false)`, acceptate și cât tipul e neînregistrat), apoi reînregistrați tipul (D-31).
 
 #### `setFactTypeApplication(factType, appId, allowed)`
 - **Cine o poate apela:** administratorul de rețea.
 - **Ce face:** permite sau interzice unei aplicații să folosească un tip de fapt partajat.
-- **Când refuză:** `NotNetworkAdmin`; tip neînregistrat → `SchemaFactTypeNotRegistered`; aplicație inexistentă → `ApplicationNotFound`.
+- **Când refuză:** `NotNetworkAdmin`; permisiune (`allowed = true`) pe un tip neînregistrat → `FactTypeNotRegistered(factType)`; aplicație inexistentă → `ApplicationNotFound`. Retragerea (`allowed = false`) e acceptată și pe un tip neînregistrat (D-31).
 - **Ce evenimente emite:** `FactTypeApplicationSet`.
 - **De reținut:** e verificată și la crearea schemei, și la fiecare verificare; retragerea permisiunii oprește schemele globale ale aplicației până la restabilire.
 
 #### `registerFactPurpose(factType, purpose)`
 - **Cine o poate apela:** administratorul de rețea.
 - **Ce face:** înregistrează un scop pentru un tip de fapt partajat. Permanent: nu există funcție de ștergere; a doua înregistrare nu schimbă nimic, dar emite din nou.
-- **Când refuză:** `NotNetworkAdmin`; tip neînregistrat → `SchemaFactTypeNotRegistered`; `purpose` zero → `ZeroValue`.
+- **Când refuză:** `NotNetworkAdmin`; tip neînregistrat → `FactTypeNotRegistered(factType)`; `purpose` zero → `ZeroValue`.
 - **Ce evenimente emite:** `FactPurposeRegistered`.
 - **De reținut:** fără scopuri controlate de rețea, o a doua aplicație ar putea refolosi același fapt sub un scop scris altfel.
 
 #### `setFactTypeAttestor(factType, attestor, approved)`
 - **Cine o poate apela:** administratorul de rețea.
 - **Ce face:** 1. verifică tipul și cheia; 2. la trecerea din „neaprobat" în „aprobat" notează momentul (`approvedSince`); 3. salvează aprobarea.
-- **Când refuză:** `NotNetworkAdmin`; tip neînregistrat → `SchemaFactTypeNotRegistered`; cheie zero → `ZeroAddress`.
+- **Când refuză:** `NotNetworkAdmin`; aprobare (`approved = true`) pe un tip neînregistrat → `FactTypeNotRegistered(factType)`; cheie zero → `ZeroAddress`. Retragerea (`approved = false`) e acceptată și pe un tip neînregistrat (D-31).
 - **Ce evenimente emite:** `FactTypeAttestorSet`.
 - **De reținut:** sub o schemă globală, fiecare atestator trebuie să fie și admis de aplicație, și aprobat aici; ce a semnat cheia cu `issuedAt` anterior aprobării nu contează. Rest acceptat: o semnătură făcută cât aprobarea era retrasă, dar post-datată după restabilire, va fi acceptată. Dacă cheia ar putea fi compromisă, nu restabiliți aprobarea, aprobați o cheie nouă.
 
@@ -342,9 +342,9 @@ Atestatorul trimite, pe lângă semnătură, `(attestor, role, issuedAt, expires
 - **Ce evenimente emite:** `AttestorStatusChanged(appId, attestor, status, reason)`.
 - **De reținut:** nu există reactivare, pentru că `issuedAt` e scris de semnatar și o cheie suspendată ar putea post-data semnături. Repetarea statusului curent (ACTIVE pe ACTIVE, SUSPENDED pe SUSPENDED) nu schimbă nimic, dar emite.
 
-#### `recordPass(appId, attestor)` / `recordPasses(appId, attestors[])` / `recordFail(appId, attestor)` / `recordReversal(appId, attestor)`
+#### `recordPasses(appId, attestors[])` / `recordFail(appId, attestor)` / `recordReversal(appId, attestor)`
 - **Cine o poate apela:** doar poarta.
-- **Ce face:** crește cu 1 `passCount` (pentru unul sau pentru toți atestatorii unei afirmații), `failCount` sau `reversalCount`.
+- **Ce face:** crește cu 1 `passCount` (pentru toți atestatorii unei afirmații), `failCount` sau `reversalCount`. (Varianta pentru un singur atestator, `recordPass`, nu era apelată de poartă și a fost eliminată prin D-31.)
 - **Când refuză:** alt apelant → `NotGate`; atestator neadmis în aplicație → `AttestorNotFound`.
 - **Ce evenimente emite:** niciunul (cifrele se citesc cu `getAttestor`).
 - **De reținut:** cifrele sunt doar informative; nimic nu suspendă automat un atestator pe baza lor.
@@ -420,8 +420,8 @@ Atestatorul trimite, pe lângă semnătură, `(attestor, role, issuedAt, expires
 
 #### `setGate(gate_)`
 - **Cine o poate apela:** `deployer`, o singură dată.
-- **Ce face:** fixează poarta.
-- **Când refuză:** alt apelant → `NotDeployer`; zero → `ZeroAddress`; deja setată → `GateAlreadySet`.
+- **Ce face:** verifică faptul că poarta numește acest ledger (`gate.ledger()` trebuie să fie adresa ledger-ului), apoi fixează poarta.
+- **Când refuză:** alt apelant → `NotDeployer`; zero → `ZeroAddress`; deja setată → `GateAlreadySet`; o adresă fără `ledger()` sau a cărei `ledger()` e alt ledger → `GateLedgerMismatch(gate)` (D-31, la fel ca `PoVRegistry.setGate` cu `GateRegistryMismatch`).
 - **Ce evenimente emite:** `GateSet`.
 
 #### `claim(uniquenessKey, recordId, appId)`
@@ -448,7 +448,7 @@ Atestatorul trimite, pe lângă semnătură, `(attestor, role, issuedAt, expires
 
 ### Limite și lucruri de știut
 - Fără pauză, fără administrator. Nu există nicio cale de a elibera o cheie.
-- Până la `setGate`, ledger-ul nu poate fi folosit; dacă instalatorul fixează o poartă greșită, ledger-ul trebuie reinstalat.
+- Până la `setGate`, ledger-ul nu poate fi folosit. O poartă construită pe alt ledger e refuzată (`GateLedgerMismatch`); o poartă potrivită, dar nedorită, nu mai poate fi schimbată: ledger-ul trebuie reinstalat.
 
 ---
 
@@ -1198,7 +1198,7 @@ Constructorul acordă doar rolul de administrator. Aplică celor doi destinatari
 - **Ce face:** îngheață sau dezgheață o etapă `PENDING` a unei comenzi `CREATED` sau `FUNDED`. Nu mută bani.
 - **Când refuză (erori):** `AccessControlUnauthorizedAccount`; `OrderNotFound`; `MilestoneNotFound`; `OrderNotOpen`; `MilestoneNotPending`.
 - **Ce evenimente emite:** `MilestoneFrozen(orderId, milestoneId, frozen, reason)`.
-- **De reținut:** O etapă înghețată nu poate fi decontată (`settle` o respinge cu `E_MILESTONE_FROZEN`). Înghețarea e manuală: revocarea unei înregistrări PoV nu îngheață nimic automat (D-10).
+- **De reținut:** O etapă înghețată nu poate fi decontată (`settle` o respinge cu `E_MILESTONE_FROZEN`). Înghețarea e manuală: revocarea unei înregistrări PoV nu îngheață nimic automat (D-10, păstrat de D-31). Etapele deschise ale comenzilor care au o etapă decontată pe o înregistrare revocată sunt listate de instrumentul de operare `revoked-settlements` și de verificările săptămânale (punctul 6b); `revoked-settlements --freeze-plan` pregătește apelurile `setFrozen`.
 
 #### `cancelMilestone(orderId, milestoneId, refundRef)`
 - **Cine o poate apela:** `OPERATOR_ROLE`. **Funcționează și în pauză.**
@@ -1258,7 +1258,7 @@ Constructorul acordă doar rolul de administrator. Aplică celor doi destinatari
 | Funcție | Ce întoarce |
 |---|---|
 | `subjectOf(orderId, milestoneId)` | `keccak256(abi.encode(orderId, milestoneId))`: subiectul PoV și id-ul lock-ului din `EDSD`. |
-| `getOrder(orderId)` | Furnizor, coridor, total, stare, taxe încasate, număr de etape, etape deschise, referința plății. |
+| `getOrder(orderId)` | Furnizor, coridor, total, stare, taxe încasate, număr de etape, etape deschise, referința plății. Numărul etapelor decontate nu e întors (forma rămâne aceeași): se numără etapele din `getMilestoneIds` cu starea `SETTLED` în `getMilestone`. |
 | `getMilestone(orderId, milestoneId)` | Pondere, schemă, stare, înghețată, tranșă, id înregistrare, id chitanță. |
 | `getMilestoneIds(orderId)` | Lista id-urilor de etape, în ordinea creării. |
 | `feeTermsOf(orderId)` | (fixat?, rată bps, plafon cumulat bps); fals și zero până la finanțare. |
@@ -1831,8 +1831,8 @@ Nu are proprietar, pauză sau upgrade. Nu poate muta niciun token.
 | `burnedOnL2()` | EDM ars pe L2, ultima valoare primită (cea mai mare). |
 | `updatedAt()` | Momentul ultimei creșteri (0 = niciodată). |
 | `escrowed()` | EDM ținut de `L1StandardBridge` pentru perechea (EDM, `L2EDM`): tot ce e pe L2, în tranzit sau ars pe L2. |
-| `escrowedNotBurned()` | Escrow minus `burnedOnL2`: cel mult cât se mai poate întoarce vreodată pe Ethereum prin punte. |
-| `effectiveTotalSupply()` | `EDM.totalSupply()` pe Ethereum minus `burnedOnL2`. |
+| `escrowedNotBurned()` | Escrow minus `burnedOnL2`: cel mult cât se mai poate întoarce vreodată pe Ethereum prin punte. Zero (fără revert) dacă escrow-ul ar scădea vreodată sub `burnedOnL2`, ceea ce se poate întâmpla doar după o actualizare a punții (D-31). |
+| `effectiveTotalSupply()` | `EDM.totalSupply()` pe Ethereum minus `burnedOnL2`; zero (fără revert) dacă oferta ar fi mai mică decât `burnedOnL2` (D-31). |
 | `l2Token()`, `MESSENGER`, `BRIDGE`, `EDM` | Adresele reținute. |
 
 ### Evenimente
@@ -2373,6 +2373,7 @@ S este seria fără cratime (formatele 0 și 1) sau cu cratime (format n ≥ 2).
   7. la PASS: cere id de înregistrare nenul; crește `registrySerialsUsed` pentru registru (ceea ce blochează formatul), apoi apelează `EnergyCertificate.mint` pentru un GRO cu cantitatea = tone, programul, registrul, seria și înregistrarea;
   8. salvează datele GRO (proiect, vintage, `povHash`, înregistrare, beneficiar) sub id-ul întors de `mint`: singura scriere de stare după apelul extern, sigură pentru că toate intrările sunt `nonReentrant`, certificatul e fixat la instalare și emite cu `_mint` simplu (fără apel `onERC721Received` către destinatar);
   9. emite `CarbonCertificateIssued`, întoarce `(true, PASS, tokenId)`.
+- **De reținut despre `programmeType`:** e semnat de atestatori (face parte din subiect), dar, spre deosebire de `mintCLE`, nu e verificat față de lista albă a programelor de energie (`setEnergyProgramme`). Alegere deliberată (D-31): lista e pentru etichetele declarate pe un CLE, iar eticheta unui GRO e un program de carbon (de exemplu VCU) confirmat de atestatorul registrului. Eticheta unui GRO e deci exact cea semnată, inclusiv una inventată.
 - **Când refuză (erori):** `ReentrancyGuardReentrantCall`; `EnforcedPause`; `ZeroAddress`; `ZeroAmount`; `ZeroRegistryId`; `RegistryNotAllowed`; `EmptySerial`; `SerialTooLong`; `SerialNotCanonical`; `SerialFormatMismatch`; `SerialAlreadyUsed`; `SchemaNotConfigured`; erorile porții; `GatePassWithoutRecord`; erorile certificatului (de exemplu `ValueOutOfRange` pentru o cantitate ≥ 2^128).
 - **Ce evenimente emite:** `CarbonCertificateIssued` sau `CarbonClaimRejected`; plus `CertificateMinted` și `Transfer` din certificat.
 - **De reținut:** un singur certificat GRO pe serie, cu N tone întregi (decizia D-13 amendată); deținătorul nu poate retrage doar o parte. Programul, cantitatea și beneficiarul sunt în subiect, deci cine trimite nu le poate schimba (orice altă valoare dă `FAIL_SIG`). `projectId`, `vintage` și `povHash` nu sunt verificate de contract (pot fi zero); sunt doar semnate. Evenimentul de respingere conține hash-ul scrierii trimise, nu hash-ul cheii (limită acceptată, §17.6 punctul 11).

@@ -362,7 +362,16 @@ is true (the example does: `EscrowMessengerPaused`, its "PROTECTION THREE").
 
 ## Cost per revocation
 
-L1 gas, from the measured devnet run in `deployments/devnet/relay-log.json` (the one status
+**On Ethereum today (after the Amsterdam fork, live on Sepolia since 6 Oct 2026) a revocation
+costs about 1.0 M L1 gas:** prove 565,082 + finalize 437,043 = **1,002,125** L1 gas, measured on a
+local post-Amsterdam L1 with op-contracts v9.0.0 (`testnet/README.md` §8.0, §8.1; no game
+resolution on v9). The finalize needs a gas *limit* of ≈ 986,000 for a status message at the
+`MIN_STATUS_GAS_LIMIT` of 250,000 (§ Budget rails). At 10 gwei that is ≈ 0.010 ETH a revocation,
+at 30 gwei ≈ 0.030 ETH. On L2 the keeper pays one `exportStatus` (≈ 209,075 gas plus the L1 data
+fee). A burn report costs 535,794 + 645,214 = 1,181,008 L1 gas on the same L1.
+
+The rest of this section is the **pre-Amsterdam** record (the devnet's L1 does not apply
+Amsterdam's pricing): L1 gas, from the measured devnet run in `deployments/devnet/relay-log.json` (the one status
 message in it, `status of 0x5a75cc43…c79865`) and from the keeper's own live run below:
 
 | transaction | gas used (relay log, 1 Dec 2026) | gas used (keeper live run) | gas limit needed |
@@ -376,13 +385,15 @@ message in it, `status of 0x5a75cc43…c79865`) and from the keeper's own live r
 Several revocations exported before the same proposal share one game, so the resolve cost is
 per game, not per revocation. On op-contracts v9.0.0 (rehearsal, type 5: no resolve;
 `testnet/README.md` §8.1) a revocation took prove 272,209 + finalize 245,803 = **518,012** L1 gas
-(finalize gas limit sent 966,021), and a burn report 299,967 + 291,134 = 591,101. So a revocation costs about 0.40–0.43 M L1 gas,
-0.61–0.62 M when the keeper also resolves the game: at 10 gwei 0.0043 and 0.0062 ETH for the
-live run's figures, at 30 gwei 0.0128 and 0.0187 ETH. On L2 the keeper pays one `exportStatus`:
+(finalize gas limit sent 966,021), and a burn report 299,967 + 291,134 = 591,101. So before
+Amsterdam a revocation cost about 0.40–0.43 M L1 gas, 0.61–0.62 M when the keeper also resolves
+the game: at 10 gwei 0.0043 and 0.0062 ETH for the live run's figures, at 30 gwei 0.0128 and
+0.0187 ETH. These pre-Amsterdam figures understate today's cost by about half (above). On L2 the keeper pays one `exportStatus`:
 209,075 gas in the live run, plus the L1 data fee of a 68-byte calldata transaction.
 
 The daily spend rail counts the worst case of a transaction until its receipt is read: for the
-finalize that is its gas limit, 737,947 in the live run, four times what it used.
+finalize that is its gas limit, 737,947 in the devnet live run (pre-Amsterdam), four times what
+it used; ≈ 986,000 for a status message at today's floors.
 
 ## Running it
 
@@ -525,8 +536,9 @@ The code makes the question answerable, it does not answer it. What the decision
 - **Who operates the default keeper.** EDMA is the obvious first operator (it also runs the
   proposer, without which nothing can be proven anyway). The keeper needs no trust: anybody can
   run a second one, and the contracts cannot tell them apart.
-- **Who pays the L1 gas.** About 0.43–0.62 M L1 gas per revocation, forever, for records of every
-  application. Options: EDMA pays as a cost of the export feature; the application whose owner
+- **Who pays the L1 gas.** About 1.0 M L1 gas per revocation on Ethereum after the Amsterdam
+  fork (0.43–0.62 M on the pre-Amsterdam devnet; § Cost per revocation), forever, for records of
+  every application. Options: EDMA pays as a cost of the export feature; the application whose owner
   revoked is charged off-chain; or the party at risk on L1 (the counterparty of an escrow) runs
   its own keeper for the records it cares about. The contracts have no fee for exports or
   revocations today, and decision "no PoV usage fee" stands.

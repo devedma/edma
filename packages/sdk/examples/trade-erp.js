@@ -9,7 +9,7 @@
 //
 // Tested by packages/contracts/test/sdk/Examples.test.js.
 const { ethers } = require("ethers");
-const { OrderStatus, MilestoneStatus, decodeLogs } = require("@edma/sdk");
+const { OrderStatus, MilestoneStatus, EventIndexer, waitForFinality } = require("@edma/sdk");
 
 // #region ids
 // Deterministic ids derived from the ERP's own keys: a retry computes the same id, and the
@@ -76,42 +76,51 @@ async function settleMilestone(submitter, orderId, milestoneId, hashes, attestat
 }
 // #endregion settle
 
+// #region finality
+/**
+ * Fund an order and return only once that is final enough to act on off-chain. "Mined" on an
+ * OP Stack chain is the sequencer's unsafe head; "safe" is derived from data posted to L1.
+ */
+async function fundOrderWhenSafe(op, provider, orderId, paymentRef) {
+  // the write itself returns only once its block is under the safe head
+  const funded = await op.withTxOptions({ finality: "safe", timeoutMs: 600_000 }).fundOrder(orderId, paymentRef);
+  // or wait afterwards for any result (every write result carries blockNumber and blockHash);
+  // throws TransactionReorgedError if the block was replaced, FinalityTimeoutError after timeoutMs
+  const final = await waitForFinality(provider, funded, "finalized", { pollIntervalMs: 2000, timeoutMs: 3_600_000 });
+  return { txHash: funded.txHash, blockNumber: funded.blockNumber, finalizedHead: final.headNumber };
+}
+// #endregion finality
+
 // #region sync
 /**
- * The ERP's view of its orders, rebuilt from TradeSettlement's events. It reads only blocks at
- * `level` ("safe" by default: derived from batches posted to L1; "latest" is the sequencer's
- * unsafe head; "finalized" waits for L1 finality). The state is a pure function of the events,
- * so after a reorganisation it is simply rebuilt from `fromBlock`.
+ * The ERP's view of its orders, rebuilt from TradeSettlement's events. The SDK's EventIndexer
+ * reads them page by page up to `level` ("safe" by default: derived from batches posted to L1;
+ * "latest" is the sequencer's unsafe head; "finalized" waits for L1 finality) and checks that
+ * the last block applied is still on the chain. The state is a pure function of the events, so
+ * after a reorganisation it is simply rebuilt from `fromBlock`. A production ERP stores
+ * `checkpoint` in the same database transaction as the state it derived.
  */
 class ErpOrderSync {
   constructor(provider, settlementAddress, { fromBlock = 0, level = "safe" } = {}) {
-    this.provider = provider;
-    this.address = ethers.getAddress(settlementAddress);
-    this.fromBlock = fromBlock;
-    this.level = level;
+    this.indexer = new EventIndexer(provider, { contracts: { [settlementAddress]: "TradeSettlement" }, fromBlock, head: level });
     this.reset();
   }
 
   reset() {
     this.orders = new Map();
-    this.nextBlock = this.fromBlock;
-    this.cursor = null; // { number, hash } of the last block applied
+    this.checkpoint = null; // { blockNumber, blockHash, history } of the last block applied
     this.resets = (this.resets ?? -1) + 1;
   }
 
   async poll() {
-    if (this.cursor) {
-      const seen = await this.provider.getBlock(this.cursor.number);
-      if (!seen || seen.hash !== this.cursor.hash) this.reset(); // reorganised: rebuild
+    const batch = await this.indexer.poll(this.checkpoint);
+    if (batch.reorg) {
+      this.reset(); // reorganised: rebuild
+      return this.poll();
     }
-    const head = await this.provider.getBlock(this.level);
-    if (!head || head.number < this.nextBlock) return [];
-    const logs = await this.provider.getLogs({ address: this.address, fromBlock: this.nextBlock, toBlock: head.number });
-    const events = decodeLogs(logs, { [this.address]: "TradeSettlement" });
-    for (const e of events) this.apply(e);
-    this.nextBlock = head.number + 1;
-    this.cursor = { number: head.number, hash: head.hash };
-    return events;
+    for (const e of batch.events) this.apply(e);
+    this.checkpoint = batch.checkpoint;
+    return batch.events;
   }
 
   apply(e) {
@@ -153,5 +162,5 @@ async function orderSnapshot(reader, orderId) {
 
 module.exports = {
   orderIdOf, paymentRefOf, refundRefOf, milestoneIdOf,
-  ensureOrderCreated, ensureOrderFunded, settleMilestone, ErpOrderSync, orderSnapshot,
+  ensureOrderCreated, ensureOrderFunded, fundOrderWhenSafe, settleMilestone, ErpOrderSync, orderSnapshot,
 };

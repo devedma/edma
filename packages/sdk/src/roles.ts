@@ -14,6 +14,7 @@
 
 import { ethers } from "ethers";
 import { ContractClient, type Runner } from "./base";
+import { rangeOf, scanLogs, type LogRange } from "./events";
 import type { Hex, PendingDefaultAdmin, PendingDefaultAdminDelay, RoleHolders, RoleInfo, TxResult } from "./types";
 
 /** `DEFAULT_ADMIN_ROLE` of every AccessControl contract: the zero hash. */
@@ -177,11 +178,13 @@ export class RoleAdmin extends ContractClient {
 
   /**
    * The current holders of `role`. AccessControl keeps no list, so the candidates are read from
-   * the contract's `RoleGranted` logs between `fromBlock` (default 0: give the deployment block
-   * on a long chain) and `toBlock` (default "latest"), and each one is then confirmed with
-   * `hasRole`. For DEFAULT_ADMIN_ROLE the answer is `defaultAdmin()`.
+   * the contract's `RoleGranted` logs between `fromBlock` and `toBlock` (default "latest"), read
+   * in chunks of `chunkSize` blocks (see `LogRange`), and each one is then confirmed with
+   * `hasRole`. For DEFAULT_ADMIN_ROLE the answer is `defaultAdmin()`. `fromBlock` defaults to 0,
+   * NOT to the address file's `blockNumber`: the roles are granted by the constructors and the
+   * deploy script, before that block. Either `(role, fromBlock, toBlock)` or `(role, LogRange)`.
    */
-  async holdersOf(role: string, fromBlock: number | string = 0, toBlock: number | string = "latest"): Promise<Hex[]> {
+  async holdersOf(role: string, fromBlock?: ethers.BlockTag | LogRange, toBlock?: ethers.BlockTag): Promise<Hex[]> {
     const info = this.resolve(role);
     if (info.id === DEFAULT_ADMIN_ROLE) {
       const admin = (await this.defaultAdmin()) as Hex;
@@ -190,7 +193,7 @@ export class RoleAdmin extends ContractClient {
     const provider = this.runner.provider;
     if (!provider) throw new Error("the runner has no provider");
     const topic = this.contract.interface.getEvent("RoleGranted")!.topicHash;
-    const logs = await provider.getLogs({ address: this.address, topics: [topic, info.id], fromBlock, toBlock });
+    const logs = await scanLogs(provider, { address: this.address, topics: [topic, info.id] }, rangeOf(fromBlock, toBlock, 0));
     const candidates: Hex[] = [];
     for (const log of logs) {
       const account = ethers.getAddress(ethers.dataSlice(log.topics[2], 12));
@@ -201,7 +204,7 @@ export class RoleAdmin extends ContractClient {
   }
 
   /** Every named role of the contract with its current holders (see `holdersOf` for the block range). */
-  async roleHolders(fromBlock: number | string = 0, toBlock: number | string = "latest"): Promise<RoleHolders> {
+  async roleHolders(fromBlock?: ethers.BlockTag | LogRange, toBlock?: ethers.BlockTag): Promise<RoleHolders> {
     const lists = await Promise.all(this.roles.map((r) => this.holdersOf(r.id, fromBlock, toBlock)));
     const out: RoleHolders = {};
     this.roles.forEach((r, i) => (out[r.name] = lists[i]));

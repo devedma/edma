@@ -9,6 +9,7 @@ export const POV_REGISTRY_ABI: readonly string[] = [
   "error AttestorIsRevoked()",
   "error AttestorNoRoles()",
   "error AttestorNotFound()",
+  "error FactTypeNotRegistered(bytes32 factType)",
   "error GateAlreadySet()",
   "error GateRegistryMismatch(address gate)",
   "error InvalidAttestorStatus()",
@@ -84,7 +85,6 @@ export const POV_REGISTRY_ABI: readonly string[] = [
   "function pendingApplicationOwner(bytes32 appId) view returns (address)",
   "function pendingNetworkAdmin() view returns (address)",
   "function recordFail(bytes32 appId, address attestor)",
-  "function recordPass(bytes32 appId, address attestor)",
   "function recordPasses(bytes32 appId, address[] attestors)",
   "function recordReversal(bytes32 appId, address attestor)",
   "function registerApplication(bytes32 appId, address owner, string name)",
@@ -152,6 +152,7 @@ export const POV_GATE_ABI: readonly string[] = [
 export const ONE_CLAIM_LEDGER_ABI: readonly string[] = [
   "error AlreadyClaimed(bytes32 uniquenessKey, bytes32 recordId)",
   "error GateAlreadySet()",
+  "error GateLedgerMismatch(address gate)",
   "error NotDeployer()",
   "error NotGate()",
   "error ZeroAddress()",

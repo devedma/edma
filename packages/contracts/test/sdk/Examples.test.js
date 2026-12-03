@@ -198,6 +198,15 @@ describe("integration guide examples: trade settlement (sign-attestation, trade-
     expect(snap.balances).to.deep.equal({ total: h.u(89550) + h.u(90000), locked: h.u(90000), free: h.u(89550) });
   });
 
+  it("trade-erp.js: fundOrderWhenSafe waits for the safe head, then for the finalized one (Hardhat: at once)", async function () {
+    const orderId = tradeEx.orderIdOf("acme", "PO-2525");
+    await tradeEx.ensureOrderCreated(op, orderOf(orderId));
+    const r = await tradeEx.fundOrderWhenSafe(op, ethers.provider, orderId, tradeEx.paymentRefOf("BANK-TX-2525"));
+    expect(r.finalizedHead).to.be.at.least(r.blockNumber);
+    expect((await ethers.provider.getTransactionReceipt(r.txHash)).blockNumber).to.equal(r.blockNumber);
+    expect((await op.getOrder(orderId)).status).to.equal(sdk.OrderStatus.FUNDED);
+  });
+
   it("trade-erp.js: a reorganised block is detected and the ERP view is rebuilt from the events", async function () {
     const orderId = tradeEx.orderIdOf("acme", "PO-3003");
     await tradeEx.ensureOrderCreated(op, orderOf(orderId));

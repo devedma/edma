@@ -28,6 +28,12 @@ contract OneClaimLedger is IOneClaimLedger {
         if (msg.sender != deployer) revert NotDeployer();
         if (gate_ == address(0)) revert ZeroAddress();
         if (gate != address(0)) revert GateAlreadySet();
+        // The gate names its ledger at construction (immutable); it must be this one, or the
+        // gate would claim keys in another ledger while this one would never be written.
+        (bool ok, bytes memory data) = gate_.staticcall(abi.encodeWithSignature("ledger()"));
+        if (!ok || data.length != 32 || abi.decode(data, (uint256)) != uint256(uint160(address(this)))) {
+            revert GateLedgerMismatch(gate_);
+        }
         gate = gate_;
         emit GateSet(gate_);
     }

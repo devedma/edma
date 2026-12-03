@@ -27,7 +27,10 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 ///       overdue one is closed or cancelled, which stays possible (and is flagged `late` in the
 ///       event).
 ///   L-4 A pauser can stop `openBuyback`. Closing, cancelling, `burnStray` and `sweepAfterCap`
-///       are never paused. Only the admin unpauses.
+///       are never stopped by the reserve's OWN pause. Only the admin unpauses. A pause of the
+///       EDSD token is another matter: `cancelBuyback`, `sweepAfterCap` and a `closeBuyback`
+///       that returns EDSD move EDSD and revert while EDSD is paused (BurnReserve notes, "EDSD
+///       paused"); `burnStray` and the other closes move only EDM and keep working.
 ///   L-5 Period cap. The EDSD of all buybacks OPENED in the last `periodLength()` seconds
 ///       (openedAt + periodLength >= now), plus the new one, may not exceed `periodCap()`.
 ///       A buyback counts from the moment it is opened until it is `periodLength` old, whether

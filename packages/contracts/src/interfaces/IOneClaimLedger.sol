@@ -13,12 +13,16 @@ interface IOneClaimLedger {
     error ZeroAddress();
     error ZeroRecordId();
     error GateAlreadySet();
+    /// @notice `setGate` was given a contract whose `ledger()` is not this ledger (or that has
+    ///         no `ledger()` at all, such as an account without code).
+    error GateLedgerMismatch(address gate);
     error AlreadyClaimed(bytes32 uniquenessKey, bytes32 recordId);
 
     event FactClaimed(bytes32 indexed uniquenessKey, bytes32 indexed recordId, bytes32 indexed appId);
     event GateSet(address indexed gate);
 
-    /// @notice Fix the gate allowed to claim keys. Only the deployer, only once, non-zero.
+    /// @notice Fix the gate allowed to claim keys. Only the deployer, only once, non-zero, and
+    ///         only a gate whose `ledger()` is this ledger (`GateLedgerMismatch` otherwise).
     function setGate(address gate) external;
 
     /// @notice Claim `uniquenessKey` for `recordId`. Only the gate. Reverts if already claimed.

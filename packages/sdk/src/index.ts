@@ -15,6 +15,8 @@
 //   bridge.ts    EdsdBridgeClient (EDSD ↔ Ethereum) and EdmClient (L2EDM + L1EDMBurnLedger)
 //   opstack.ts   the OP Stack contracts the bridge tokens use; withdrawal hashes and stages
 //   deployment.ts  reading deployments/<network>/addresses.json (every client's fromDeployment)
+//   events.ts    paginated log scans and EventIndexer (decoded events, checkpoints, reorgs)
+//   base.ts      write options (withTxOptions), waitForFinality, block tags
 //   abis.ts      the ABIs, generated from the compiled contracts
 
 export * from "./types";
@@ -32,6 +34,7 @@ export {
   recoverAttestor,
   isSignedFor,
   requireConsumer,
+  DEFAULT_ATTESTATION_TTL_SECONDS,
   type AttestOptions,
 } from "./signer";
 export {
@@ -98,7 +101,38 @@ export {
   type AddressBook,
   type RawLog,
 } from "./decode";
-export { ContractClient, contractOf, type Runner } from "./base";
+export {
+  ContractClient,
+  contractOf,
+  checkWriteOptions,
+  waitForFinality,
+  resolveBlockNumber,
+  TransactionReorgedError,
+  FinalityTimeoutError,
+  type Runner,
+  type TxOverrides,
+  type WaitPolicy,
+  type WriteOptions,
+  type Finality,
+  type MinedRef,
+  type FinalityReached,
+} from "./base";
+export {
+  EventIndexer,
+  DEFAULT_LOG_CHUNK_SIZE,
+  logPages,
+  scanLogs,
+  type LogRange,
+  type LogFilter,
+  type LogPage,
+  type IndexedEvent,
+  type BlockRef,
+  type IndexerCheckpoint,
+  type IndexerHead,
+  type IndexerPoll,
+  type ReorgReport,
+  type EventIndexerOptions,
+} from "./events";
 export { RoleAdmin, CONTRACT_ROLES, DEFAULT_ADMIN_ROLE, roleId } from "./roles";
 export {
   EdmaClient,

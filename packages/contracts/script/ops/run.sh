@@ -10,7 +10,8 @@
 # Usage:
 #   script/ops/run.sh [wrapper options] <tool> [wrapper options] -- <tool options>
 #
-#   tools: verify-deployment, pause-all, unpause-all, records-by-attestor, weekly-checks, participants
+#   tools: verify-deployment, pause-all, unpause-all, records-by-attestor, revoked-settlements,
+#          weekly-checks, participants
 #
 # Wrapper options:
 #   --out <host-dir>     mounted writable at /out: give the tool /out/<file> for --write-current
@@ -46,7 +47,7 @@ TOOL=""
 
 usage() {
   echo "usage: $0 [--out <host-dir>] [--keys <host-dir>] [--network <docker network>] [--env NAME=VALUE]... <tool> -- <tool options>" >&2
-  echo "tools: verify-deployment pause-all unpause-all records-by-attestor weekly-checks participants" >&2
+  echo "tools: verify-deployment pause-all unpause-all records-by-attestor revoked-settlements weekly-checks participants" >&2
   exit 2
 }
 
@@ -78,7 +79,7 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$TOOL" ] || usage
 case "$TOOL" in
-  verify-deployment|pause-all|unpause-all|records-by-attestor|weekly-checks|participants) ;;
+  verify-deployment|pause-all|unpause-all|records-by-attestor|revoked-settlements|weekly-checks|participants) ;;
   *) echo "unknown tool: $TOOL" >&2; usage ;;
 esac
 

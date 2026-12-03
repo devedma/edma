@@ -452,6 +452,9 @@ contract EnergyApplication is IEnergyApplication, AccessControlDefaultAdminRules
         if (tCO2Amount == 0) revert ZeroAmount();
         if (registryId == bytes32(0)) revert ZeroRegistryId();
         _checkSerial(registryId, serial);
+        // `programmeType` is not checked against the energy-programme allow-list (that list is
+        // for labels a producer declares on a CLE): a GRO's label is attested, it is part of the
+        // signed subject below (IEnergyApplication.submitCarbonClaim, spec §8.3).
         bytes32 schemaId = carbonSchemaId;
         if (schemaId == bytes32(0)) revert SchemaNotConfigured();
 

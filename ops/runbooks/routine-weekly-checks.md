@@ -30,6 +30,7 @@ too), 3 = a chain read failed. Other networks, and keeping the keys in an `expec
 | 4 USDvf supply | the on-chain identities, stranded controllers, `L1EDSD.totalSupply()` ≤ L2 escrow (only once L1EDSD exists: skipped while `bridge.L1EDSD` is null), L1 EDM escrow ≥ `L2EDM.totalSupply()` + `L2EDM.totalBurned()` | reconciliation of `EDSD.totalSupply()` with the bank |
 | 5 BurnReserve | yes, plus the period allowance (warning when below the smallest buyback) | — |
 | 6 energy | yes | — |
+| 6b settlement after revocation (D-31) | yes: every open milestone of an order with a settled milestone on a REVOKED record (not frozen: a finding; frozen: a warning) | the decision per order (freeze, cancel or accept), in the incident log |
 | 7 exports, burn ledger | yes (a status sent and not delivered is a warning for `--delivery-grace-days`, default 8, then a finding) | — |
 | 8 balances | guardian ≥ 0.05, operator ≥ 0.1, redeemer ≥ 0.05 ETH on L2 by default; batcher, proposer, keeper, relayer only when named with `--key` | whether a week of spend is covered (`testnet/README.md` §8); treasury USDvf as expected |
 | 9 keeper and relayer health | no (no chain state) | keeper: the monitoring alerts `KeeperDown.md`, `KeeperDegraded.md`, `KeeperExportStuck.md`, `KeeperRevocationStuck.md`, `KeeperBudgetRefusing.md`, `KeeperBalanceLow.md`; relayer: its last scheduled run's exit code (no alert), `OperationalAccountBalanceLow.md` |
@@ -65,6 +66,11 @@ The list, item by item (what the tool reads; by hand with `cast call` if the too
    `BurnReserve.totalEdsdWithdrawn()` = outstanding + covered + `BurnReserve.totalEdsdReturned()`;
    `BurnReserve.overdueBuybacks()` empty.
 6. **Energy.** `EnergyApplication.ettConsumedForCLE()` = 100 × `EnergyCertificate.countOf(1)` (CLE).
+6b. **Settlement after revocation.** A `PoVGate.revoke` does not reach `TradeSettlement`
+   (decision D-31): for every `TradeSettlement` `MilestoneSettled` whose `recordId` reads REVOKED
+   in `PoVGate.getRecord`, the order's milestones still PENDING (`TradeSettlement.getMilestoneIds`,
+   `TradeSettlement.getMilestone`) can still be settled unless frozen. Same check as
+   `script/ops/run.sh revoked-settlements`; what to do is in `emergency-attestor-compromise.md` step 6.
 7. **Exports.** For every `RecordExported`: `PoVExporter.isStatusStale` false, and for relayed
    records `PoVMirror.storedStatusOf` = gate status (else: sent, not delivered — fine for ~7 days).
    `L1EDMBurnLedger.burnedOnL2()` close to `L2EDM.totalBurned()` (lags by one relayed report).

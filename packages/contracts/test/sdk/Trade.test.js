@@ -87,7 +87,23 @@ describe("SDK EdmaClient: trade settlement, EDSD and fees", function () {
       expect(c.addresses.settlement).to.equal(addresses.settlement);
       expect(c.addresses.feeRouter).to.equal(await f.feeRouter.getAddress());
       const { EDSD, ...rest } = file.contracts;
-      expect(() => EdmaClient.fromDeployment({ ...file, contracts: rest }, ethers.provider)).to.throw("no address for EDSD");
+      // A DeploymentKeyError naming the key, like every other client's fromDeployment (SDK 0.7.0).
+      let e = null;
+      try {
+        EdmaClient.fromDeployment({ ...file, contracts: rest }, ethers.provider);
+      } catch (error) {
+        e = error;
+      }
+      expect(e).to.be.instanceOf(sdk.DeploymentKeyError);
+      expect(e.key).to.equal("contracts.EDSD");
+      expect(e.message).to.equal("deployment file has no contracts.EDSD: the EDSD contract (USDvf)");
+      for (const [name, key] of [["TradeSettlement", "contracts.TradeSettlement"], ["PoVGate", "contracts.PoVGate"]]) {
+        const { [name]: _gone, ...without } = file.contracts;
+        expect(() => EdmaClient.fromDeployment({ ...file, contracts: without }, ethers.provider)).to.throw(sdk.DeploymentKeyError, key);
+      }
+      // no contracts section at all, and a zero address, are the same error
+      expect(() => EdmaClient.fromDeployment({ ...file, contracts: undefined }, ethers.provider)).to.throw(sdk.DeploymentKeyError, "contracts.TradeSettlement");
+      expect(() => EdmaClient.fromDeployment({ ...file, contracts: { ...file.contracts, PoVGate: ethers.ZeroAddress } }, ethers.provider)).to.throw(sdk.DeploymentKeyError, "contracts.PoVGate");
       // Without a FeeRouter in the file it is read from the chain on first use.
       const { FeeRouter, ...noRouter } = file.contracts;
       const lazy = EdmaClient.fromDeployment({ ...file, contracts: noRouter }, ethers.provider);

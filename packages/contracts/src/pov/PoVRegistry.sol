@@ -155,7 +155,10 @@ contract PoVRegistry is IPoVRegistry {
 
     /// @inheritdoc IPoVRegistry
     function setFactTypeApplication(bytes32 factType, bytes32 appId, bool allowed) external onlyNetworkAdmin {
-        if (!_factTypes[factType]) revert SchemaFactTypeNotRegistered();
+        // Granting needs a registered fact type; withdrawing does not, so an allowance can be
+        // taken away while the fact type is unregistered (it would otherwise come back with a
+        // later re-registration).
+        if (allowed && !_factTypes[factType]) revert FactTypeNotRegistered(factType);
         if (_apps[appId].owner == address(0)) revert ApplicationNotFound();
         _factTypeApps[factType][appId] = allowed;
         emit FactTypeApplicationSet(factType, appId, allowed);
@@ -168,7 +171,7 @@ contract PoVRegistry is IPoVRegistry {
 
     /// @inheritdoc IPoVRegistry
     function registerFactPurpose(bytes32 factType, bytes32 purpose) external onlyNetworkAdmin {
-        if (!_factTypes[factType]) revert SchemaFactTypeNotRegistered();
+        if (!_factTypes[factType]) revert FactTypeNotRegistered(factType);
         if (purpose == bytes32(0)) revert ZeroValue();
         _factPurposes[factType][purpose] = true;
         emit FactPurposeRegistered(factType, purpose);
@@ -181,7 +184,9 @@ contract PoVRegistry is IPoVRegistry {
 
     /// @inheritdoc IPoVRegistry
     function setFactTypeAttestor(bytes32 factType, address attestor, bool approved) external onlyNetworkAdmin {
-        if (!_factTypes[factType]) revert SchemaFactTypeNotRegistered();
+        // Approving needs a registered fact type; withdrawing does not (as for
+        // setFactTypeApplication): a key can be withdrawn while the fact type is unregistered.
+        if (approved && !_factTypes[factType]) revert FactTypeNotRegistered(factType);
         if (attestor == address(0)) revert ZeroAddress();
         FactTypeApproval storage fa = _factTypeAttestors[factType][attestor];
         // A new approval starts a new approved period: what the key signed before this moment
@@ -364,11 +369,6 @@ contract PoVRegistry is IPoVRegistry {
     }
 
     // ─── Written by the gate ────────────────────────────────────────────────────
-
-    /// @inheritdoc IPoVRegistry
-    function recordPass(bytes32 appId, address attestor) external onlyGate {
-        _admitted(appId, attestor).passCount += 1;
-    }
 
     /// @inheritdoc IPoVRegistry
     function recordPasses(bytes32 appId, address[] calldata attestors) external onlyGate {

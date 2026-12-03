@@ -13,6 +13,7 @@ const { findings, same, isAddr, msg, getLogsChunked, scanStart } = require("./co
 const { runVerifyWiring } = require("./verify");
 const { expectedDeployment, rolePicture, roleFindings, expectedRoles } = require("./roles");
 const participants = require("./participants");
+const settlements = require("./settlements");
 
 const DAY = 24 * 3600;
 /// Default thresholds (ETH) of the operational keys found in the deployment file. Batcher,
@@ -117,6 +118,14 @@ async function weeklyChecks(ctx, expected, opts = {}) {
   await step("energy", async () => {
     const cleCount = await energyCertificate.countOf(1); // Family.CLE
     if ((await energyApp.ettConsumedForCLE()) !== 100n * cleCount) f.error("energy", "Energy: ettConsumedForCLE != 100 x CLE count");
+  });
+
+  // 6b. settlement after revocation (D-31): open milestones of orders whose settled milestone
+  //     rests on a record revoked since. TradeSettlement does not react to a revocation.
+  await step("revoked-settlements", async () => {
+    const found = await settlements.findRevokedSettlements(ctx, opts);
+    settlements.settlementFindings(found, f);
+    report.revokedSettlements = { orders: found.orders.length, openMilestones: found.orders.reduce((n, o) => n + o.open.length, 0), unfrozen: found.orders.reduce((n, o) => n + o.open.filter((m) => !m.frozen).length, 0) };
   });
 
   // 7. exports: no stale status on L2; the mirror's stored status equals the gate's for delivered records
@@ -234,6 +243,7 @@ function render(res, out, ctx) {
   if (r.edsd) out(`  4. USDvf: supply ${r.edsd.totalSupply}, locked ${r.edsd.totalLocked} (by listed controllers ${r.edsd.byController}), pending redemptions ${r.edsd.pendingRedemptions}; stranded controllers ${r.stranded.length}`);
   if (r.bridge) out(`     bridges: ${JSON.stringify(r.bridge, (k, v) => (typeof v === "bigint" ? v.toString() : v))}`);
   if (r.burn) out(`  5. BurnReserve: balance ${r.burn.balance}, outstanding ${r.burn.outstanding}, overdue [${r.burn.overdue.join(",")}], period allowance ${r.burn.periodAllowance} (smallest buyback ${r.burn.minBuyback})`);
+  if (r.revokedSettlements) out(`  6b. settlement after revocation: ${r.revokedSettlements.orders} order(s) with a settled milestone on a REVOKED record; open milestones ${r.revokedSettlements.openMilestones}, not frozen ${r.revokedSettlements.unfrozen}`);
   if (r.exports) out(`  7. exports: ${r.exports.exported} exported record(s); status not sent ${r.exports.unsent.length}; sent, not delivered ${r.exports.undelivered.length}`);
   if (r.balances) for (const b of r.balances) out(`  8. balance ${b.name} ${b.address} (${b.chain}): ${b.balance} ETH (min ${b.min})`);
   out("  not covered here (no chain state): keeper/relayer health, chain heads, disk, clock (items 9–10), bank reconciliation");

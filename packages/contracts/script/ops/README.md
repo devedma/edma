@@ -11,6 +11,7 @@ other dependency, nothing runs on the host.
 | `pause-all` | `emergency-pause.md` "Pause everything" / "Pause one contract" | `paused()`, `PAUSER_ROLE` holders, `PoVRegistry.guardian()` | `pause()` ×5 on L2 from the guardian key, `L1EDSD.pause()` from the L1 guardian key |
 | `unpause-all` | `emergency-pause.md` "Unpause"; `EdmaContractPaused.md`; `emergency-guardian-key.md`; `EdmaBridgeSupplyInvariantViolated.md` | as above + role scan + USDvf supplies (`EDSD`/`L1EDSD`) | `unpause()` ×5 from the admin (Safe batch), `L1EDSD.unpause()` from the L1 admin (Safe batch) |
 | `records-by-attestor` | `emergency-attestor-compromise.md` steps 1–5, 7 | `PoVGate` `ClaimPassed`, `getRecordAttestors`, `getRecord`; `PoVExporter` export state; `PoVMirror.storedStatusOf` on L1; `PoVRegistry` `AttestorAdmitted`/`FactTypeAttestorSet` | with `--revoke-plan`: `setNetworkSuspended`, `setAttestorStatus(REVOKED)`, `setFactTypeAttestor(false)`, `PoVGate.revoke`, `PoVExporter.exportStatus` |
+| `revoked-settlements` | `emergency-attestor-compromise.md` step 6; `routine-weekly-checks.md` item 6b | `TradeSettlement` `MilestoneSettled`, `getOrder`, `getMilestoneIds`, `getMilestone`; `PoVGate.getRecord` | with `--freeze-plan`: `TradeSettlement.setFrozen(order, milestone, true, …)` from the operator |
 | `weekly-checks` | `routine-weekly-checks.md` items 1–8 | all of the above + `EDSD`, `BurnReserve`, energy, export, bridge and burn-ledger counters, balances, the USDvf closed loop | nothing |
 | `participants` | `routine-participants.md` (USDvf closed loop, decision D-30) | `EDSD.transfersOpen()`, `ParticipantSet` / `TransfersOpened`, `isParticipant`, `TradeSettlement.treasury()` / `burnReserve()`, `lockedOf`, open buybacks | from the admin Safe: `EDSD.admitParticipant(s)`, `EDSD.removeParticipant(s)`, `EDSD.openTransfers()` |
 
@@ -72,7 +73,7 @@ from (lowest precedence first) the deployment file, `--expected <expected-roles.
 
 A pending hand-over to the expected pending admin is a warning; any other is an error.
 
-### Write options (`pause-all`, `unpause-all`, `records-by-attestor --revoke-plan`, `participants`)
+### Write options (`pause-all`, `unpause-all`, `records-by-attestor --revoke-plan`, `revoked-settlements --freeze-plan`, `participants`)
 
 | option | effect |
 | --- | --- |
@@ -159,6 +160,23 @@ application); `PoVExporter.exportStatus(record, MIN_STATUS_GAS_LIMIT)` per expor
 after the revocations in the same sender's batch (anyone may send it; the keeper would). Every
 revocation burns a fact for good: restrict with `--records` to what you believe is false.
 
+### `revoked-settlements`
+
+`revoked-settlements [--orders <orderId,…>] [--from-block] [--to-block]`: every order with a
+SETTLED milestone whose PoV record is REVOKED now, the record and receipt of that milestone, and the
+order's milestones that are still PENDING (open), each with its `frozen` flag. A revocation does
+not reach `TradeSettlement` (decision D-31): the tranche paid stays paid, and the other milestones
+of the order stay settleable by anyone who brings a PASS for them. An open milestone that is not
+frozen is an error (a decision is due: freeze, cancel, or accept and say so in the incident log);
+a frozen one is a warning (the order is still open). `weekly-checks` runs the same check (item 6b).
+
+`--freeze-plan --incident INC-<n>` plans `TradeSettlement.setFrozen(order, milestone, true,
+"INC-n settled milestone of this order rests on a revoked PoV record")` for every open milestone
+not yet frozen, sent by the operator (`OPERATOR_ROLE`). Cancelling (`cancelMilestone` /
+`cancelOrder`) is a decision about refunds and is not planned by the tool.
+`records-by-attestor --revoke-plan` adds a NOTE for every trade record it would revoke whose order
+still has open milestones.
+
 ### `weekly-checks`
 
 The drill's reference `weeklyChecks()` (`test/ops/06-weekly-checks.drill.test.js`) with the same
@@ -213,7 +231,7 @@ script/ops/run.sh --out /tmp/ops participants -- --open-transfers --decision <ow
 | code | meaning |
 | --- | --- |
 | 0 | clean; or the plan is complete (dry run / Safe batch); or everything sent ended in the wanted state |
-| 1 | findings (errors; warnings too with `--strict`); `pause-all`: a switch that cannot be planned or remains unpaused; `unpause-all --send`: a switch still paused; `records-by-attestor`: a VALID record of the key, a status not sent, a key not yet revoked everywhere |
+| 1 | findings (errors; warnings too with `--strict`); `pause-all`: a switch that cannot be planned or remains unpaused; `unpause-all --send`: a switch still paused; `records-by-attestor`: a VALID record of the key, a status not sent, a key not yet revoked everywhere; `revoked-settlements`: an open milestone, not frozen, of an order with a settled milestone on a revoked record |
 | 2 | usage: unknown option, bad address, missing file, deployment file for another chain |
 | 3 | runtime error (RPC, a read that failed outside a check) |
 | 4 | refused: an unpause precondition fails, or the key given is not the sender a call needs; `participants`: an address that can never be a participant, the treasury or BurnReserve without `--force`, an opening without `--decision` or already done |
@@ -227,5 +245,5 @@ script/ops/run.sh --out /tmp/ops participants -- --open-transfers --decision <ow
 cd edma-contracts
 scripts/docker-hardhat.sh --only "src test script" -- test test/ops-tools/verify-deployment.test.js \
   test/ops-tools/pause.test.js test/ops-tools/weekly-checks.test.js test/ops-tools/records-by-attestor.test.js \
-  test/ops-tools/participants.test.js
+  test/ops-tools/participants.test.js test/ops-tools/revoked-settlements.test.js
 ```
