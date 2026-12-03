@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- EDMA testnet: start the stack at login, once the external volume is mounted and Docker is up.
+     Rendered and installed by bin/launchagent.sh install (run by the owner). bin/autostart.sh waits
+     (with a timeout) and logs every step to @LOG_DIR@/autostart.log. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.edma.testnet.autostart</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>@MAC_DIR@/bin/autostart.sh</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/usr/local/bin:/opt/homebrew/bin:@HOME@/.docker/bin:/Applications/Docker.app/Contents/Resources/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>EDMA_HOME</key>
+    <string>@EDMA_HOME@</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <false/>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>StandardOutPath</key>
+  <string>@LOG_DIR@/autostart.log</string>
+  <key>StandardErrorPath</key>
+  <string>@LOG_DIR@/autostart.log</string>
+</dict>
+</plist>

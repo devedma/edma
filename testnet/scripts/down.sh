@@ -4,6 +4,8 @@
 #   scripts/down.sh --wipe     also remove this project's volumes and the generated .run/ files
 #                              (.secrets/ is kept; delete it by hand to get new throwaway keys)
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# Mode "sepolia" is the live testnet of testnet/mac-host: never stopped or wiped from here.
+[ "${L1_MODE:-local}" = "sepolia" ] && die "mode sepolia: use testnet/mac-host/bin/edma stop (a live chain is never wiped by a script)"
 : "${L1_EXTRA_ARGS:=}"; export L1_EXTRA_ARGS
 # Mode "beacon": compose() adds compose.beacon.yaml; the replica pair (profile "replica") goes too.
 export COMPOSE_PROFILES="replica"

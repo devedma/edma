@@ -34,6 +34,9 @@ for k in genesis rollup l1 deploy-config; do
 done
 # L1 chain config for op-node: needed for an L1 that op-node does not know (mode "local").
 if [ "$L1_CHAIN_ID" = "11155111" ]; then rm -f "$RUN_DIR/config/l1-chain-config.json"
+elif [ "${L1_MODE:-local}" = "sepolia" ]; then   # Mac-host stack rehearsed on another L1: its chain config is given
+  [ -f "${EDMA_L1_CHAIN_CONFIG:-}" ] || die "mode sepolia on L1 $L1_CHAIN_ID: set EDMA_L1_CHAIN_CONFIG to that L1's chain config (op-node --rollup.l1-chain-config)"
+  cp "$EDMA_L1_CHAIN_CONFIG" "$RUN_DIR/config/l1-chain-config.json"
 elif [ "${L1_MODE:-local}" = "beacon" ]; then cp "$RUN_DIR/l1/l1-chain-config.json" "$RUN_DIR/config/l1-chain-config.json"   # from the generated genesis
 else cp "$TESTNET_DIR/config/l1-chain-config.local.json" "$RUN_DIR/config/l1-chain-config.json"; fi
 

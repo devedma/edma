@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- EDMA testnet: health check every @INTERVAL@ s. Writes the public status file, logs one line,
+     and shows a macOS notification when the health turns bad (and again when it recovers).
+     Installed only with: bin/launchagent.sh install --health -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.edma.testnet.health</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>@MAC_DIR@/bin/health.sh</string>
+    <string>--notify</string>
+    <string>--write-status</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/usr/local/bin:/opt/homebrew/bin:@HOME@/.docker/bin:/Applications/Docker.app/Contents/Resources/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>EDMA_HOME</key>
+    <string>@EDMA_HOME@</string>
+  </dict>
+  <key>StartInterval</key>
+  <integer>@INTERVAL@</integer>
+  <key>RunAtLoad</key>
+  <false/>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>StandardOutPath</key>
+  <string>@LOG_DIR@/health.log</string>
+  <key>StandardErrorPath</key>
+  <string>@LOG_DIR@/health.log</string>
+</dict>
+</plist>

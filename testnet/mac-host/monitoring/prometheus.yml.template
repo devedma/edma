@@ -1,0 +1,88 @@
+# Prometheus of the Mac host — rendered by bin/render-config.sh into EDMA_HOME/state/prometheus.yml.
+# Rules: ops/monitoring/prometheus/rules (thresholds.yml, alerts.yml), unchanged. Targets: the
+# services of this one Compose project. Not scraped on a laptop: replicas (none), node-exporter
+# (it would see Docker's VM, not the Mac: bin/health.sh checks the Mac's disk instead).
+global:
+  scrape_interval: 30s
+  scrape_timeout: 10s
+  evaluation_interval: 30s
+  external_labels:
+    chain: edma-testnet
+    chain_id: "7410"
+    host: mac
+
+@ALERTING@
+
+rule_files:
+  - /etc/prometheus/rules/thresholds.yml
+  - /etc/prometheus/rules/alerts.yml
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: op-node
+    static_configs:
+      - targets: ["op-node:7300"]
+        labels: { role: sequencer }
+  - job_name: op-reth
+    static_configs:
+      - targets: ["op-reth:9001"]
+        labels: { role: sequencer }
+  - job_name: op-batcher
+    static_configs:
+      - targets: ["op-batcher:7300"]
+  - job_name: op-proposer
+    static_configs:
+      - targets: ["op-proposer:7300"]
+
+  # profile edma (absent targets before the EDMA deployment show as down, nothing else)
+  - job_name: edma-chain-exporter
+    static_configs:
+      - targets: ["chain-exporter:9465"]
+  - job_name: keeper
+    static_configs:
+      - targets: ["keeper:9464"]
+
+  # cloudflared's own metrics (tunnel connections); the stub answers in tests
+  - job_name: cloudflared
+    static_configs:
+      - targets: ["@TUNNEL_TARGET@"]
+
+  # The public path (DNS + Cloudflare + tunnel + edge), probed from this machine.
+  - job_name: blackbox-public-rpc
+    metrics_path: /probe
+    params:
+      module: [eth_rpc_chain]
+    static_configs:
+      - targets: ["@PUBLIC_RPC_URL@"]
+    relabel_configs: &blackbox_relabel
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox:9115
+  - job_name: blackbox-public-rpc-health
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    static_configs:
+      - targets: ["@PUBLIC_RPC_URL@/health"]
+    relabel_configs: *blackbox_relabel
+  - job_name: blackbox-explorer
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    static_configs:
+      - targets: ["https://@PUBLIC_EXPLORER_HOST@"]
+    relabel_configs: *blackbox_relabel
+  # The same edge from inside (no tunnel): tells a tunnel problem from an edge problem.
+  - job_name: blackbox-internal-rpc
+    metrics_path: /probe
+    params:
+      module: [eth_rpc_chain]
+    static_configs:
+      - targets: ["http://rpc-edge:8080"]
+    relabel_configs: *blackbox_relabel

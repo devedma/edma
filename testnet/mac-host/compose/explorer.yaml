@@ -1,0 +1,30 @@
+# Mac-host override of ops/explorer/compose.yaml (second file of the include in
+# ../compose.explorer.yaml). Changes only what the laptop and the tunnel require:
+#   - every service in the profile `explorer` (the verifier keeps its own profile `verifier`);
+#   - the edge publishes 127.0.0.1:EXPLORER_HOST_PORT only (the tunnel's target is the service
+#     itself, `proxy:80`, on the project network), and takes the client address from Cloudflare's
+#     CF-Connecting-IP so that the per-IP limits of nginx and Blockscout see real clients;
+#   - the backend joins the project network once (ops/explorer's `chain` network is this same
+#     network on the Mac host);
+#   - the UI's network files come from EDMA_HOME/state/explorer-site (bin/explorer-config.sh).
+# Memory limits: BACKEND_MEM_LIMIT / DB_MEM_LIMIT of config/host.env (ops/explorer reads them);
+# redis 128m, UI 64m, edge 128m and verifier VERIFIER_MEM_LIMIT are set there.
+services:
+  db:
+    profiles: [explorer]
+  redis:
+    profiles: [explorer]
+  backend:
+    profiles: [explorer]
+    networks: !override [default]
+  explorer:
+    profiles: [explorer]
+    volumes:
+      - ${EDMA_STATE_DIR:?}/explorer-site/config.json:/usr/share/nginx/html/config.json:ro
+      - ${EDMA_STATE_DIR:?}/explorer-site/deployments.json:/usr/share/nginx/html/deployments.json:ro
+  proxy:
+    profiles: [explorer]
+    ports: !override
+      - "127.0.0.1:${EXPLORER_HOST_PORT:?}:80"
+    volumes:
+      - ${EDMA_MAC_DIR:?}/explorer/nginx.conf:/etc/nginx/nginx.conf:ro

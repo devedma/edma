@@ -6,6 +6,11 @@
 #                                 (compose.beacon.yaml), genesis generated in Docker by
 #                                 ethereum-genesis-generator, chain id 7409, forks through
 #                                 Osaka/Fulu + BPO2 at genesis; funding = genesis allocation
+#   EDMA_L1_MODE=sepolia          the REAL L1 (Sepolia) through the provider proxy of
+#                                 testnet/mac-host (service l1); run it as
+#                                 testnet/mac-host/bin/launch-step.sh 01. Nothing is funded: a human
+#                                 sends Sepolia ETH (H9). EDMA_L1_EXPECT_CHAIN_ID (default 11155111)
+#                                 lets the Mac-host stack be rehearsed against the local beacon L1
 # Real launch: there is no step 1. The L1 is Sepolia; a human funds the accounts (H9).
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 [ -f "$SECRETS_DIR/roles.env" ] || die "run scripts/00-keys.sh first"
@@ -18,7 +23,10 @@ case "$MODE" in
     export L1_CHAIN_ID=11155111
     export L1_EXTRA_ARGS="--fork-url $EDMA_SEPOLIA_RPC_URL" ;;
   beacon) export L1_EXTRA_ARGS="" ;;
-  *) die "EDMA_L1_MODE must be local, fork or beacon" ;;
+  sepolia)
+    [ -x "$TESTNET_DIR/mac-host/bin/compose.sh" ] || die "mode sepolia needs testnet/mac-host"
+    export L1_CHAIN_ID="${EDMA_L1_EXPECT_CHAIN_ID:-11155111}" L1_EXTRA_ARGS="" ;;
+  *) die "EDMA_L1_MODE must be local, fork, beacon or sepolia" ;;
 esac
 # Later scripts must hand Compose the very same values, or it would recreate the L1 container
 # (and lose the chain): lib.sh sources this file (written below, once the mode's inputs exist).
@@ -81,6 +89,17 @@ done
 [ "$((id))" = "$L1_CHAIN_ID" ] || die "L1 reports chain $((id)), expected $L1_CHAIN_ID"
 echo "   L1 chain id $((id)), block $(( $(rpc "$L1_HOST_PORT" eth_blockNumber | jq -r .result) ))"
 
+if [ "$MODE" = "sepolia" ]; then
+  # The real L1: nothing to fund here (H9 is a human's). Show the balances, read-only.
+  say "Balances on L1 (read through the proxy; a human funds them, H9)"
+  for r in L1_DEPLOYER BATCHER PROPOSER RELAYER EDMA_DEPLOYER KEEPER; do
+    v="${r}_ADDRESS"; [ -n "${!v:-}" ] || continue
+    b="$(rpc "$L1_HOST_PORT" eth_getBalance "[\"${!v}\",\"latest\"]" | jq -r .result)"
+    printf '   %-22s %s  %s ETH\n' "$r" "${!v}" "$(jq -rn --arg h "$b" '$h | ltrimstr("0x") | ascii_downcase | explode | reduce .[] as $c (0; . * 16 + (if $c >= 97 then $c - 87 else $c - 48 end)) / 1e18')"
+  done
+  took "$T" "01-l1-up"
+  exit 0
+fi
 if [ "$MODE" = "beacon" ]; then
   # The beacon node must import blocks before the chain is usable: wait for a few L1 blocks.
   for i in $(seq 1 120); do

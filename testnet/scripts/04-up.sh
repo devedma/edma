@@ -7,7 +7,8 @@
 T=$(t0)
 # op-node takes --rollup.l1-chain-config only for an L1 it does not know.
 OVERRIDE=()
-if [ ! -f "$RUN_DIR/config/l1-chain-config.json" ]; then OVERRIDE=(-f "$TESTNET_DIR/compose.fork.yaml"); fi
+# Mode "sepolia": the Mac-host op-node decides that itself (testnet/mac-host/op-node/entrypoint.sh).
+if [ ! -f "$RUN_DIR/config/l1-chain-config.json" ] && [ "${L1_MODE:-local}" != "sepolia" ]; then OVERRIDE=(-f "$TESTNET_DIR/compose.fork.yaml"); fi
 
 say "Start op-reth, op-node, op-batcher, op-proposer"
 step_begin operate

@@ -33,6 +33,9 @@ need() { command -v "$1" >/dev/null 2>&1 || die "'$1' is required on the host"; 
 need docker; need jq; need curl
 
 compose() {
+  # Mode "sepolia" (an external L1 through the provider proxy): the Mac-host project of
+  # testnet/mac-host owns the Compose files; its wrapper also checks the secrets first.
+  if [ "${L1_MODE:-local}" = "sepolia" ]; then "$TESTNET_DIR/mac-host/bin/compose.sh" "$@"; return; fi
   # Mode "beacon": every Compose call must carry the override, or Compose would replace the real
   # L1 (geth + Lighthouse) by the anvil of compose.yaml and lose the chain.
   local extra=()

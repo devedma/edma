@@ -1060,7 +1060,7 @@ watched (`auto` ignores fill). The proposer, not the batcher, now dominates the 
   On blobs: 1 while quiet; **6** once the chain is busy enough to fill blobs (fewer transactions,
   fuller blobs; 6 is also Osaka's per-transaction blob limit, and within Sepolia's per-block
   maximum of 21).
-- Keep the plan's `NUM_CONFIRMATIONS=4`, `SUB_SAFETY_MARGIN=300`, `RESUBMISSION_TIMEOUT=180s`; the
+- Keep the plan's `NUM_CONFIRMATIONS=4`, `SUB_SAFETY_MARGIN=10` (not 300: it must stay below the 50-block channel timeout), `RESUBMISSION_TIMEOUT=180s`; the
   default minimum tip of 1 gwei is what the batcher pays per gas on Sepolia (base fee ≈ 8 wei).
 - Budget alerts: a batcher on calldata under a burst like the loaded run spends ≈ 7.5 ETH a day at
   1 gwei on Amsterdam (4.7 before) — the 1.0 ETH would last about 3 hours. The low-balance alert (plan T12) is what protects the

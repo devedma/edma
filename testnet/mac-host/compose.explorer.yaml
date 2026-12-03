@@ -1,0 +1,11 @@
+# The explorer stack of ops/explorer (Blockscout 9.0.2 optimism build, Postgres, Redis, the EDMA
+# UI, its edge, and the local contract verifier) in the Mac-host project. Added to the model by
+# bin/compose.sh only once bin/explorer-config.sh has written its addresses and secrets; started
+# with the profile `explorer` (verifier: profile `verifier`, sessions only).
+include:
+  - path:
+      - ../../ops/explorer/compose.yaml
+      - ./compose/explorer.yaml
+    project_directory: ../../ops/explorer
+    env_file:
+      - ./config/explorer.include.env
