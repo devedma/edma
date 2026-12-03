@@ -43,7 +43,7 @@ takes 7 days** — an exported record, a revocation, a withdrawal of USDvf or ED
 
 | You want | Look at |
 |---|---|
-| What the protocol must do, and how the code compares, requirement by requirement | [`docs/EDMA_L2_Specification.md`](docs/EDMA_L2_Specification.md) (draft 0.9) |
+| What the protocol must do, and how the code compares, requirement by requirement | [`docs/EDMA_L2_Specification.md`](docs/EDMA_L2_Specification.md) (draft 0.13) |
 | Who is trusted for what, and the known limits | the same document, §16; the three internal reviews of 1 Dec 2026, §17.1–17.5, and the limits they left, §17.6; open questions and what the owner must supply, §15.2 |
 | What is done, in progress and remaining before the testnet and before mainnet | [`docs/EDMA_L2_Implementation_Plan.md`](docs/EDMA_L2_Implementation_Plan.md) |
 | The plan for the public testnet on Sepolia; what the contracts need at deployment there and the launch commands as rehearsed (its §9) | [`docs/EDMA_L2_Testnet_Migration_Plan.md`](docs/EDMA_L2_Testnet_Migration_Plan.md) |

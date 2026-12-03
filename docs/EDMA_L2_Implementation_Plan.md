@@ -2,7 +2,7 @@
 
 **Started:** 1 Dec 2026 · **Branch:** `pov-core` (edma-contracts) · **Spec:** `EDMA_L2_Specification.md`, draft 0.9
 
-TEST-COUNT: 1767 passing, 0 failing, 1 pending (full run `scripts/docker-hardhat.sh -- test`, 2 Dec 2026 night, on the tree with the reference hardening of D-29; 1755 before it, on the tree with the message gas floors of D-27, the keeper's two classes of work of D-28 and the Transaction Builder checks; 1733 before these two).
+TEST-COUNT: 1873 passing, 1 pending, 0 failing (full run `scripts/docker-hardhat.sh -- test`, 2 Dec 2026 night, on the tree with the reference hardening of D-29; 1755 before it, on the tree with the message gas floors of D-27, the keeper's two classes of work of D-28 and the Transaction Builder checks; 1733 before these two).
 
 (The line above is the lead's to amend after the full run of the final tree: `scripts/docker-hardhat.sh --only "src test script" -- test`. No other total is stated in this plan. The operations drills in `test/ops/` were being written while this was written and may not be in that figure.)
 
