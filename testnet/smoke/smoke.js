@@ -7,6 +7,9 @@
 //   D. one trade order is created, funded and settled through PoV; while USDvf is closed (decision
 //      D-30, EDSD_TRANSFERS=closed, read from chain) the Safe — EDSD's admin after step 6 — first
 //      admits TEST_SUPPLIER as a participant, since funding mints the order's USDvf to it;
+//   D2. redemption, the way out of the closed loop: the supplier redeems part of its free USDvf
+//      (requestRedemption) and the redeemer settles it (settleRedemption): the USDvf is burned,
+//      totalRedeemed rises by as much, nothing is left pending (both modes);
 //   E. the record and its attestor list are exported (PoVExporter → L2 messenger).
 // Writes /run/smoke/smoke.json. Fails loudly (exit 1) at the first thing that does not hold.
 const { ethers, context, waitFor, send, opNode, safeExec, readJson, writeJson, readEnvFile, L2_CHAIN_ID } = require("./lib");
@@ -48,6 +51,11 @@ const EDSD = [
   "function balanceOf(address) view returns (uint256)", "function lockedOf(address) view returns (uint256)",
   "function transfersOpen() view returns (bool)", "function isParticipant(address) view returns (bool)",
   "function admitParticipant(address account)",
+  "function totalSupply() view returns (uint256)", "function totalRedeemed() view returns (uint256)", "function pendingRedemptions() view returns (uint256)",
+  "function requestRedemption(uint256 amount, bytes32 payoutRef) returns (uint256 redemptionId)",
+  "function settleRedemption(uint256 redemptionId)",
+  "event RedemptionRequested(uint256 indexed redemptionId, address indexed holder, uint256 amount, bytes32 payoutRef)",
+  "event RedemptionSettled(uint256 indexed redemptionId, address indexed holder, uint256 amount)",
 ];
 
 async function main() {
@@ -181,6 +189,37 @@ async function main() {
     fee: ok.args.fee, netToSupplier: ok.args.netToSupplier, supplierFreeAfter: (await edsd.balanceOf(supplier)) - (await edsd.lockedOf(supplier)),
   };
   console.log(`     ✓ settled: record ${recordId}; fee ${ethers.formatUnits(ok.args.fee, 6)} USDvf, ${ethers.formatUnits(ok.args.netToSupplier, 6)} USDvf released to the supplier`);
+
+  // ── D2 ─────────────────────────────────────────────────────────────────────
+  // Redemption is the way USDvf leaves EDMA while closed (D-30): the holder hands it to the token,
+  // the redeemer settles it once the fiat payout is made off-chain, and the token burns it.
+  console.log("[D2] Redemption: the supplier redeems 10 USDvf, the redeemer settles it (USDvf burned)");
+  const deployerL2 = c.wallet("EDMA_DEPLOYER", c.l2);
+  for (const role of ["TEST_SUPPLIER", "EDMA_REDEEMER"]) {
+    if ((await c.l2.getBalance(c.address(role))) < ethers.parseEther("0.005")) {
+      await send(`L2 gas money for ${role}`, deployerL2.sendTransaction({ to: c.address(role), value: ethers.parseEther("0.01") }));
+    }
+  }
+  const redeemAmount = ethers.parseUnits("10", 6);
+  const asSupplier = new ethers.Contract(d.contracts.EDSD, EDSD, c.wallet("TEST_SUPPLIER", c.l2));
+  const asRedeemer = new ethers.Contract(d.contracts.EDSD, EDSD, c.wallet("EDMA_REDEEMER", c.l2));
+  const [balBefore, supplyBefore, redeemedBefore, pendingBefore] = [await edsd.balanceOf(supplier), await edsd.totalSupply(), await edsd.totalRedeemed(), await edsd.pendingRedemptions()];
+  const requested = await send("requestRedemption(10 USDvf) by the supplier", asSupplier.requestRedemption(redeemAmount, common.id(`payout:${tag}`)));
+  const req = requested.logs.map((l) => { try { return edsd.interface.parseLog(l); } catch { return null; } }).find((e) => e && e.name === "RedemptionRequested");
+  if (!req || req.args.amount !== redeemAmount || req.args.holder.toLowerCase() !== supplier.toLowerCase()) throw new Error("no RedemptionRequested for the supplier's 10 USDvf");
+  if ((await edsd.pendingRedemptions()) !== pendingBefore + redeemAmount) throw new Error("the requested USDvf is not held as pending redemption");
+  const settledR = await send(`settleRedemption(#${req.args.redemptionId}) by the redeemer`, asRedeemer.settleRedemption(req.args.redemptionId));
+  if (!settledR.logs.some((l) => { try { return edsd.interface.parseLog(l).name === "RedemptionSettled"; } catch { return false; } })) throw new Error("no RedemptionSettled event");
+  const [balAfter, supplyAfter, redeemedAfter, pendingAfter] = [await edsd.balanceOf(supplier), await edsd.totalSupply(), await edsd.totalRedeemed(), await edsd.pendingRedemptions()];
+  if (balAfter !== balBefore - redeemAmount) throw new Error(`the supplier's balance moved by ${balBefore - balAfter}, expected ${redeemAmount}`);
+  if (supplyAfter !== supplyBefore - redeemAmount) throw new Error("the redeemed USDvf was not burned (total supply)");
+  if (redeemedAfter !== redeemedBefore + redeemAmount) throw new Error("totalRedeemed did not rise by the amount");
+  if (pendingAfter !== pendingBefore) throw new Error("a redemption is left pending");
+  out.redemption = {
+    transfersOpen: out.closedLoop.transfersOpen, redemptionId: req.args.redemptionId, amount: redeemAmount,
+    requestTx: requested.hash, requestGas: requested.gasUsed, settleTx: settledR.hash, settleGas: settledR.gasUsed, totalRedeemed: redeemedAfter,
+  };
+  console.log(`     ✓ redeemed: 10 USDvf burned (total supply ${ethers.formatUnits(supplyAfter, 6)}, totalRedeemed ${ethers.formatUnits(redeemedAfter, 6)}), nothing pending${out.closedLoop.transfersOpen ? "" : " — the way out while USDvf is closed"}`);
 
   // ── E ──────────────────────────────────────────────────────────────────────
   console.log("[E] Export the record and its attestors to L1 (PoVExporter → L2CrossDomainMessenger)");

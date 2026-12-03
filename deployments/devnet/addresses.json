@@ -2,8 +2,8 @@
   "chainId": 741,
   "network": "edma_devnet",
   "deployer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
-  "deployedAt": "2026-12-02T18:11:15.000Z",
-  "blockNumber": 168,
+  "deployedAt": "2026-12-02T21:03:54.000Z",
+  "blockNumber": 164,
   "contracts": {
     "PoVRegistry": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
     "OneClaimLedger": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
@@ -13,10 +13,10 @@
     "TradeSettlement": "0x68B1D87F95878fE05B998F19b66F4baba5De1aed",
     "BurnReserve": "0x8A791620dd6260079BF849Dc5567aDC3F2FdC318",
     "EDM": "0x2279B7A0a67DB372996a5FaB50D91eAA73d2eBe6",
-    "EnergyLedger": "0x998abeb3E57409262aE5b751f60747921B33613E",
-    "EnergyCertificate": "0x70e0bA845a1A0F2DA3359C97E0285013525FFC49",
-    "EnergyApplication": "0x4826533B4897376654Bb4d4AD88B7faFD0C98528",
-    "PoVExporter": "0xDC11f7E700A4c898AE5CAddB1082cFfa76512aDD"
+    "EnergyLedger": "0x70e0bA845a1A0F2DA3359C97E0285013525FFC49",
+    "EnergyCertificate": "0x4826533B4897376654Bb4d4AD88B7faFD0C98528",
+    "EnergyApplication": "0x99bbA657f2BbC93c02D617f8bA121cB8Fc104Acf",
+    "PoVExporter": "0x51A1ceB83B83F1985a81C295d1fF28Afef186E02"
   },
   "accounts": {
     "admin": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
@@ -293,8 +293,15 @@
       "decimals": 6
     }
   },
+  "closedLoop": {
+    "transfersOpen": false,
+    "participants": [
+      "0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc",
+      "0x8A791620dd6260079BF849Dc5567aDC3F2FdC318"
+    ]
+  },
   "export": {
-    "exporter": "0xDC11f7E700A4c898AE5CAddB1082cFfa76512aDD",
+    "exporter": "0x51A1ceB83B83F1985a81C295d1fF28Afef186E02",
     "l2Messenger": "0x4200000000000000000000000000000000000007",
     "mirror": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
     "l1": {
@@ -302,7 +309,7 @@
       "messenger": "0x93ACc49FB6ea5E81726c99Af6C05C58ACA48f309",
       "PoVMirror": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
       "deployer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
-      "deployTx": "0x5a84c4334ab17384a1f07c728ce3ee7a658e3ab5a9b491af024cc93cb8f8e076"
+      "deployTx": "0x6db8b079ee956931754a19d64fcb6fceb04e864ccbbd2e0dc8fc188f50db5f24"
     }
   },
   "bridge": {
@@ -312,27 +319,11 @@
     "l2StandardBridge": "0x4200000000000000000000000000000000000010",
     "l1Messenger": "0x93ACc49FB6ea5E81726c99Af6C05C58ACA48f309",
     "l2Messenger": "0x4200000000000000000000000000000000000007",
-    "L1EDSD": "0xDc64a140Aa3E981100a9becA4E685f962f0cF6C9",
+    "L1EDSD": null,
     "L1EDM": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
     "L2EDM": "0x2279B7A0a67DB372996a5FaB50D91eAA73d2eBe6",
     "L1EDMBurnLedger": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
-    "edsd": {
-      "l2Token": "0x0165878A594ca255338adfa4d48449f69242Eb8F",
-      "l1Token": "0xDc64a140Aa3E981100a9becA4E685f962f0cF6C9",
-      "name": "USD Verified (bridged)",
-      "symbol": "USDvf",
-      "decimals": 6,
-      "admin": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
-      "pendingAdmin": null,
-      "adminDelay": 0,
-      "guardian": "0x976EA74026E726554dB657fA54763abd0C3a0aa9",
-      "guardianGranted": true,
-      "pending": [],
-      "deployer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
-      "deployTx": "0xed630665a950c6af08d283e66853cc59a426b6bd1ab5d805dac5bd7d686a2dfa",
-      "deployBlock": 56,
-      "guardianTx": "0x96329a5f6108577b2aca5d56f8669f41f96200b221fdc290ff7b27175623344c"
-    },
+    "edsd": null,
     "edm": {
       "l1Token": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
       "l1TokenIsStandIn": true,
@@ -346,10 +337,10 @@
       "l2Deployer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
       "l1Deployer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
       "l2DeployTx": "0x2132cc80da5f9624bc4d22707432bc98f5b09699a394b50fbb97fbe200cb0b98",
-      "l2DeployBlock": 94,
-      "ledgerDeployTx": "0xab887e719cf27e7040d28c6f3c8300f0a307fdb14f3901d46dedb138ff5fe03d",
-      "ledgerSetL2TokenTx": "0x9a420cc9bfbbc32c56526ae20c6fe76e630a5db9420d46fead0500a42e9f8701",
-      "standInDeployTx": "0x7ceda68f5f9d28b23297adfbe67a06b032a017eb0b5964a4967b99cceddadcc5"
+      "l2DeployBlock": 91,
+      "ledgerDeployTx": "0xb6e488c620920a942be076a816d683556dff14b124a5e29cb5ee111a148b9b86",
+      "ledgerSetL2TokenTx": "0x6f865a579a07a5ca0a982b3d026f6cacd91cc3ad3811fcfffd2ac14e9da16a55",
+      "standInDeployTx": "0xd6e2cccb8cfd5ddf8bf7eea53f1b82b6b56cc5e50da2647c407f81cbf67294a0"
     },
     "gasLimits": {
       "bridgeMessage": 450000,

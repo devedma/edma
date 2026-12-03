@@ -13,7 +13,8 @@
 #      registered and the demo attestors approved for them by the network.
 #      The bridges, through the devnet's StandardBridge: a stand-in L1 EDM and
 #      L1EDMBurnLedger on L1, L2EDM on L2 (EDM bridged from L1, burned for
-#      real by BurnReserve), and L1EDSD on L1 (USDvf on Ethereum, "USD Verified (bridged)").
+#      real by BurnReserve), and (EDSD_TRANSFERS=open only) L1EDSD on L1 (USDvf on Ethereum,
+#      "USD Verified (bridged)"). EDSD_TRANSFERS=closed|open, default closed (decision D-30).
 #      Without the L1 step (--no-mirror) EDM is the fallback MockBridgedEDM
 #   4. Blockscout, re-indexing from block 0
 #
@@ -72,12 +73,13 @@
 #                   one record with the maximum of 16 attestors, exported
 #   --relay         after the demo, run the L2→L1 relayer for every pending
 #                   message (script/relay/run.sh -- --all-pending: exports,
-#                   the USDvf withdrawal to L1EDSD, the L2EDM burn report) and
-#                   wait until the mirror on L1 matches the gate (a few
-#                   minutes: it waits for the proposer and the devnet's proof
-#                   delays); then check on L1 that L1EDSD's supply equals the
-#                   USDvf the L2 bridge escrows for it and that
-#                   L1EDMBurnLedger.burnedOnL2 equals L2EDM.totalBurned.
+#                   the L2EDM burn report and, EDSD_TRANSFERS=open only, the
+#                   USDvf withdrawal to L1EDSD) and wait until the mirror on L1
+#                   matches the gate (a few minutes: it waits for the proposer
+#                   and the devnet's proof delays); then check on L1 that
+#                   L1EDMBurnLedger.burnedOnL2 equals L2EDM.totalBurned and,
+#                   open only, that L1EDSD's supply equals the USDvf the L2
+#                   bridge escrows for it.
 #                   Needs --demo; cannot be combined with --no-mirror
 #   --no-explorer   do not reset Blockscout; it is stopped instead, since
 #                   its database only matches the old chain

@@ -152,8 +152,35 @@ drives the whole rehearsal: `EDSD_TRANSFERS=closed` (the default, as at launch) 
 
 A `.run` deployed in one mode is refused by the other (5c and 7 compare the setting with the
 recorded `closedLoop`). The runs of 2 Dec 2026 recorded below predate D-30: they are the `open`
-column. The closed column was checked by `test/validate.sh` and the in-process tests of
-`packages/contracts` (`test/deploy`), not yet by a run on the rehearsal chain.
+column. In both modes step 7 D2 also redeems 10 USDvf (the supplier's `requestRedemption`, the
+redeemer's `settleRedemption`; burn, `totalRedeemed` and nothing pending checked): redemption is the
+way out of the closed loop.
+
+**Closed column, run on the rehearsal chain (2–3 Dec 2026, wave 12).**
+`EDMA_L1_MODE=beacon EDMA_L1_GLOAS_EPOCH=1 EDMA_BATCHER_DA=calldata bash testnet/scripts/run-all.sh`
+(default `EDSD_TRANSFERS=closed`) from nothing, on the tree of `e66e3cd` plus the two fixes below,
+passed every step in 33 minutes of step time (1,956 s; ended 01:33 local, records
+`.run.final-wave12-closed/`, the whole output in its `run-all.log`). Read back: `closedLoop`
+`transfersOpen` false, participants the treasury and BurnReserve, no `L1EDSD` (5d skipped); the
+hand-over through the Safe executed the validated Transaction Builder file (8 transactions); in 7 D
+the Safe admitted `TEST_SUPPLIER` before `fundOrder` (94,967 gas); 7 D2 redeemed 10 USDvf
+(`requestRedemption` 194,628 gas, `settleRedemption` 71,804; supply 1,000 → 990); in 7 J/I the
+bridge-out of 100 USDvf was refused, `RecipientNotParticipant(0x4200…0010)`, nothing escrowed;
+the relay carried 4 withdrawals (exports, burn report; no USDvf leg), the keeper delivered the
+revocation (REVOKED on L1 240 s after the L2 revocation, 971,945 L1 gas) and
+`L1EDMBurnLedger.burnedOnL2` reached 312.5 EDM; proposer 21 games, 1,070,444 gas on average, no
+failed proposal. Two earlier attempts of the same evening are kept as `.run.old.1796249753/`
+(passed, before the redemption step existed) and `.run.old.1796252647/` (the proposer ran dry, see
+"Fees the clients bid here"; finished after a manual 2 ETH refill). Fixes made for it:
+`smoke/smoke.js` step D2 (redemption), `scripts/01-l1-up.sh` proposer funding
+(`EDMA_PROPOSER_FUNDING`, default 3 ETH); `test/validate.sh` checks both (38 mutations).
+
+**Open column, run again after D-30 (3 Dec 2026, wave 12).** The same command with
+`EDSD_TRANSFERS=open` passed every step (2,185 s of step time; records `.run.final-wave12-open/`):
+`openTransfers()` in 5c (`closedLoop.transfersOpen` true), `L1EDSD` deployed in 5d (15 checks), the
+redemption of 7 D2, 100 USDvf out and relayed (5 withdrawals relayed; L1EDSD supply 100 ≤ escrow
+100), 40 back after 16 s (L1EDSD supply 60 = L2 escrow 60), burn report and keeper revocation;
+`SMOKE TEST PASSED (USDvf open)`. No failed proposal with the new proposer funding.
 
 | # | command | what it does | expected output | time here |
 | --- | --- | --- | --- | --- |
@@ -204,6 +231,7 @@ maturity 12 s, finality delay 6 s): with the standard 7-day clock no L2→L1 leg
 | B | an L2 transaction → its batch on L1 → a type-5 game covering it | safe head passed its block after 26 s; game #53 covered it |
 | C | an attestor admitted through the **admin path** (one Safe transaction) | admitted and network-approved |
 | D | one trade order created, funded, settled through PoV | settled, fee 5 USDvf, 995 released; `settle` 663,285 L2 gas |
+| D2 | (since wave 12, both modes) **redemption**: the supplier redeems 10 USDvf, the redeemer settles it | 10 USDvf burned, `totalRedeemed` +10, nothing pending (closed run: 194,628 + 71,804 L2 gas) |
 | E | `exportRecord` + `exportAttestors` of the trade record | two L2→L1 messages |
 | F | **energy**: Safe admits a meter operator and a certificate registry (4 registry calls, 293,020 gas); `registerDevice`; a 4-hour 1,250 kWh meter window through PoV (679,615 gas) → **125 ETT**; `mintCLE(1, REC)` (392,526) → certificate #1, 25 ETT left; `bindSerial` to I-REC serial (512,149) | all PASS |
 | H | **16 attestors**: Safe registers an application owned by TEST_USER; schema of 16 roles; `verify` with 16 attestations (1,538,629 L2 gas); `exportRecord` + `exportAttestors` (222,430 L2 gas) | record with 16 attestors exported |
@@ -523,6 +551,14 @@ On this L1 they bid a **50 gwei** tip (`Estimated gas fees & tip caps … gasTip
 geth's fee oracle had learnt it from op-deployer's own bids (6.1). That drained the proposer's 0.5
 ETH after about 40 games at the rehearsal's 30 s cadence (`failed to estimate gas: execution
 reverted` again, as in 6.1); it was refilled for the measurements. Gas *units* are unaffected.
+**Since 3 Dec 2026 the proposer is funded with 3 ETH** (`EDMA_PROPOSER_FUNDING`, default 3; both
+L1 modes): the closed-mode run of 2 Dec 2026 drained the H9 0.5 ETH after 18 games at a 25 gwei
+tip (≈ 0.027 ETH a game) while the relay waited for a game covering the exports. The symptom is
+`failed to estimate gas: execution reverted, reason: 0x30116425` — Solady's LibClone
+`DeploymentFailed()`: geth caps the estimate by the balance, the game's clone runs out of gas. That
+run was unblocked by a 2 ETH transfer from the L1 deployer and repeated from nothing with the new
+default (records `.run.final-wave12-closed/`). `test/validate.sh` check 13 keeps the default at
+2 ETH or more.
 
 **Channel cadence.** With `max-channel-duration` 5 the batcher sent a transaction every **2** L1
 blocks, not 5: the duration counts from the channel's oldest L1 origin, which already lags the L1

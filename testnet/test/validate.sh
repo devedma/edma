@@ -30,7 +30,11 @@
 #  12. the USDvf closed loop (decision D-30): scripts/lib.sh takes EDSD_TRANSFERS = closed (default)
 #      or open and refuses anything else; 05 skips L1EDSD while closed; smoke.js has the Safe admit
 #      the supplier while closed; smoke-bridge.js asserts the refused bridge-out
-#      (RecipientNotParticipant of the L2StandardBridge); 07 relays USDvf withdrawals only when open
+#      (RecipientNotParticipant of the L2StandardBridge); 07 relays USDvf withdrawals only when open;
+#      smoke.js redeems (requestRedemption by the supplier, settleRedemption by the redeemer) and
+#      checks the burn, the way out of the closed loop
+#  13. the proposer is funded for a whole run (default ≥ 2 ETH in both L1 modes, EDMA_PROPOSER_FUNDING):
+#      with the H9 0.5 ETH it ran dry after 18 games at the tips bid here and the relay never finished
 # And, when a run exists (.secrets/roles.env, .run/config/*.json): the generated role file,
 # rollup.json and genesis.json against the same rules.
 set -uo pipefail
@@ -135,7 +139,18 @@ validate() {
     || { no "smoke/smoke-bridge.js does not assert the refused bridge-out of closed USDvf"; bad12=1; }
   grep -q 'RELAY_SOURCES="export,edsd-bridge"; else RELAY_SOURCES="export"; fi' "$root/scripts/07-smoke.sh" \
     || { no "07-smoke.sh does not relay USDvf withdrawals only when USDvf is open"; bad12=1; }
-  [ "$bad12" -eq 0 ] && ok "USDvf closed loop (D-30): EDSD_TRANSFERS closed by default, L1EDSD and the USDvf bridge legs only when open"
+  grep -q 'asSupplier.requestRedemption(redeemAmount' "$root/smoke/smoke.js" \
+    && grep -q 'asRedeemer.settleRedemption(req.args.redemptionId)' "$root/smoke/smoke.js" \
+    && grep -q 'if (supplyAfter !== supplyBefore - redeemAmount) throw' "$root/smoke/smoke.js" \
+    || { no "smoke/smoke.js does not redeem USDvf (request by the holder, settle by the redeemer, burn checked)"; bad12=1; }
+  # 13. proposer funding for a whole run
+  local bad13=0 pf
+  for pf in "$(grep -oE 'PROPOSER:"\$\{EDMA_PROPOSER_FUNDING:-[0-9.]+\}"' "$root/scripts/01-l1-up.sh" | grep -oE '[0-9.]+')" \
+            "$(grep -oE '^fund PROPOSER "\$\{EDMA_PROPOSER_FUNDING:-[0-9.]+\}"' "$root/scripts/01-l1-up.sh" | grep -oE '[0-9.]+')"; do
+    awk -v v="${pf:-0}" 'BEGIN { exit !(v >= 2) }' || { no "scripts/01-l1-up.sh funds the proposer with less than 2 ETH by default (${pf:-none}): it runs dry mid-run"; bad13=1; }
+  done
+  [ "$bad13" -eq 0 ] && ok "proposer funded for a whole run (EDMA_PROPOSER_FUNDING default ≥ 2 ETH, both L1 modes)"
+  [ "$bad12" -eq 0 ] && ok "USDvf closed loop (D-30): EDSD_TRANSFERS closed by default, L1EDSD and the USDvf bridge legs only when open, redemption exercised"
 
   # 3. chain parameters
   ( set -a; . "$root/config/chain.env"; set +a
@@ -283,7 +298,11 @@ if [ "${1:-}" != "--no-selftest" ]; then
   mutate "closed loop: any EDSD_TRANSFERS accepted" "sed -i.bak -E 's/in closed\\|open\\) ;; \\*\\) die/in *) ;; x) die/' scripts/lib.sh && rm scripts/lib.sh.bak"
   mutate "closed loop: L1EDSD deployed while closed" "sed -i.bak -E 's/= \"closed\" \\]; then/= \"never\" ]; then/' scripts/05-edma-deploy.sh && rm scripts/05-edma-deploy.sh.bak"
   mutate "closed loop: refused bridge-out not asserted" "sed -i.bak -E 's/RecipientNotParticipant\\(\\$\\{ethers/NotParticipant(\\$\\{ethers/' smoke/smoke-bridge.js && rm smoke/smoke-bridge.js.bak"
-  [ "$st" -eq 0 ] && echo "SELF-TEST: OK (34 mutations detected)" || echo "SELF-TEST: $st mutation(s) NOT detected"
+  mutate "closed loop: redemption not exercised" "sed -i.bak -E 's/asRedeemer\\.settleRedemption\\(/asRedeemer.rejectRedemption(/' smoke/smoke.js && rm smoke/smoke.js.bak"
+  mutate "closed loop: redemption burn not checked" "sed -i.bak -E '/if \\(supplyAfter !== supplyBefore - redeemAmount\\) throw/d' smoke/smoke.js && rm smoke/smoke.js.bak"
+  mutate "proposer: H9 0.5 ETH again (genesis)" "sed -i.bak -E 's/EDMA_PROPOSER_FUNDING:-3\\}/EDMA_PROPOSER_FUNDING:-0.5}/' scripts/01-l1-up.sh && rm scripts/01-l1-up.sh.bak"
+  mutate "proposer: H9 0.5 ETH again (anvil)" "sed -i.bak -E 's/EDMA_PROPOSER_FUNDING:-3\\.00\\}/EDMA_PROPOSER_FUNDING:-0.50}/' scripts/01-l1-up.sh && rm scripts/01-l1-up.sh.bak"
+  [ "$st" -eq 0 ] && echo "SELF-TEST: OK (38 mutations detected)" || echo "SELF-TEST: $st mutation(s) NOT detected"
   rc=$((rc + st))
 fi
 exit $(( rc > 0 ? 1 : 0 ))

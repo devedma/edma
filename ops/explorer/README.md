@@ -305,6 +305,16 @@ optimizer 200, cancun; constructor arguments autodetected and decoded):
 Time: PoVGate with the old full input 2 min 08 s; the other 11 with pruned inputs 2 min 51 s
 together. Indexing of the devnet's ~900 blocks: under a minute.
 
+**Re-run after the USDvf closed loop (2 Dec 2026, late evening).** The devnet was redeployed from
+`e66e3cd` (D-30, `EDSD_TRANSFERS=closed`; `EnergyLedger` is now `0x70e0bA84…525FFC49`,
+`EnergyCertificate` `0x4826533B…D0C98528`, `EnergyApplication` `0x99bbA657…Fc104Acf`, `PoVExporter`
+`0x51A1ceB8…ef186E02`; the other eight addresses are unchanged). Same procedure, fresh instance:
+`make-inputs.sh` rebuilt the 12 inputs (2 to 24 of 85 sources each; PoVGate now 19, pruned), the
+runtime check showed `service_url: "http://smart-contract-verifier:8050/"`, `type: "sc_verifier"`,
+`eth_bytecode_db?: false`, and `submit.sh` verified **12 of 12** (`is_verified` and
+`is_fully_verified` true, eth-bytecode-db and Sourcify false; `EDSD` with its participant list and
+`openTransfers`). The instance was then removed with `down --volumes`.
+
 ### What works on Blockscout 9.0.2 and what does not
 
 - **Works:** standard-JSON verification over API v2 against our own `sc_verifier` (viaIR,

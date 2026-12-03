@@ -32,7 +32,7 @@ if [ "$MODE" = "beacon" ]; then
     say "Generate the L1 genesis (EL + CL, ${GENESIS_GENERATOR_IMAGE%%@*})"
     mkdir -p "$L1D"
     premine="{}"
-    for pair in L1_DEPLOYER:"${EDMA_DEPLOYER_FUNDING:-100}" BATCHER:1 PROPOSER:0.5 CHALLENGER:1 L1_PROXY_ADMIN_OWNER:0.1 \
+    for pair in L1_DEPLOYER:"${EDMA_DEPLOYER_FUNDING:-100}" BATCHER:1 PROPOSER:"${EDMA_PROPOSER_FUNDING:-3}" CHALLENGER:1 L1_PROXY_ADMIN_OWNER:0.1 \
                 SYSTEM_CONFIG_OWNER:0.1 L1_GUARDIAN:0.1 TEST_USER:0.25 RELAYER:0.5 EDMA_DEPLOYER:3 KEEPER:0.5; do
       v="${pair%%:*}_ADDRESS"; wei="$(printf '%s' "${pair##*:}" | awk '{printf "%d", $1*100}')0000000000000000"
       premine="$(jq -c --arg a "${!v}" --arg b "$wei" '. + {($a): {balance: $b}}' <<<"$premine")"
@@ -126,7 +126,13 @@ fund() { # name, ETH (decimal, at most 2 places)
 # "L1 gas"); EDMA_DEPLOYER_FUNDING=2.00 reproduces the shortfall.
 fund L1_DEPLOYER "${EDMA_DEPLOYER_FUNDING:-100.00}"
 fund BATCHER 1.00
-fund PROPOSER 0.50
+# H9 gives the proposer 0.5 ETH. Here it bids a 25-50 gwei tip (the fee oracle learnt it from
+# op-deployer's bids) on a 1.07 M-gas game every ~60 s, ≈ 0.027 ETH a game: 0.5 ETH lasts about 18
+# games, and a full run makes 40-50. Once it is short, geth caps the estimate by the balance, the
+# game's clone runs out of gas and every proposal fails with "execution reverted, reason:
+# 0x30116425" (Solady LibClone DeploymentFailed()); no new game covers the exports and the relay
+# waits for ever (closed-mode run of 2 Dec 2026: stuck after 18 games). EDMA_PROPOSER_FUNDING=0.50 reproduces it.
+fund PROPOSER "${EDMA_PROPOSER_FUNDING:-3.00}"
 fund CHALLENGER 1.00
 fund L1_PROXY_ADMIN_OWNER 0.10
 fund SYSTEM_CONFIG_OWNER 0.10

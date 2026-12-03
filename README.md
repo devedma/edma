@@ -20,9 +20,12 @@ contracts of October 2024) and a rehearsal chain of the testnet launch (op-contr
 the current contracts were deployed with the bridge tokens; records with up to 16 attestors,
 revocations, USDvf withdrawals and EDM burn reports were carried to L1; USDvf crossed both ways and
 a stand-in EDM was bridged in and burned on L2; and the keeper delivered a revocation and a burn
-report. Both chains ran with withdrawal clocks of seconds, and both runs predate the USDvf closed
-loop of 2 Dec 2026 (D-30, under Deployment): they had USDvf open, and the devnet still runs those
-contracts until it is redeployed. Nothing has run on a public network,
+report. Both chains ran with withdrawal clocks of seconds. Those runs had USDvf open. Since the
+USDvf closed loop of 2 Dec 2026 (D-30, under Deployment) both chains were run again with USDvf
+closed, from `e66e3cd`: the devnet was redeployed (no `L1EDSD`; a transfer to an outsider and the
+bridge-out refused), and the rehearsal chain passed end to end on a post-Gloas L1 with calldata
+batches, the participants admitted through the Safe before funding, a redemption settled and the
+bridge-out refused (`testnet/README.md`, wave 12; records `testnet/.run.final-wave12-closed/`). Nothing has run on a public network,
 no real EDM has been bridged or burned, and every key used so far is public or throw-away. Commit
 `b2d58d7` on branch `pov-core` is the state after the first review; everything since is
 uncommitted in the working tree as this file was written. Do not put real value behind any of it.
@@ -280,7 +283,9 @@ with Hardhat on the host and is not the way to deploy the protocol.
 deployment and exits non-zero if a step behaves unexpectedly; `script/demo-export-max.js`
 exports a record with 16 attestors; `test/deploy/Demo.test.js` runs the demo code on an
 in-process network. On the devnet with the bridge tokens it deposits stand-in EDM through the
-bridge, burns it with a buyback and withdraws USDvf to `L1EDSD` (`deployments/devnet/demo-log.json`).
+bridge and burns it with a buyback; with USDvf open (`EDSD_TRANSFERS=open`) it also withdraws USDvf
+to `L1EDSD`, with USDvf closed (the default, D-30) it shows the bridge-out and a transfer to an
+outsider refused instead (`deployments/devnet/demo-log.json`).
 
 `devnet-reset.sh` in the parent directory (a copy is kept in `devnet/`) wipes the local devnet,
 starts a new chain and deploys the contracts; read its header before running it. **It destroys
@@ -300,12 +305,18 @@ The `run.sh` commands are given from `packages/contracts`.
 
 Things to check before relying on the devnet:
 
-- `deployments/devnet/addresses.json` records the deployment of 18:11 UTC on 2 Dec 2026 at L2
-  block 168, from commit `1c0f3fd` (the D-29 hardening): the current contracts with the
-  bridge tokens (`bridge` section), deployed and verified by `devnet/devnet-reset.sh --demo
-  --relay` (287 wiring checks), followed by the demo (34 checks), the 16-attestor export (5
-  checks) and the relay of nine messages to L1. A reset after a contract change makes it
-  stale again.
+- `deployments/devnet/addresses.json` records the deployment of 21:03 UTC on 2 Dec 2026 at L2
+  block 164, from commit `e66e3cd` (the USDvf closed loop, D-30) with the default
+  `EDSD_TRANSFERS=closed`: `transfersOpen()` false, the treasury and BurnReserve admitted as
+  participants (`closedLoop`), no `L1EDSD` (`bridge.L1EDSD` absent), the EDM bridge tokens
+  (`bridge` section). Deployed and verified by `devnet/devnet-reset.sh --demo --relay` (278
+  wiring checks), followed by the demo (40 transactions, 34 checks, among them a transfer to an
+  outsider and the bridge-out refused), the 16-attestor export (5 checks) and the relay of eight
+  messages to L1 (the exports and the L2EDM burn report; no USDvf withdrawal exists while
+  closed). Read back on chain afterwards: `isParticipant(L2StandardBridge)` false,
+  `admitParticipant(0x4200…0010)` from the admin reverts `ParticipantNotAllowed`, a transfer of
+  free USDvf to a random address and a bridge-out simulation revert `RecipientNotParticipant`.
+  A reset after a contract change makes it stale again.
 - On the devnet a message reaches L1 in a minute or two, because its dispute game has no
   challenge clock and its delays are seconds. On a public network the same path takes 7 days with
   standard values.
