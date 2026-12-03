@@ -116,7 +116,9 @@ USDvf open, that `L1EDSD.totalSupply()` equals `L2StandardBridge.deposits(EDSD, 
 transfers closed (only participants the admin admitted receive it; the treasury and BurnReserve are
 admitted at deployment) and no `L1EDSD`; the demo then shows the bridge-out and a transfer to an
 outsider refused. `open` opens transfers during the deployment and deploys `L1EDSD` as before D-30.
-Run of 2 Dec 2026 (closed, from `e66e3cd`): every step passed on the first attempt.
+Run of 2 Dec 2026 (closed, from `e66e3cd`): every step passed on the first attempt. Run again on
+3 Dec 2026 from `0b5d214` (contracts with D-31): 278 wiring checks, demo 34 checks, 16-attestor
+export 5 checks, 8 messages relayed, every step passed on the first attempt.
 
 With the L1 step the deployment also builds the bridges on the devnet's own StandardBridge
 (`L1StandardBridgeProxy` of `optimism/.devnet/addresses.json`): a stand-in L1 EDM

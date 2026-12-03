@@ -305,6 +305,8 @@ optimizer 200, cancun; constructor arguments autodetected and decoded):
 Time: PoVGate with the old full input 2 min 08 s; the other 11 with pruned inputs 2 min 51 s
 together. Indexing of the devnet's ~900 blocks: under a minute.
 
+**Re-run after the integrator fixes (3 Dec 2026).** The devnet was redeployed from `0b5d214` (contracts with D-31; the twelve addresses are unchanged). Same procedure, fresh instance, local verifier only (`type: "sc_verifier"`, `eth_bytecode_db?: false`): 12 of 12 verified.
+
 **Re-run after the USDvf closed loop (2 Dec 2026, late evening).** The devnet was redeployed from
 `e66e3cd` (D-30, `EDSD_TRANSFERS=closed`; `EnergyLedger` is now `0x70e0bA84…525FFC49`,
 `EnergyCertificate` `0x4826533B…D0C98528`, `EnergyApplication` `0x99bbA657…Fc104Acf`, `PoVExporter`

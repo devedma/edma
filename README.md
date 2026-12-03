@@ -305,8 +305,9 @@ The `run.sh` commands are given from `packages/contracts`.
 
 Things to check before relying on the devnet:
 
-- `deployments/devnet/addresses.json` records the deployment of 21:03 UTC on 2 Dec 2026 at L2
-  block 164, from commit `e66e3cd` (the USDvf closed loop, D-30) with the default
+- `deployments/devnet/addresses.json` records the deployment of 13:02 UTC on 3 Dec 2026 at L2
+  block 160, from commit `0b5d214` (contracts as of `5bc60e8`: the USDvf closed loop, D-30, and
+  the integrator fixes, D-31) with the default
   `EDSD_TRANSFERS=closed`: `transfersOpen()` false, the treasury and BurnReserve admitted as
   participants (`closedLoop`), no `L1EDSD` (`bridge.L1EDSD` absent), the EDM bridge tokens
   (`bridge` section). Deployed and verified by `devnet/devnet-reset.sh --demo --relay` (278

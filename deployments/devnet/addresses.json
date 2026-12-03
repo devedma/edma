@@ -2,8 +2,8 @@
   "chainId": 741,
   "network": "edma_devnet",
   "deployer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
-  "deployedAt": "2026-12-02T21:03:54.000Z",
-  "blockNumber": 164,
+  "deployedAt": "2026-12-03T13:02:13.000Z",
+  "blockNumber": 160,
   "contracts": {
     "PoVRegistry": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
     "OneClaimLedger": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
@@ -309,7 +309,7 @@
       "messenger": "0x93ACc49FB6ea5E81726c99Af6C05C58ACA48f309",
       "PoVMirror": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
       "deployer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
-      "deployTx": "0x6db8b079ee956931754a19d64fcb6fceb04e864ccbbd2e0dc8fc188f50db5f24"
+      "deployTx": "0xd721640244425f2fa389160a7331d4029a191ec3937586645054be2dc64dd510"
     }
   },
   "bridge": {
@@ -337,10 +337,10 @@
       "l2Deployer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
       "l1Deployer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
       "l2DeployTx": "0x2132cc80da5f9624bc4d22707432bc98f5b09699a394b50fbb97fbe200cb0b98",
-      "l2DeployBlock": 91,
-      "ledgerDeployTx": "0xb6e488c620920a942be076a816d683556dff14b124a5e29cb5ee111a148b9b86",
-      "ledgerSetL2TokenTx": "0x6f865a579a07a5ca0a982b3d026f6cacd91cc3ad3811fcfffd2ac14e9da16a55",
-      "standInDeployTx": "0xd6e2cccb8cfd5ddf8bf7eea53f1b82b6b56cc5e50da2647c407f81cbf67294a0"
+      "l2DeployBlock": 89,
+      "ledgerDeployTx": "0xd59b3d21f36d09c62c1d58af9dbf0d86f5f81582898499598476a7f785388f65",
+      "ledgerSetL2TokenTx": "0x75274fcee364db3e7732171010dbe6c92310ec505366d640692295a7394a9130",
+      "standInDeployTx": "0x38091cc8291267519525496267cd4de4722a2ec8ed82216586539135b7b323e8"
     },
     "gasLimits": {
       "bridgeMessage": 450000,
