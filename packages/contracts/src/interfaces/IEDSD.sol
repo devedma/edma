@@ -16,12 +16,19 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 ///       one-way `openTransfers`, EDSD can be RECEIVED only by participants (an allow-list kept by
 ///       the default admin) — see "Closed loop" below
 ///   E-7 a holder can redeem free EDSD; redeemed EDSD is burned once the payout is settled
+///   D-37 (withdrawal fee) a redemption fee of at most 1% (`MAX_REDEMPTION_FEE_BPS`), default 0,
+///        is fixed at `requestRedemption`, taken at `settleRedemption` (the fee is transferred to
+///        the fee recipient, the rest burned) and not charged at `rejectRedemption`
 ///   D-21 (decided: operator reclaim) a lock that has not been released can be reclaimed by the
 ///        controller that minted it: its EDSD is burned and the refund happens off-chain
 ///   D-22 (decided: KYC is done off-chain at redemption) the token does not check who holds or
 ///        redeems it; an on-chain holder verifier is an optional hook, unset by default
 /// Invariant: for every holder, balanceOf(holder) >= lockedOf(holder), always.
 /// Invariant: totalLocked() == sum of amounts of all LOCKED locks <= totalSupply().
+/// Invariant: balanceOf(address(this)) >= pendingRedemptions().
+/// Invariant: totalRedeemed() + totalRedemptionFees() == sum of `amount` of SETTLED redemptions,
+///            and every redemption's fee is whole cents, <= amount, and at most
+///            amount × MAX_REDEMPTION_FEE_BPS / 10000 rounded half up to the cent.
 ///
 /// Locks and controllers. A lock is identified by (controller, lockId), where the controller is
 /// the account that called `mintLocked`. `release` and `reclaim` act only on the caller's own
@@ -31,7 +38,8 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 /// Roles (OpenZeppelin AccessControl; all also expose `hasRole`, `grantRole`, `revokeRole`,
 /// `renounceRole`, `getRoleAdmin`):
 ///   DEFAULT_ADMIN_ROLE  one account (a multisig). Grants and revokes the three roles below, with
-///                       immediate effect; sets the holder verifier; admits and removes participants
+///                       immediate effect; sets the holder verifier and the redemption fee;
+///                       admits and removes participants
 ///                       and opens transfers (D-30); unpauses; reclaims the locks
 ///                       of a controller that lost its role (`reclaimFor`). Handed over in two
 ///                       steps with a delay (AccessControlDefaultAdminRules: `beginDefaultAdminTransfer`,
@@ -51,9 +59,10 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 /// closed, every movement that goes through the token's transfer rule — `transfer`,
 /// `transferFrom`, fees paid at `release`, `mintLocked`, a pull by any contract (a bridge, the
 /// burn reserve) — reverts with `RecipientNotParticipant` unless the RECIPIENT is a participant.
-/// Three movements are exempt: a burn (`reclaim`, `reclaimFor`, `settleRedemption`), the
-/// redemption escrow into this contract (`requestRedemption`), and the return of escrowed EDSD to
-/// the holder who asked (`rejectRedemption`). The SENDER is never checked: a holder that was
+/// Three movements are exempt: a burn (`reclaim`, `reclaimFor`, the burned part of
+/// `settleRedemption`), the redemption escrow into this contract (`requestRedemption`), and the
+/// return of escrowed EDSD to the holder who asked (`rejectRedemption`). The redemption fee that
+/// `settleRedemption` transfers to its recipient is NOT exempt. The SENDER is never checked: a holder that was
 /// removed from the list keeps its balance and its locks, its locks still release (the net stays
 /// in its wallet, the fees go to their recipients), and it can always redeem or send to a
 /// participant, so nobody is trapped. Who can HOLD: anyone who was a participant when it
@@ -80,11 +89,16 @@ interface IEDSD is IERC20 {
         LockState state;
     }
 
+    /// @param amount the whole amount escrowed at request (what `rejectRedemption` returns)
+    /// @param fee    the redemption fee, fixed at request: `CentMath.fee(amount, redemptionFeeBps)`
+    ///               (zero when the holder is the fee recipient). `settleRedemption` burns
+    ///               `amount - fee` and transfers `fee` to the fee recipient
     struct Redemption {
         address holder;
         uint256 amount;
         bytes32 payoutRef;
         RedemptionState state;
+        uint256 fee;
     }
 
     /// @dev `lockId` is unique per `controller`, not globally: index locks by (controller, lockId).
@@ -102,8 +116,12 @@ interface IEDSD is IERC20 {
     event Reclaimed(
         bytes32 indexed lockId, address indexed holder, uint256 amount, bytes32 refundRef, address indexed controller
     );
-    event RedemptionRequested(uint256 indexed redemptionId, address indexed holder, uint256 amount, bytes32 payoutRef);
-    event RedemptionSettled(uint256 indexed redemptionId, address indexed holder, uint256 amount);
+    /// @dev `amount` is escrowed whole; `fee` is the redemption fee fixed for this request.
+    event RedemptionRequested(
+        uint256 indexed redemptionId, address indexed holder, uint256 amount, uint256 fee, bytes32 payoutRef
+    );
+    /// @dev `burned` = amount − fee left the supply; `fee` went to the fee recipient.
+    event RedemptionSettled(uint256 indexed redemptionId, address indexed holder, uint256 burned, uint256 fee);
     event RedemptionRejected(uint256 indexed redemptionId, address indexed holder, uint256 amount, string reason);
     event HolderVerifierSet(address indexed verifier);
     /// @dev The first `reclaimFor` on `controller` retired it for good (`isRetiredController`).
@@ -113,6 +131,9 @@ interface IEDSD is IERC20 {
     event ParticipantSet(address indexed account, bool admitted);
     /// @dev The closed loop ended for good (D-30): any address can receive EDSD from now on.
     event TransfersOpened(address indexed by);
+    /// @dev The redemption fee rate and recipient set by the default admin. Applies to requests
+    ///      made from now on; pending requests keep the fee fixed when they were made.
+    event RedemptionFeeSet(uint16 bps, address indexed recipient);
 
     error ZeroAddress();
     error ZeroAmount();
@@ -151,6 +172,8 @@ interface IEDSD is IERC20 {
     error ParticipantNotAllowed(address account);
     /// @dev `openTransfers` after the closed loop already ended.
     error TransfersAlreadyOpen();
+    /// @dev `setRedemptionFee` with a rate above `MAX_REDEMPTION_FEE_BPS`.
+    error RedemptionFeeTooHigh(uint256 bps, uint256 maxBps);
 
     // ─── Controller (the settlement application) ────────────────────────────────
     /// @notice Mint `amount` to `holder` as a locked balance under (caller, `lockId`).
@@ -191,17 +214,34 @@ interface IEDSD is IERC20 {
     function reclaimFor(address controller, bytes32 lockId, bytes32 refundRef) external;
 
     // ─── Redemption ─────────────────────────────────────────────────────────────
-    /// @notice Holder asks to redeem free EDSD. The amount moves into this contract until the
-    ///         redemption is settled (burned) or rejected (returned). If a holder verifier is set,
-    ///         the caller must pass it.
+    /// @notice Holder asks to redeem free EDSD. The whole amount moves into this contract until the
+    ///         redemption is settled or rejected. If a holder verifier is set, the caller must
+    ///         pass it. The redemption fee is fixed here (decision D-37):
+    ///         `fee = CentMath.fee(amount, redemptionFeeBps())` (half up to the cent), or zero when
+    ///         the caller is `redemptionFeeRecipient()`; it is stored in the redemption and in
+    ///         `RedemptionRequested`, and a later change of the rate does not alter it.
     function requestRedemption(uint256 amount, bytes32 payoutRef) external returns (uint256 redemptionId);
 
-    /// @notice Redeemer role: the payout was made; burn the escrowed EDSD.
+    /// @notice Redeemer role: the payout was made. Burns `amount − fee` of the escrow and
+    ///         transfers `fee` to the CURRENT `redemptionFeeRecipient()` through the transfer rule
+    ///         (pause; participant rule while closed). With a fee the call reverts if the recipient
+    ///         is unset (`ERC20InvalidReceiver`) or, while closed, not a participant
+    ///         (`RecipientNotParticipant`); the redemption then stays PENDING and can still be
+    ///         rejected. Adds `amount − fee` to `totalRedeemed` and `fee` to `totalRedemptionFees`.
     function settleRedemption(uint256 redemptionId) external;
 
-    /// @notice Redeemer role: the payout cannot be made; return the escrowed EDSD to the holder.
-    ///         Available while the token is paused.
+    /// @notice Redeemer role: the payout cannot be made; return the whole escrowed amount to the
+    ///         holder. No fee is charged. Available while the token is paused.
     function rejectRedemption(uint256 redemptionId, string calldata reason) external;
+
+    /// @notice Default admin: set the redemption fee rate (basis points, at most
+    ///         `MAX_REDEMPTION_FEE_BPS`) and its recipient. Applies to requests made afterwards.
+    ///         Reverts `RedemptionFeeTooHigh` above the maximum; `ZeroAddress` for a zero
+    ///         recipient with a non-zero rate; `InvalidRecipient` for this contract or an OP Stack
+    ///         predeploy; `RecipientNotParticipant` for a non-zero recipient that is not a
+    ///         participant while transfers are closed. `(0, address(0))` switches the fee off.
+    ///         Works while paused (it moves nothing). Emits `RedemptionFeeSet`.
+    function setRedemptionFee(uint16 bps, address recipient) external;
 
     /// @notice Admin: set (or clear with address(0)) the contract that says who is a verified holder.
     /// @dev Reverts with VerifierNotContract for a non-zero address without code: every
@@ -257,7 +297,17 @@ interface IEDSD is IERC20 {
     function getLock(address controller, bytes32 lockId) external view returns (Lock memory);
     function getRedemption(uint256 redemptionId) external view returns (Redemption memory);
     function totalLocked() external view returns (uint256);
+    /// @notice EDSD burned by settled redemptions: the sum of `amount − fee` over SETTLED ones.
     function totalRedeemed() external view returns (uint256);
+    /// @notice Redemption fees transferred to the fee recipient: the sum of `fee` over SETTLED
+    ///         redemptions. `totalRedeemed() + totalRedemptionFees()` = Σ amount of SETTLED ones.
+    function totalRedemptionFees() external view returns (uint256);
+    /// @notice Highest redemption fee rate `setRedemptionFee` accepts: 100 basis points (1%).
+    function MAX_REDEMPTION_FEE_BPS() external view returns (uint16);
+    /// @notice Current redemption fee rate in basis points (0 at deployment).
+    function redemptionFeeBps() external view returns (uint16);
+    /// @notice Current recipient of redemption fees (zero at deployment).
+    function redemptionFeeRecipient() external view returns (address);
     function totalReclaimed() external view returns (uint256);
     /// @notice EDSD held in escrow for PENDING redemptions.
     function pendingRedemptions() external view returns (uint256);

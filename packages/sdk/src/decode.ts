@@ -121,6 +121,8 @@ export const ERROR_EXPLANATIONS: { readonly [errorName: string]: string } = {
   ParticipantNotAllowed:
     "this address can never be a participant of the USDvf closed loop: the zero address, the EDSD contract itself or an OP Stack predeploy (0x4200…0000 – 0x4200…07ff)",
   TransfersAlreadyOpen: "USDvf transfers are already open: openTransfers is one-way and was called before",
+  RedemptionFeeTooHigh:
+    "the redemption fee rate is above MAX_REDEMPTION_FEE_BPS (100 basis points, 1%), the most the EDSD contract accepts (D-37)",
 };
 
 /** The sentence `ERROR_EXPLANATIONS` has for an error name, or undefined. */

@@ -100,7 +100,7 @@ function toLock(r) {
     return { controller: r.controller, holder: r.holder, amount: r.amount, state: Number(r.state) };
 }
 function toRedemption(r) {
-    return { holder: r.holder, amount: r.amount, payoutRef: r.payoutRef, state: Number(r.state) };
+    return { holder: r.holder, amount: r.amount, payoutRef: r.payoutRef, state: Number(r.state), fee: r.fee };
 }
 function toFeeConfig(r) {
     return { rateBps: Number(r.rateBps), cumulativeCapBps: Number(r.cumulativeCapBps), active: r.active };

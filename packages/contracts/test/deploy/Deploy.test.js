@@ -107,7 +107,10 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
         adminDelay: 0, maxBuybackAmount: "10000000000", buybackWindow: 604800, demoAttestors: true, allowEoaAdmin: false,
         deployerRetires: false, allowExporterWithoutMirror: false,
       });
-      expect(d.fees).to.deep.equal({ milestone: { rateBps: 50, cumulativeCapBps: 150 } });
+      expect(d.fees).to.deep.equal({
+        milestone: { rateBps: 50, cumulativeCapBps: 150 },
+        redemption: { bps: 0, recipient: ethers.ZeroAddress }, // no USDvf redemption fee by default (D-37)
+      });
       expect(d.burn).to.include({ periodCap: "10000000000", periodLength: 2592000, minEdmPerEdsd: "2000000000000000000" });
       expect(d.trade.purposes).to.deep.equal(common.PURPOSES);
       expect(d.trade.factPurposes.map((p) => `${p.factTypeName}/${p.purposeName}`)).to.deep.equal([
@@ -709,6 +712,88 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
     });
   });
 
+  describe("USDvf redemption fee (D-37)", function () {
+    it("default: no fee, setRedemptionFee not called, recorded as 0 / zero and verified", async function () {
+      const f = await loadFixture(plainFixture);
+      expect(await f.edsd.redemptionFeeBps()).to.equal(0n);
+      expect(await f.edsd.redemptionFeeRecipient()).to.equal(ethers.ZeroAddress);
+      expect(await f.edsd.queryFilter(f.edsd.filters.RedemptionFeeSet())).to.deep.equal([]);
+      expect(f.deployment.fees.redemption).to.deep.equal({ bps: 0, recipient: ethers.ZeroAddress });
+      expect(f.checks.map((c) => c.label)).to.include.members([
+        "the deployment records the USDvf redemption fee (fees.redemption: bps 0..100, recipient)",
+        "USDvf: EDSD contract redemptionFeeBps == 0",
+        `USDvf: EDSD contract redemptionFeeRecipient == ${ethers.ZeroAddress}`,
+      ]);
+    });
+
+    it("a rate: set to the treasury by the deployer after the treasury is admitted and before the hand-over; recorded and verified", async function () {
+      const s = await ethers.getSigners();
+      const lines = [];
+      const { deployment: d, checks } = await lib.deployAll(hre, {
+        log: (l) => lines.push(l), redemptionFeeBps: 50, admin: s[14].address, adminDelay: 3600, operator: s[15].address, redeemer: s[16].address,
+      });
+      const edsd = await ethers.getContractAt("EDSD", d.contracts.EDSD);
+      expect(checks.filter((c) => !c.ok)).to.deep.equal([]);
+      expect(await edsd.redemptionFeeBps()).to.equal(50n);
+      expect(await edsd.redemptionFeeRecipient()).to.equal(d.accounts.treasury);
+      expect(d.fees.redemption).to.deep.equal({ bps: 50, recipient: d.accounts.treasury });
+      const set = await edsd.queryFilter(edsd.filters.RedemptionFeeSet());
+      expect(set.map((e) => [e.args.bps, e.args.recipient])).to.deep.equal([[50n, d.accounts.treasury]]);
+      const at = lines.findIndex((l) => l.includes("EDSD.setRedemptionFee(50 bps, treasury"));
+      expect(at).to.be.greaterThan(lines.findIndex((l) => l.includes("EDSD.admitParticipants([treasury")));
+      expect(at).to.be.lessThan(lines.findIndex((l) => l.includes("EDSD.beginDefaultAdminTransfer")));
+      expect(checks.map((c) => c.label)).to.include.members([
+        "USDvf: EDSD contract redemptionFeeBps == 50",
+        `USDvf: EDSD contract redemptionFeeRecipient == ${d.accounts.treasury}`,
+        "USDvf: the redemption fee recipient is the treasury",
+      ]);
+    });
+
+    it("refuses a rate outside 0..100 before sending anything", async function () {
+      const block = await ethers.provider.getBlockNumber();
+      for (const bad of [101, -1, 1.5, "abc", "", 1000]) {
+        await expect(lib.deployAll(hre, { log: quiet, redemptionFeeBps: bad }), String(bad))
+          .to.be.rejectedWith(/redemptionFeeBps must be a whole number of basis points from 0 to 100/);
+      }
+      expect(await ethers.provider.getBlockNumber()).to.equal(block);
+      expect(lib.MAX_REDEMPTION_FEE_BPS).to.equal(100);
+    });
+
+    it("verifyWiring fails when the file and the chain disagree on the fee, or the file predates D-37", async function () {
+      const f = await loadFixture(plainFixture);
+      const d = f.deployment;
+      const failed = async (deployment) =>
+        (await lib.verifyWiring(hre, deployment, { log: quiet, noThrow: true })).filter((c) => !c.ok).map((c) => c.label);
+      let edited = structuredClone(d);
+      edited.fees.redemption = { bps: 50, recipient: d.accounts.treasury };
+      expect(await failed(edited)).to.deep.equal([
+        "USDvf: EDSD contract redemptionFeeBps == 50",
+        `USDvf: EDSD contract redemptionFeeRecipient == ${d.accounts.treasury}`,
+      ]);
+      await expect(lib.verifyWiring(hre, edited, { log: quiet })).to.be.rejectedWith(/redemptionFeeBps == 50/);
+      edited = structuredClone(d);
+      delete edited.fees.redemption;
+      expect(await failed(edited)).to.deep.equal(["the deployment records the USDvf redemption fee (fees.redemption: bps 0..100, recipient)"]);
+      for (const bad of [{ bps: 101, recipient: d.accounts.treasury }, { bps: 50, recipient: ethers.ZeroAddress }, { bps: "50", recipient: d.accounts.treasury }]) {
+        edited = structuredClone(d);
+        edited.fees.redemption = bad;
+        expect(await failed(edited), JSON.stringify(bad)).to.deep.equal(["the deployment records the USDvf redemption fee (fees.redemption: bps 0..100, recipient)"]);
+      }
+      // the chain drifts: the admin sets a fee after the file was written
+      await f.edsd.setRedemptionFee(25, d.accounts.treasury);
+      expect(await failed(d)).to.deep.equal([
+        "USDvf: EDSD contract redemptionFeeBps == 0",
+        `USDvf: EDSD contract redemptionFeeRecipient == ${ethers.ZeroAddress}`,
+      ]);
+      // a fee to another account than the treasury is reported even when the file agrees with the chain
+      await f.edsd.admitParticipant(f.signers[15].address);
+      await f.edsd.setRedemptionFee(25, f.signers[15].address);
+      edited = structuredClone(d);
+      edited.fees.redemption = { bps: 25, recipient: f.signers[15].address };
+      expect(await failed(edited)).to.deep.equal(["USDvf: the redemption fee recipient is the treasury"]);
+    });
+  });
+
   describe("options", function () {
     it("admin delay is applied to all five AccessControlDefaultAdminRules contracts", async function () {
       const { deployment } = await lib.deployAll(hre, { log: quiet, adminDelay: 172800 });
@@ -1094,6 +1179,17 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
       expect(() => lib.optionsFromEnv(hre, { BURN_MIN_EDM_PER_EDSD: "-1" })).to.throw(/BURN_MIN_EDM_PER_EDSD/);
       expect(() => lib.optionsFromEnv(hre, { ENERGY_REGISTRIES: "I-REC,i-rec" })).to.throw(/ENERGY_REGISTRIES must be a comma-separated list/);
       expect(() => lib.optionsFromEnv(hre, { ENERGY_PROGRAMMES: "REC,REC" })).to.throw(/ENERGY_PROGRAMMES must be a comma-separated list/);
+    });
+
+    it("EDSD_REDEMPTION_FEE_BPS: 0..100 whole basis points; unset or empty is no option (deployAll's default: 0); anything else is an error", function () {
+      expect(lib.optionsFromEnv(hre, { EDSD_REDEMPTION_FEE_BPS: "50" })).to.deep.equal({ redemptionFeeBps: 50 });
+      expect(lib.optionsFromEnv(hre, { EDSD_REDEMPTION_FEE_BPS: "0" })).to.deep.equal({ redemptionFeeBps: 0 });
+      expect(lib.optionsFromEnv(hre, { EDSD_REDEMPTION_FEE_BPS: "100" })).to.deep.equal({ redemptionFeeBps: 100 });
+      expect(lib.optionsFromEnv(hre, { EDSD_REDEMPTION_FEE_BPS: "" })).to.deep.equal({});
+      for (const bad of ["101", "-1", "0.5", "50bps", " 50", "1%"]) {
+        expect(() => lib.optionsFromEnv(hre, { EDSD_REDEMPTION_FEE_BPS: bad }), bad)
+          .to.throw(/EDSD_REDEMPTION_FEE_BPS must be a whole number of basis points from 0 to 100 \(USDvf redemption fee, decision D-37\), got: /);
+      }
     });
 
     it("EDSD_TRANSFERS: closed or open; unset or empty is no option (deployAll's default: closed); anything else is an error", function () {

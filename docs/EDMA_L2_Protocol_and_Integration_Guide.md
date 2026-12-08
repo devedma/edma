@@ -2,7 +2,7 @@
 
 How EDMA L2 works, what each contract does, and how other companies can use it and integrate it into their own processes.
 
-**Version:** 3 December 2026 · contracts at branch `pov-core` · SDK 0.7.0 · specification draft 0.14
+**Version:** 8 December 2026 · contracts at branch `pov-core` with the USDvf redemption fee (D-37) · SDK 0.7.0 · specification draft 0.15
 
 **Status in one paragraph.** EDMA L2 is built and tested locally: 1,910 contract tests pass and the code has been through three internal review rounds. A local development network runs it, and a full launch rehearsal passes on a local Ethereum with Sepolia's current rules. There is no public testnet or mainnet yet, no external audit, and the SDK is not published to a package registry. Nothing in this guide is a commitment to dates, prices or service levels.
 
@@ -76,7 +76,7 @@ Each term is defined once here and used with this meaning throughout.
 | **USDvf** | "USD Verified", the settlement token on EDMA L2 (6 decimals; contract `EDSD`). It is created only when a trade order is funded, 1:1 against funds EDMA states it has received off-chain. It is a claim on EDMA and proves no reserves on-chain. |
 | **Locked and free USDvf** | When an order is funded, each milestone's amount is minted into the supplier's wallet and **locked**: it counts in `balanceOf` but cannot move. When the milestone passes PoV, the lock is released and the amount, less the fee, becomes **free**: transferable (to participants while closed) and redeemable. A cancelled milestone's lock is burned. |
 | **Participant** | An address the `EDSD` admin has admitted to receive USDvf while it is a closed loop. A non-participant cannot receive USDvf, but a holder that is removed keeps what it holds and can still redeem. |
-| **Redemption** | A holder's request to exchange free USDvf for a payout from EDMA (`EDSD.requestRedemption`). The amount is held in escrow by the token contract, then burned when EDMA's redeemer confirms payment, or returned if the payout is rejected. Under the closed loop it is the only exit. |
+| **Redemption** | A holder's request to exchange free USDvf for a payout from EDMA (`EDSD.requestRedemption`). The amount is held in escrow by the token contract, then burned when EDMA's redeemer confirms payment (less the redemption fee, if one is set, which goes to the fee recipient), or returned in full if the payout is rejected. Under the closed loop it is the only exit. |
 | **ETT** | Energy Tracking unit: 1 ETT = 10 kWh of verified generation. A non-transferable balance in `EnergyLedger`, minted only on a PASS of a meter window. |
 | **CLE, GRO** | The two certificate families of `EnergyCertificate` (an ERC-721): CLE, clean energy, one per MWh (100 ETT consumed), which can later be bound to an external registry serial; GRO, carbon, one certificate per external registry serial carrying a whole number of tonnes. Certificates can be transferred until retired; retirement is permanent. |
 | **EDM** | EDMA's protocol token, which exists on Ethereum and is bridged to EDMA L2 as `L2EDM`. Half of every settlement fee funds buybacks of EDM, which is burned on L2 and reported to Ethereum. |
@@ -813,7 +813,7 @@ A lock has the states NONE, LOCKED, RELEASED and RECLAIMED. Only a LOCKED lock c
 
 **Participant list and closed loop.** The token is deployed closed (`transfersOpen()` is false). While closed, any movement whose recipient is not a participant reverts with `RecipientNotParticipant(to)`. This applies to `transfer`, `transferFrom` (also for a zero amount), each non-zero fee paid at `release`, the mint inside `mintLocked`, and any pull by another contract, including the `L2StandardBridge` and `BurnReserve`. Three movements are exempt:
 
-- burns (`reclaim`, `reclaimFor`, `settleRedemption`);
+- burns (`reclaim`, `reclaimFor`, the burned part of `settleRedemption`; the redemption fee it transfers to the fee recipient is not exempt);
 - the redemption escrow into the token contract (`requestRedemption`);
 - the return of escrowed USDvf by `rejectRedemption`, which always goes back to the holder who asked, participant or not.
 
@@ -834,15 +834,17 @@ What this means for integrators:
 
 **Redemption escrow.** A holder of free USDvf redeems in three steps:
 
-1. *Request.* The holder calls `requestRedemption(amount, payoutRef)`. `amount` and `payoutRef` must be non-zero. If a holder verifier is set, the caller must pass it. The amount moves from the holder's free balance into the token contract (escrow). The request gets an id (ids start at 1) and the state PENDING, and `pendingRedemptions` rises.
-2. *Settle.* After paying out off-chain, a key with `REDEEMER_ROLE` calls `settleRedemption(id)`. The escrowed USDvf is burned and `totalRedeemed` rises.
-3. *Reject.* If the payout cannot be made, the redeemer calls `rejectRedemption(id, reason)`. The escrowed USDvf returns to the holder as free balance. This works while paused.
+1. *Request.* The holder calls `requestRedemption(amount, payoutRef)`. `amount` and `payoutRef` must be non-zero. If a holder verifier is set, the caller must pass it. The whole amount moves from the holder's free balance into the token contract (escrow). The redemption fee is fixed now and stored in the request (`getRedemption(id).fee`): `CentMath.fee(amount, redemptionFeeBps())`, the rate applied to the amount and rounded half up to the cent, or zero when the holder is the fee recipient. A later change of the rate does not change it. The request gets an id (ids start at 1) and the state PENDING, and `pendingRedemptions` rises by the whole amount.
+2. *Settle.* After paying out off-chain, a key with `REDEEMER_ROLE` calls `settleRedemption(id)`. `amount − fee` of the escrow is burned and the fee is transferred to the fee recipient set at that moment; `totalRedeemed` rises by `amount − fee`, `totalRedemptionFees` by the fee.
+3. *Reject.* If the payout cannot be made, the redeemer calls `rejectRedemption(id, reason)`. The whole escrowed amount returns to the holder as free balance; no fee is charged. This works while paused.
+
+**Redemption fee (decision D-37).** The default admin sets a rate of at most 1% (`MAX_REDEMPTION_FEE_BPS` = 100 basis points) and a recipient with `setRedemptionFee(bps, recipient)`. Both are zero at deployment, and with a zero rate redemption works exactly as described without a fee. The fee goes through the token's transfer rule at settlement: while USDvf is closed the recipient must be a participant (the setter checks it, and a recipient removed later makes `settleRedemption` of a request with a fee revert `RecipientNotParticipant` until it is admitted again or the request is rejected). The fee applies to every redemption: the token cannot tell where a unit of USDvf came from. Examples at 0.5%: 356,400.00 → 1,782.00; 100,000.00 → 500.00; 0.01 → 0.00.
 
 A request has no deadline, and the holder cannot withdraw it; it stays PENDING until the redeemer acts. Who is entitled to a payout and at what rate is decided off-chain by EDMA (decision D-22) and is not visible on-chain.
 
 **Holder verifier.** `setHolderVerifier(verifier)` (default admin) sets an optional contract implementing `IHolderVerifier.isVerified(holder)`, called with STATICCALL in `requestRedemption`. Zero clears it. A non-zero address without code reverts with `VerifierNotContract`. It is unset by default (D-22). It gates redemption requests only, never transfers.
 
-**Supply figures.** `totalSupply`, `totalLocked`, `pendingRedemptions`, `totalRedeemed`, `totalReclaimed` and `redemptionCount` are public. The contract holds no reserves and proves none. The dollar funds behind USDvf are held off-chain.
+**Supply figures.** `totalSupply`, `totalLocked`, `pendingRedemptions`, `totalRedeemed` (burned by settled redemptions), `totalRedemptionFees` (fees of settled redemptions), `totalReclaimed` and `redemptionCount` are public; `totalRedeemed + totalRedemptionFees` is the sum of the amounts of settled redemptions. The contract holds no reserves and proves none. The dollar funds behind USDvf are held off-chain.
 
 **Constants.** `decimals()` = 6. `CONTROLLER_ROLE` = `keccak256("CONTROLLER_ROLE")`, `REDEEMER_ROLE` = `keccak256("REDEEMER_ROLE")`, `PAUSER_ROLE` = `keccak256("PAUSER_ROLE")`. `MAX_DEFAULT_ADMIN_DELAY` = 30 days (section 4.17).
 
@@ -850,7 +852,7 @@ A request has no deadline, and the holder cannot withdraw it; it stays PENDING u
 
 | Role | Can | Cannot |
 |---|---|---|
-| `DEFAULT_ADMIN_ROLE` (one account; intended to be the admin Safe) | Grant and revoke `CONTROLLER_ROLE`, `REDEEMER_ROLE`, `PAUSER_ROLE`, with immediate effect; `setHolderVerifier`; `unpause`; `reclaimFor` on the locks of a controller that no longer holds its role; admit and remove participants; `openTransfers` (once) | Release a lock; burn a lock of a controller still in service; give `CONTROLLER_ROLE` back to a retired controller; admit the zero address, the token or an OP Stack predeploy; close the token again after opening; renounce the role or hand it to the zero address; block one holder's redemption (only the pause stops redemption, for everyone) |
+| `DEFAULT_ADMIN_ROLE` (one account; intended to be the admin Safe) | Grant and revoke `CONTROLLER_ROLE`, `REDEEMER_ROLE`, `PAUSER_ROLE`, with immediate effect; `setHolderVerifier`; `setRedemptionFee` (at most 1%); `unpause`; `reclaimFor` on the locks of a controller that no longer holds its role; admit and remove participants; `openTransfers` (once) | Release a lock; burn a lock of a controller still in service; give `CONTROLLER_ROLE` back to a retired controller; admit the zero address, the token or an OP Stack predeploy; close the token again after opening; renounce the role or hand it to the zero address; block one holder's redemption (only the pause stops redemption, for everyone) |
 | `CONTROLLER_ROLE` (`TradeSettlement`) | `mintLocked`; `release` and `reclaim` of its own locks | Act on another controller's locks; mint to a non-participant while closed |
 | `REDEEMER_ROLE` (EDMA's redemption key) | `settleRedemption`, `rejectRedemption` | Mint; touch locks; move a holder's free balance |
 | `PAUSER_ROLE` (guardian key) | `pause` | `unpause`; move anything |
@@ -873,8 +875,9 @@ The admin can create free USDvf indirectly: it can grant `CONTROLLER_ROLE` to an
 
 *Redeemer*
 
-- `settleRedemption(redemptionId)`. Burns the escrow. Refuses: `RedemptionNotPending`, `EnforcedPause`.
-- `rejectRedemption(redemptionId, reason)`. Returns the escrow. Refuses: `RedemptionNotPending`. Works while paused.
+- `settleRedemption(redemptionId)`. Burns `amount − fee` of the escrow and transfers the fee to the fee recipient. Refuses: `RedemptionNotPending`, `EnforcedPause`; with a fee also `RecipientNotParticipant` (recipient not a participant while closed) and `ERC20InvalidReceiver` (no recipient set).
+- `rejectRedemption(redemptionId, reason)`. Returns the whole escrow, no fee. Refuses: `RedemptionNotPending`. Works while paused.
+- `setRedemptionFee(bps, recipient)` (default admin). Refuses: `RedemptionFeeTooHigh(bps, maxBps)` above 100, `ZeroAddress` for a zero recipient with a non-zero rate, `InvalidRecipient` for the token or an OP Stack predeploy, `RecipientNotParticipant` for a non-participant while closed. Works while paused.
 
 *Default admin*
 
@@ -892,23 +895,23 @@ The admin can create free USDvf indirectly: it can grant `CONTROLLER_ROLE` to an
 
 *Views*
 
-`lockedOf`, `freeBalanceOf`, `lockedByController`, `isRetiredController`, `getLock(controller, lockId)`, `getRedemption(id)`, `isParticipant`, `transfersOpen`, `holderVerifier`, `totalLocked`, `totalRedeemed`, `totalReclaimed`, `pendingRedemptions`, `redemptionCount`, `paused`.
+`lockedOf`, `freeBalanceOf`, `lockedByController`, `isRetiredController`, `getLock(controller, lockId)`, `getRedemption(id)` (holder, amount, payoutRef, state, fee), `isParticipant`, `transfersOpen`, `holderVerifier`, `redemptionFeeBps`, `redemptionFeeRecipient`, `MAX_REDEMPTION_FEE_BPS`, `totalLocked`, `totalRedeemed`, `totalRedemptionFees`, `totalReclaimed`, `pendingRedemptions`, `redemptionCount`, `paused`.
 
 #### Main events
 
-`LockedMint(lockId, holder, amount, paymentRef, controller)`, `Released(lockId, holder, gross, feeTotal, net, controller)`, `Reclaimed(lockId, holder, amount, refundRef, controller)`, `RedemptionRequested(redemptionId, holder, amount, payoutRef)`, `RedemptionSettled(redemptionId, holder, amount)`, `RedemptionRejected(redemptionId, holder, amount, reason)`, `ParticipantSet(account, admitted)`, `TransfersOpened(by)`, `HolderVerifierSet(verifier)`, `ControllerRetiredForGood(controller)`, plus the ERC-20 `Transfer` / `Approval`, OpenZeppelin `Paused` / `Unpaused` and the role events. `lockId` is unique per controller, not globally: index locks by (controller, lockId).
+`LockedMint(lockId, holder, amount, paymentRef, controller)`, `Released(lockId, holder, gross, feeTotal, net, controller)`, `Reclaimed(lockId, holder, amount, refundRef, controller)`, `RedemptionRequested(redemptionId, holder, amount, fee, payoutRef)`, `RedemptionSettled(redemptionId, holder, burned, fee)`, `RedemptionRejected(redemptionId, holder, amount, reason)`, `ParticipantSet(account, admitted)`, `TransfersOpened(by)`, `HolderVerifierSet(verifier)`, `ControllerRetiredForGood(controller)`, `RedemptionFeeSet(bps, recipient)`, plus the ERC-20 `Transfer` / `Approval`, OpenZeppelin `Paused` / `Unpaused` and the role events. `lockId` is unique per controller, not globally: index locks by (controller, lockId).
 
 #### Pause behaviour
 
 | Reverts with `EnforcedPause` | Still works |
 |---|---|
-| `transfer`, `transferFrom`, `mintLocked`, `release`, `requestRedemption`, `settleRedemption` | `reclaim`, `reclaimFor` (an order can be unwound); `rejectRedemption` (escrow goes back); `approve`; role administration; the participant list; `openTransfers`; all views |
+| `transfer`, `transferFrom`, `mintLocked`, `release`, `requestRedemption`, `settleRedemption` | `reclaim`, `reclaimFor` (an order can be unwound); `rejectRedemption` (escrow goes back); `approve`; role administration; the participant list; `openTransfers`; `setRedemptionFee`; all views |
 
 The pause is checked before the participant rule, so a paused, closed token reports `EnforcedPause`. A paused token also stops every contract that moves USDvf: `TradeSettlement.fundOrder` and a passing `settle`, and `BurnReserve.openBuyback`, `cancelBuyback` and `sweepAfterCap`.
 
 #### What cannot change after deployment
 
-The contract is not upgradeable. Fixed for good: the name, symbol and 6 decimals; the free-balance rule; the binding of locks to their controller; the pause exemptions; the predeploy range that can never be admitted; the rule that nothing can be sent to the token contract except the redemption escrow; and the absence of an admin release. Once `openTransfers` has been called, the closed loop cannot come back. Changeable by the admin at any time: role holders, the participant list (while closed), the holder verifier, and the pause state.
+The contract is not upgradeable. Fixed for good: the name, symbol and 6 decimals; the free-balance rule; the binding of locks to their controller; the pause exemptions; the predeploy range that can never be admitted; the rule that nothing can be sent to the token contract except the redemption escrow; and the absence of an admin release. Once `openTransfers` has been called, the closed loop cannot come back. Fixed as well: the maximum redemption fee of 1%, and the rule that a fee is fixed at request and charged only at settlement. Changeable by the admin at any time: role holders, the participant list (while closed), the holder verifier, the redemption fee rate and recipient, and the pause state.
 
 ### 4.8 `TradeSettlement`
 
@@ -1968,9 +1971,9 @@ Revoking the PoV record of a meter window, a GRO or a serial binding does not re
 
 1. The holder has free USDvf (`EDSD.freeBalanceOf(holder)`).
 2. Off-chain, the holder completes EDMA's verification and agrees a payout reference (`payoutRef`, a `bytes32`, for example a hash of the payout instruction). Who is entitled to a payout, and on what terms, is decided off-chain and is not visible on-chain.
-3. The holder calls `EDSD.requestRedemption(amount, payoutRef)`. The amount moves into escrow in the token contract; the request is PENDING. Event `RedemptionRequested`. This works whether or not the holder is still a participant.
+3. The holder calls `EDSD.requestRedemption(amount, payoutRef)`. The whole amount moves into escrow in the token contract; the request is PENDING and carries the redemption fee fixed now (zero unless the admin set a rate; quote it beforehand with the SDK's `quoteRedemptionFee`). Event `RedemptionRequested(…, amount, fee, payoutRef)`. This works whether or not the holder is still a participant.
 4. EDMA pays out off-chain.
-5. The redeemer calls `EDSD.settleRedemption(redemptionId)`, which burns the escrow (event `RedemptionSettled`), or, if the payout cannot be made, `EDSD.rejectRedemption(redemptionId, reason)`, which returns the escrow to the holder as free USDvf (event `RedemptionRejected`).
+5. The redeemer calls `EDSD.settleRedemption(redemptionId)`, which burns `amount − fee` and transfers the fee to the fee recipient (event `RedemptionSettled(…, burned, fee)`), or, if the payout cannot be made, `EDSD.rejectRedemption(redemptionId, reason)`, which returns the whole escrow to the holder as free USDvf, with no fee (event `RedemptionRejected`).
 6. State is read with `EDSD.getRedemption(redemptionId)`. A holder cannot withdraw a request, and there is no deadline. A paused token blocks steps 3 and 5 (settle), not rejection.
 
 ## 7. Security model and known limits
@@ -2357,7 +2360,7 @@ Records already made stay. A failed attestation raises the attestor's `failCount
 | Dispute opened | `setFrozen(orderId, milestoneId, true, reason)` | EDMA operator | a frozen milestone is rejected (`E_MILESTONE_FROZEN`) until unfrozen |
 | Milestone abandoned, refund due | `cancelMilestone(orderId, milestoneId, refundRef)` | EDMA operator | burns that milestone's locked USDvf; the refund to the buyer is off-chain under `refundRef` |
 | Order cancelled | `cancelOrder(orderId, refundRef)` | EDMA operator | burns every pending milestone's lock; settled milestones stay paid |
-| Supplier is paid out in fiat | `EDSD.requestRedemption(amount, payoutRef)` | supplier | escrows free USDvf; EDMA's redeemer settles (burns) after paying, or rejects (returns) |
+| Supplier is paid out in fiat | `EDSD.requestRedemption(amount, payoutRef)` | supplier | escrows free USDvf; EDMA's redeemer settles (burns `amount − fee`, fee to its recipient) after paying, or rejects (returns all) |
 
 The buyer does not appear on-chain. Released USDvf is never taken back by any function: a settled milestone stays paid, also when its record is later revoked (decision D-10).
 
@@ -2578,7 +2581,7 @@ Locked USDvf counts in the supplier's `balanceOf` and in `lockedOf`; only `freeB
 
 - The supplier must be a participant **before funding**: `fundOrder` mints to it and reverts `RecipientNotParticipant` otherwise. `createOrder` does not check; the operator can cancel such an order.
 - At settlement the supplier need not be a participant: the net stays in its wallet. The treasury and the burn reserve must be (the deployment admits them).
-- A supplier can send free USDvf only to participants and cannot bridge it to Ethereum. Its exit is redemption: `requestRedemption(amount, payoutRef)`, then EDMA's redeemer pays off-chain and burns. A request has no deadline and cannot be withdrawn by the holder; a rejected request returns the USDvf.
+- A supplier can send free USDvf only to participants and cannot bridge it to Ethereum. Its exit is redemption: `requestRedemption(amount, payoutRef)`, then EDMA's redeemer pays off-chain and burns (less the redemption fee fixed at request, if a rate is set). A request has no deadline and cannot be withdrawn by the holder; a rejected request returns all the USDvf and charges no fee.
 - A supplier removed from the list keeps its balance and locks, its milestones still settle, and it can still redeem and pay participants. Removal is not a freeze.
 
 ### 11.8 Errors
@@ -3104,7 +3107,7 @@ Every client's `fromDeployment` throws a `DeploymentKeyError` naming the missing
 
 - Records: `GateClient.getRecord`, `isValid`, `recordOf(appId, subject)`, `getRecordAttestors`, `recordHash`; also `EdmaClient.getRecord`.
 - Orders: `EdmaClient.getOrder`, `getMilestoneIds`, `getMilestone`, `getReceipt`, `feeTermsOf`, `lockOf`.
-- USDvf: `balancesOf(holder)` (total, locked, free), `getLock(lockId, controller)`, `getRedemption(id)`, `edsdTotals()`.
+- USDvf: `balancesOf(holder)` (total, locked, free), `getLock(lockId, controller)`, `getRedemption(id)` (with the `fee` fixed at request), `edsdTotals()` (with `totalRedemptionFees`), `redemptionFee()` (rate, recipient, maximum), `quoteRedemptionFee(amount, holder?)` (the fee a request made now would fix, with `centFee`). `requestRedemption` returns the fee it fixed, `settleRedemption` the amount burned and the fee; the admin sets the fee with `setRedemptionFee(bps, recipient)`.
 - Energy: `getDevice`, `ettOf(producer)`, `getCertificate`, `tokenOfSerial`, `getCarbonIssue`.
 - Every revert is thrown as an `EdmaRevertError` with `errorName` and `errorArgs`; `decodeError(anything)` does the same for an error or raw revert data caught elsewhere (section 11.8).
 
