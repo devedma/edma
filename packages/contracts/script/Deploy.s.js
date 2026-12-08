@@ -8,6 +8,8 @@
 //                receive it. The deployer admits the system's receiving addresses (treasury,
 //                BurnReserve) right after they exist; EDSD_TRANSFERS=open then also calls the
 //                one-way openTransfers(). Recorded as `closedLoop` in addresses.json
+//   redemption   the USDvf redemption fee (D-37) is 0 unless EDSD_REDEMPTION_FEE_BPS sets a rate;
+//                its recipient is then the treasury. Recorded as `fees.redemption`
 //   trade        TradeSettlement, registered as the trade application with its four schemas;
 //                half of every fee goes to the treasury, half to the BurnReserve contract
 //   energy       EnergyLedger, EnergyCertificate, EnergyApplication, registered as its own PoV
@@ -136,6 +138,12 @@
 //                                open: openTransfers() is called before any hand-over and L1EDSD is
 //                                deployed with the bridge leg. Opening later: the admin calls
 //                                EDSD.openTransfers(), then script/bridge/deploy-l1-edsd.js
+//   EDSD_REDEMPTION_FEE_BPS      redemption fee of USDvf (decision D-37), whole basis points 0..100
+//                                (100 = 1%, the contract's maximum). Default 0: no fee, and
+//                                setRedemptionFee is not called. Above 0 the deployer, while still the
+//                                EDSD admin, calls EDSD.setRedemptionFee(bps, treasury) after the
+//                                treasury is admitted as a participant. Recorded as fees.redemption
+//                                { bps, recipient } in addresses.json and checked by the verification
 //   EDMA_DEMO_ATTESTORS          true/false: admit the public demo attestor keys and approve them for
 //                                their shared fact types (default: true on local chains only;
 //                                refused elsewhere)

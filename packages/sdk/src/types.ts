@@ -177,9 +177,38 @@ export interface Lock {
 /** IEDSD.Redemption */
 export interface Redemption {
   holder: Hex;
+  /** the whole amount escrowed at request; what `rejectRedemption` returns */
   amount: bigint;
   payoutRef: Hex;
   state: RedemptionState;
+  /**
+   * the redemption fee fixed at request (USDvf base units, whole cents; D-37): settlement burns
+   * `amount − fee` and transfers `fee` to the fee recipient; a rejection charges nothing
+   */
+  fee: bigint;
+}
+
+/** The redemption fee of USDvf as the EDSD contract has it now (D-37). */
+export interface RedemptionFee {
+  /** rate in basis points applied to requests made from now on (0 at deployment) */
+  bps: number;
+  /** who receives the fee at settlement (zero address while unset) */
+  recipient: Hex;
+  /** `MAX_REDEMPTION_FEE_BPS`: the highest rate the contract accepts (100 = 1%) */
+  maxBps: number;
+}
+
+/** What `EdmaClient.quoteRedemptionFee` returns: a request of `amount` made now. */
+export interface RedemptionFeeQuote {
+  amount: bigint;
+  /** `centFee(amount, bps)`, or 0 when the holder is the fee recipient */
+  fee: bigint;
+  /** what settlement burns and what is paid out off-chain: `amount − fee` */
+  net: bigint;
+  bps: number;
+  recipient: Hex;
+  /** true when the holder is the fee recipient (it pays no fee) */
+  recipientExempt: boolean;
 }
 
 /** IFeeRouter.FeeConfig */

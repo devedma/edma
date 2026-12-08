@@ -22,7 +22,7 @@ and wallets: [Integrating USDvf on Ethereum](#integrating-usdvf-on-ethereum).
 | `signer.ts` | `AttestorSigner`: EIP-712 attestations in the gate's domain (`"EDMA PoV"`, version `"1"`), signed for ONE consumer contract; `attestationDigest`, `recoverAttestor`, `isSignedFor` |
 | `decode.ts` | Readable outcomes: `describeOutcome` (the `Outcome` enum + the `E_*` reason), `decodeError` (every custom error of every contract), `decodeLogs` (every event), `EdmaRevertError` |
 | `roles.ts` | `RoleAdmin`: the AccessControl roles of `EDSD`, TradeSettlement, FeeRouter, BurnReserve and EnergyApplication — `hasRole` / `grantRole` / `revokeRole` / `renounceRole` by role name, the two-step default-admin hand-over with its delay, and who holds what (`holdersOf`, `roleHolders`, `rolesOf`) |
-| `client.ts` | `EdmaClient`: TradeSettlement, `EDSD` (USDvf) and FeeRouter — order lifecycle, `settle` in one transaction, `simulateSettle` with the reason, locks (per controller), redemption, the closed loop (`transfersOpen`, `isParticipant`, `canReceive`, `checkTransfer`, participant administration, `openTransfers`), pause state, fee terms fixed at funding and fee quoting, fee-router administration, `settlementRoles` / `edsdRoles` / `feeRouterRoles()` |
+| `client.ts` | `EdmaClient`: TradeSettlement, `EDSD` (USDvf) and FeeRouter — order lifecycle, `settle` in one transaction, `simulateSettle` with the reason, locks (per controller), redemption and its fee (`redemptionFee`, `quoteRedemptionFee`, `setRedemptionFee`), the closed loop (`transfersOpen`, `isParticipant`, `canReceive`, `checkTransfer`, participant administration, `openTransfers`), pause state, fee terms fixed at funding and fee quoting, fee-router administration, `settlementRoles` / `edsdRoles` / `feeRouterRoles()` |
 | `gate.ts` | `GateClient`: records and their attestors, pause / unpause, revoke, `checkRecordHash`, `simulateVerifyAs` (the gate's full result for a consumer contract) |
 | `registry.ts` | `RegistryClient`: applications (two-step transfer), consumers, schemas, attestors and their active period, guardian, shared fact types (allow-list, purposes, network-approved attestors) |
 | `burn.ts` | `BurnReserveClient`: buyback (open / close / cancel), burn, totals, the period limit and the price bound, preflight checks (`checkOpenBuyback`, `checkCloseBuyback`, `checkCancelBuyback`), `roles` |
@@ -450,6 +450,24 @@ d.storedStatus;          // storedStatusOf: what the relayed messages left
 d.revocationDelivered;   // the record's own revocation reached L1
 d.revokedBySupersession; // REVOKED only because a later record of the subject is mirrored
 await mirror.statusDetail(recordId, "finalized"); // or "safe", "pending", a number, a bigint, "0x…"
+```
+
+## The redemption fee of USDvf (D-37)
+
+The default admin of the `EDSD` contract can set a redemption fee of at most 1%
+(`MAX_REDEMPTION_FEE_BPS` = 100 basis points) and its recipient; both are zero at deployment.
+The fee is fixed when the holder requests the redemption (`centFee`, half up to the cent; zero
+when the holder is the recipient), taken when the redeemer settles it (`amount − fee` burned,
+`fee` transferred to the recipient) and never taken on a rejection.
+
+```ts
+await admin.setRedemptionFee(50, treasury);              // RedemptionFeeSet(50, treasury); requests from now on
+await client.redemptionFee();                            // { bps: 50, recipient: treasury, maxBps: 100 }
+const q = await holder.quoteRedemptionFee(356_400_000_000n); // { fee: 1_782_000_000n, net: 354_618_000_000n, … }
+const r = await holder.requestRedemption(q.amount, payoutRef); // r.redemptionId, r.fee (fixed now)
+const s = await redeemer.settleRedemption(r.redemptionId);     // s.burned = amount − fee, s.fee to the recipient
+(await client.getRedemption(r.redemptionId)).fee;        // the fee fixed at request
+(await client.edsdTotals()).totalRedemptionFees;         // Σ fee of settled redemptions
 ```
 
 ## The closed loop of USDvf (D-30)

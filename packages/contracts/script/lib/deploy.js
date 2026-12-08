@@ -48,6 +48,17 @@ function edsdTransfersOption(value, what = "edsdTransfers") {
   return value;
 }
 
+/// The redemption fee of USDvf (decision D-37): whole basis points, 0 to the contract's maximum
+/// MAX_REDEMPTION_FEE_BPS (100 = 1%). 0, the default, means no fee and no setRedemptionFee call.
+const MAX_REDEMPTION_FEE_BPS = 100;
+function redemptionFeeOption(value, what = "redemptionFeeBps") {
+  const text = String(value);
+  if (!/^\d+$/.test(text) || Number(text) > MAX_REDEMPTION_FEE_BPS) {
+    throw new Error(`${what} must be a whole number of basis points from 0 to ${MAX_REDEMPTION_FEE_BPS} (USDvf redemption fee, decision D-37), got: ${value}`);
+  }
+  return Number(text);
+}
+
 /// The demo attestors of both applications with their addresses (public development keys).
 /// `factTypes` are the names of the shared fact types the network approves each one for.
 function demoAttestors() {
@@ -252,6 +263,10 @@ function optionsFromEnv(hre, env = process.env) {
   if (env.EDSD_TRANSFERS !== undefined && env.EDSD_TRANSFERS !== "") {
     options.edsdTransfers = edsdTransfersOption(env.EDSD_TRANSFERS, "EDSD_TRANSFERS");
   }
+  // The USDvf redemption fee (D-37). Unset or empty: 0 (deployAll's default).
+  if (env.EDSD_REDEMPTION_FEE_BPS !== undefined && env.EDSD_REDEMPTION_FEE_BPS !== "") {
+    options.redemptionFeeBps = redemptionFeeOption(env.EDSD_REDEMPTION_FEE_BPS, "EDSD_REDEMPTION_FEE_BPS");
+  }
   // L1 leg (PoVMirror). Both variables or neither.
   if (env.EDMA_L1_RPC_URL || env.EDMA_L1_MESSENGER) {
     if (!env.EDMA_L1_RPC_URL || !env.EDMA_L1_MESSENGER) {
@@ -344,6 +359,11 @@ function optionsFromEnv(hre, env = process.env) {
 ///                        `bridge`, deploys L1EDSD; "closed" leaves USDvf closed and deploys no
 ///                        L1EDSD even with `bridge` (the EDM leg is unchanged). Recorded as
 ///                        deployment.closedLoop = { transfersOpen, participants }
+///   redemptionFeeBps     the USDvf redemption fee (decision D-37), 0..100 basis points (default 0:
+///                        no fee, setRedemptionFee is not called). Above 0 the deployer calls
+///                        EDSD.setRedemptionFee(bps, treasury) once the treasury is a participant.
+///                        Recorded as deployment.fees.redemption = { bps, recipient } (recipient
+///                        the zero address when bps is 0)
 ///   log                function(string) for progress (default console.log; pass () => {} to silence)
 async function deployAll(hre, options = {}) {
   const { ethers } = hre;
@@ -385,6 +405,8 @@ async function deployAll(hre, options = {}) {
   const withDemoAttestors = options.demoAttestors ?? isLocal;
   const edsdTransfers = edsdTransfersOption(options.edsdTransfers ?? "closed");
   const transfersOpen = edsdTransfers === "open";
+  const redemptionFeeBps = redemptionFeeOption(options.redemptionFeeBps ?? 0);
+  const redemptionFeeRecipient = redemptionFeeBps > 0 ? treasury : E.ZeroAddress;
 
   // The safety rails of a public network: checked before anything is sent.
   const refusals = publicNetworkRefusals({
@@ -442,6 +464,9 @@ async function deployAll(hre, options = {}) {
   log(`  guardian      ${guardian}  (pause only)`);
   log(`  treasury      ${treasury}`);
   log(`  admin delay   ${adminDelay} s`);
+  log(`  redemption    ${redemptionFeeBps > 0
+    ? `fee ${redemptionFeeBps} bps of every USDvf redemption, to the treasury (EDSD_REDEMPTION_FEE_BPS, D-37)`
+    : "no fee (EDSD_REDEMPTION_FEE_BPS unset or 0, D-37)"}`);
   log(`  buybacks      at most ${E.formatUnits(maxBuybackAmount, 6)} USDvf each, ${E.formatUnits(periodCap, 6)} USDvf per ${periodLength} s, at least ${E.formatUnits(minEdmPerEdsd, 18)} EDM per USDvf`);
   log(`  EDM token     ${options.edm
     ? `${options.edm} (given)`
@@ -582,6 +607,16 @@ async function deployAll(hre, options = {}) {
   } else {
     log("     · USDvf stays CLOSED: only participants may receive it (bridge-out to L1 included: no L1EDSD in this run).");
     log("       To open later: the admin of the EDSD contract calls openTransfers() (one-way), then script/bridge/deploy-l1-edsd.js deploys L1EDSD.");
+  }
+  // The redemption fee (D-37): set only when a rate is given; its recipient, the treasury, is a
+  // participant from the step above.
+  if (redemptionFeeBps > 0) {
+    await send(
+      `EDSD.setRedemptionFee(${redemptionFeeBps} bps, treasury ${treasury})`,
+      edsd.setRedemptionFee(redemptionFeeBps, redemptionFeeRecipient)
+    );
+  } else {
+    log("     · USDvf redemption fee: 0 (EDSD_REDEMPTION_FEE_BPS unset); the admin of the EDSD contract can set one with setRedemptionFee.");
   }
 
   step("Schemas of the trade application");
@@ -819,7 +854,8 @@ async function deployAll(hre, options = {}) {
     },
     // The milestone fee as the FeeRouter constructor sets it (new orders take the terms in force
     // when they are funded; a funded order keeps its own).
-    fees: { milestone: { ...MILESTONE_FEE } },
+    // and the USDvf redemption fee (D-37): rate and recipient as this run set them.
+    fees: { milestone: { ...MILESTONE_FEE }, redemption: { bps: redemptionFeeBps, recipient: redemptionFeeRecipient } },
     trade: {
       appId: APP_ID,
       schemas: { ...SCHEMA_IDS },
@@ -1104,6 +1140,21 @@ async function verifyWiring(hre, deployment, options = {}) {
     "FeeRouter: the milestone fee code is active",
     async () => feeRouter.effectiveFee(E.ZeroHash, await feeRouter.FEE_MILESTONE()), (f) => f.active === true, "active"
   );
+  // The USDvf redemption fee (D-37). A file without fees.redemption predates D-37 and fails.
+  const redemption = (deployment.fees || {}).redemption || {};
+  const redemptionOk = Number.isInteger(redemption.bps) && redemption.bps >= 0 && redemption.bps <= MAX_REDEMPTION_FEE_BPS &&
+    E.isAddress(redemption.recipient || "") && (redemption.bps === 0 || !same(redemption.recipient, E.ZeroAddress));
+  check("the deployment records the USDvf redemption fee (fees.redemption: bps 0..100, recipient)", redemptionOk,
+    "no valid fees.redemption entry: the file predates decision D-37 — deploy again");
+  if (redemptionOk) {
+    await read(`USDvf: EDSD contract redemptionFeeBps == ${redemption.bps}`, () => edsd.redemptionFeeBps(),
+      (v) => Number(v) === redemption.bps, redemption.bps);
+    await eq(`USDvf: EDSD contract redemptionFeeRecipient == ${redemption.recipient}`, () => edsd.redemptionFeeRecipient(), redemption.recipient);
+    if (redemption.bps > 0) {
+      check("USDvf: the redemption fee recipient is the treasury", same(redemption.recipient, acc.treasury),
+        `recipient ${redemption.recipient}, treasury ${acc.treasury}`);
+    }
+  }
   await eq("BurnReserve.edsd == USDvf", () => burnReserve.edsd(), c.EDSD);
   await eq("BurnReserve.edm == EDM", () => burnReserve.edm(), c.EDM);
   await eq("deployment.burn.edm == EDM", async () => deployment.burn?.edm, c.EDM);
@@ -1368,7 +1419,7 @@ async function verifyWiring(hre, deployment, options = {}) {
 
 module.exports = {
   deployAll, verifyWiring, optionsFromEnv, publicNetworkRefusals, operatingKeyRefusals, demoAttestors, tradeSchema, energySchema,
-  edsdTransfersOption, EDSD_TRANSFERS_MODES,
+  edsdTransfersOption, EDSD_TRANSFERS_MODES, redemptionFeeOption, MAX_REDEMPTION_FEE_BPS,
   EDSD_NAME, EDSD_SYMBOL, EDSD_DECIMALS,
   DEFAULT_MAX_BUYBACK, DEFAULT_BUYBACK_WINDOW, DEFAULT_PERIOD_CAP, DEFAULT_PERIOD_LENGTH, LOCAL_MIN_EDM_PER_EDSD, MILESTONE_FEE,
 };

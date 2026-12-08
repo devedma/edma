@@ -195,7 +195,7 @@ describe("SDK EdmaClient: trade settlement, EDSD and fees", function () {
       });
       const totals = await reader.edsdTotals();
       expect(totals).to.deep.equal({
-        totalSupply: h.PO_TOTAL, totalLocked: h.PO_TOTAL, totalRedeemed: 0n, totalReclaimed: 0n,
+        totalSupply: h.PO_TOTAL, totalLocked: h.PO_TOTAL, totalRedeemed: 0n, totalRedemptionFees: 0n, totalReclaimed: 0n,
         pendingRedemptions: 0n, redemptionCount: 0n,
       });
     });
@@ -703,15 +703,17 @@ describe("SDK EdmaClient: trade settlement, EDSD and fees", function () {
       const first = await asSupplier.requestRedemption(h.u(10000), id("iban-1"));
       expect(first.redemptionId).to.equal(1n);
       expect(await reader.getRedemption(1n)).to.deep.equal({
-        holder: f.supplier.address, amount: h.u(10000), payoutRef: id("iban-1"), state: RedemptionState.PENDING,
+        holder: f.supplier.address, amount: h.u(10000), payoutRef: id("iban-1"), state: RedemptionState.PENDING, fee: 0n,
       });
+      expect(first.fee).to.equal(0n); // no redemption fee by default (D-37)
       expect((await reader.edsdTotals()).pendingRedemptions).to.equal(h.u(10000));
       expect(await reader.freeBalanceOf(f.supplier.address)).to.equal(h.u(79550));
 
       const settled = await asOperator.settleRedemption(1n);
       expect(sdk.findEvent(settled.events, "RedemptionSettled").args).to.deep.equal({
-        redemptionId: 1n, holder: f.supplier.address, amount: h.u(10000),
+        redemptionId: 1n, holder: f.supplier.address, burned: h.u(10000), fee: 0n,
       });
+      expect([settled.burned, settled.fee]).to.deep.equal([h.u(10000), 0n]);
       expect((await reader.getRedemption(1n)).state).to.equal(RedemptionState.SETTLED);
       let totals = await reader.edsdTotals();
       expect(totals.totalRedeemed).to.equal(h.u(10000));

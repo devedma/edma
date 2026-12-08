@@ -54,8 +54,8 @@ const EDSD = [
   "function totalSupply() view returns (uint256)", "function totalRedeemed() view returns (uint256)", "function pendingRedemptions() view returns (uint256)",
   "function requestRedemption(uint256 amount, bytes32 payoutRef) returns (uint256 redemptionId)",
   "function settleRedemption(uint256 redemptionId)",
-  "event RedemptionRequested(uint256 indexed redemptionId, address indexed holder, uint256 amount, bytes32 payoutRef)",
-  "event RedemptionSettled(uint256 indexed redemptionId, address indexed holder, uint256 amount)",
+  "event RedemptionRequested(uint256 indexed redemptionId, address indexed holder, uint256 amount, uint256 fee, bytes32 payoutRef)",
+  "event RedemptionSettled(uint256 indexed redemptionId, address indexed holder, uint256 burned, uint256 fee)",
 ];
 
 async function main() {
@@ -207,6 +207,8 @@ async function main() {
   const requested = await send("requestRedemption(10 USDvf) by the supplier", asSupplier.requestRedemption(redeemAmount, common.id(`payout:${tag}`)));
   const req = requested.logs.map((l) => { try { return edsd.interface.parseLog(l); } catch { return null; } }).find((e) => e && e.name === "RedemptionRequested");
   if (!req || req.args.amount !== redeemAmount || req.args.holder.toLowerCase() !== supplier.toLowerCase()) throw new Error("no RedemptionRequested for the supplier's 10 USDvf");
+  // The rehearsal deploys without a redemption fee (EDSD_REDEMPTION_FEE_BPS unset, D-37): the whole amount is burned.
+  if (req.args.fee !== 0n) throw new Error(`the redemption fixed a fee of ${req.args.fee}: this smoke test expects the redemption fee at 0`);
   if ((await edsd.pendingRedemptions()) !== pendingBefore + redeemAmount) throw new Error("the requested USDvf is not held as pending redemption");
   const settledR = await send(`settleRedemption(#${req.args.redemptionId}) by the redeemer`, asRedeemer.settleRedemption(req.args.redemptionId));
   if (!settledR.logs.some((l) => { try { return edsd.interface.parseLog(l).name === "RedemptionSettled"; } catch { return false; } })) throw new Error("no RedemptionSettled event");

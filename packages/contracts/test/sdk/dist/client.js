@@ -21,6 +21,7 @@ const deployment_1 = require("./deployment");
 const convert_1 = require("./convert");
 const decode_1 = require("./decode");
 const evidence_1 = require("./evidence");
+const cents_1 = require("./cents");
 const gate_1 = require("./gate");
 const roles_1 = require("./roles");
 const signer_1 = require("./signer");
@@ -251,8 +252,38 @@ class EdmaClient {
         return (0, convert_1.toRedemption)(await this.readEdsd("getRedemption", redemptionId));
     }
     async edsdTotals() {
-        const [totalSupply, totalLocked, totalRedeemed, totalReclaimed, pendingRedemptions, redemptionCount] = await Promise.all(["totalSupply", "totalLocked", "totalRedeemed", "totalReclaimed", "pendingRedemptions", "redemptionCount"].map((m) => this.readEdsd(m)));
-        return { totalSupply, totalLocked, totalRedeemed, totalReclaimed, pendingRedemptions, redemptionCount };
+        const [totalSupply, totalLocked, totalRedeemed, totalRedemptionFees, totalReclaimed, pendingRedemptions, redemptionCount] = await Promise.all([
+            "totalSupply", "totalLocked", "totalRedeemed", "totalRedemptionFees", "totalReclaimed", "pendingRedemptions",
+            "redemptionCount",
+        ].map((m) => this.readEdsd(m)));
+        return { totalSupply, totalLocked, totalRedeemed, totalRedemptionFees, totalReclaimed, pendingRedemptions, redemptionCount };
+    }
+    // ─── Reads: redemption fee (D-37) ───────────────────────────────────────────
+    /** The redemption fee in force now: rate, recipient and the contract's maximum rate, read at one block. */
+    async redemptionFee() {
+        const at = { blockTag: await this.blockNumber() };
+        const [bps, recipient, maxBps] = await Promise.all([
+            this.readEdsd("redemptionFeeBps", at),
+            this.readEdsd("redemptionFeeRecipient", at),
+            this.readEdsd("MAX_REDEMPTION_FEE_BPS", at),
+        ]);
+        return { bps: Number(bps), recipient, maxBps: Number(maxBps) };
+    }
+    /**
+     * The fee a `requestRedemption(amount)` by `holder` would have fixed if it were made now:
+     * `centFee(amount, bps)` (half up to the cent, as the contract's `CentMath.fee`), or 0 when
+     * `holder` is the fee recipient. The rate can change before the request is mined; the fee
+     * actually fixed is in `requestRedemption`'s result (and in `getRedemption(id).fee`).
+     * `holder` defaults to this client's signer (no exemption when the client has none).
+     */
+    async quoteRedemptionFee(amount, holder) {
+        if (amount <= 0n)
+            throw new RangeError(`quoteRedemptionFee: amount must be positive, got ${amount}`);
+        const { bps, recipient } = await this.redemptionFee();
+        const who = holder ?? ((0, base_1.canWrite)(this.runner) ? await this.runner.getAddress() : undefined);
+        const recipientExempt = who !== undefined && recipient !== ethers_1.ethers.ZeroAddress && ethers_1.ethers.getAddress(who) === ethers_1.ethers.getAddress(recipient);
+        const fee = bps === 0 || recipientExempt ? 0n : (0, cents_1.centFee)(amount, bps);
+        return { amount, fee, net: amount - fee, bps, recipient, recipientExempt };
     }
     // ─── Reads: closed loop (D-30) ───────────────────────────────────────────────
     /**
@@ -675,21 +706,44 @@ class EdmaClient {
     async transfer(to, amount) {
         return this.writeEdsd("transfer", to, amount);
     }
-    /** Holder: ask to redeem free USDvf. The amount is escrowed until the redemption is settled or rejected. */
+    /**
+     * Holder: ask to redeem free USDvf. The whole amount is escrowed until the redemption is settled
+     * or rejected. `fee` is the redemption fee this request fixed (D-37; 0 while the rate is 0):
+     * settlement burns `amount − fee` and pays `fee` to the fee recipient. Quote it beforehand with
+     * `quoteRedemptionFee`.
+     */
     async requestRedemption(amount, payoutRef) {
         const tx = await this.writeEdsd("requestRedemption", amount, payoutRef);
         const event = (0, decode_1.findEvent)(tx.events, "RedemptionRequested", "EDSD");
         if (!event)
             throw new Error(`requestRedemption: transaction ${tx.txHash} has no RedemptionRequested event`);
-        return { ...tx, redemptionId: event.args.redemptionId };
+        return { ...tx, redemptionId: event.args.redemptionId, fee: event.args.fee };
     }
-    /** REDEEMER_ROLE: the payout was made; burn the escrowed USDvf. */
+    /**
+     * REDEEMER_ROLE: the payout was made. Burns `amount − fee` (`burned`) and transfers the fee fixed
+     * at request to the current fee recipient (`fee`). With a fee it reverts `RecipientNotParticipant`
+     * while the recipient is not a participant of the closed loop, and `ERC20InvalidReceiver` while
+     * no recipient is set; the redemption then stays pending.
+     */
     async settleRedemption(redemptionId) {
-        return this.writeEdsd("settleRedemption", redemptionId);
+        const tx = await this.writeEdsd("settleRedemption", redemptionId);
+        const event = (0, decode_1.findEvent)(tx.events, "RedemptionSettled", "EDSD");
+        if (!event)
+            throw new Error(`settleRedemption: transaction ${tx.txHash} has no RedemptionSettled event`);
+        return { ...tx, burned: event.args.burned, fee: event.args.fee };
     }
-    /** REDEEMER_ROLE: the payout cannot be made; return the escrowed USDvf. Works while USDvf is paused. */
+    /** REDEEMER_ROLE: the payout cannot be made; return the whole escrowed USDvf, no fee. Works while USDvf is paused. */
     async rejectRedemption(redemptionId, reason) {
         return this.writeEdsd("rejectRedemption", redemptionId, reason);
+    }
+    /**
+     * Default admin of the EDSD contract: set the redemption fee (D-37) for requests made from now
+     * on — `bps` at most `MAX_REDEMPTION_FEE_BPS` (100), `recipient` a participant while USDvf is
+     * closed (not the zero address when `bps` > 0, never the EDSD contract or an OP Stack
+     * predeploy). `(0, ZeroAddress)` switches the fee off. Pending requests keep their fee.
+     */
+    async setRedemptionFee(bps, recipient) {
+        return this.writeEdsd("setRedemptionFee", bps, recipient);
     }
     /**
      * Default admin of the EDSD contract: burn the LOCKED lock (`controller`, `lockId`) of a controller that

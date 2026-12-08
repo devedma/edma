@@ -7,6 +7,7 @@ import {AccessControlDefaultAdminRules} from
 import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 import {IEDSD, IHolderVerifier} from "../interfaces/IEDSD.sol";
 import {PermanentAdmin} from "./PermanentAdmin.sol";
+import {CentMath} from "../libraries/CentMath.sol";
 
 /// @title EDSD — USDvf (USD Verified), the settlement stablecoin of EDMA L2
 /// @notice The token's public name is USD Verified (USDvf); "EDSD" remains the internal contract name.
@@ -22,6 +23,18 @@ import {PermanentAdmin} from "./PermanentAdmin.sol";
 ///           - for every holder, balanceOf(holder) >= lockedOf(holder)
 ///           - totalLocked == sum of amounts of all LOCKED locks <= totalSupply
 ///           - balanceOf(address(this)) >= pendingRedemptions
+///           - totalRedeemed + totalRedemptionFees == sum of `amount` of SETTLED redemptions
+///           - every redemption's fee is fixed at request, whole cents, <= amount, and at most
+///             amount × MAX_REDEMPTION_FEE_BPS / 10000 rounded half up to the cent
+///
+///         Redemption fee (decision D-37). The default admin sets a rate of at most
+///         `MAX_REDEMPTION_FEE_BPS` (1%) and a recipient with `setRedemptionFee`; both are zero at
+///         deployment, and with a zero rate redemption behaves exactly as without a fee.
+///         `requestRedemption` fixes the fee, `CentMath.fee(amount, rate)` (half up to the cent),
+///         in the redemption (zero when the holder is the recipient) and escrows the whole amount;
+///         `settleRedemption` burns `amount − fee` and transfers `fee` from the escrow to the
+///         recipient through `_update` (pause and participant rules apply); `rejectRedemption`
+///         returns the whole amount and charges nothing.
 ///
 ///         The contract makes no external calls except an optional `view` (STATICCALL) to the
 ///         holder verifier, so there is no reentrancy surface.
@@ -87,7 +100,8 @@ import {PermanentAdmin} from "./PermanentAdmin.sol";
 ///         pull by another contract. It skips burns (to == 0) and the redemption escrow
 ///         (to == this contract, allowed by `_move` only while `requestRedemption` runs). The
 ///         return of `rejectRedemption` calls `_move` directly and is not checked either: escrowed
-///         EDSD always goes back to the holder who sent it, admitted or not. The sender is never
+///         EDSD always goes back to the holder who sent it, admitted or not. The redemption fee
+///         that `settleRedemption` transfers goes through `_update` and is checked. The sender is never
 ///         checked, so removing a participant only stops it receiving: it can still release,
 ///         redeem and pay participants. The OP Stack predeploys can never be admitted, so while
 ///         closed nothing reaches the L2StandardBridge.
@@ -101,6 +115,9 @@ contract EDSD is ERC20, PermanentAdmin, Pausable, IEDSD {
     /// @notice May call `pause` (a fast "guardian" key). Cannot unpause. Granted and revoked by
     ///         the default admin.
     bytes32 public constant PAUSER_ROLE = keccak256("PAUSER_ROLE");
+
+    /// @inheritdoc IEDSD
+    uint16 public constant MAX_REDEMPTION_FEE_BPS = 100;
 
     // ─── State ──────────────────────────────────────────────────────────────────
     mapping(address => uint256) private _locked;
@@ -137,7 +154,14 @@ contract EDSD is ERC20, PermanentAdmin, Pausable, IEDSD {
     /// @dev Packed with `_escrowing`. False at deployment; set once by `openTransfers`, never cleared.
     bool public transfersOpen;
     /// @inheritdoc IEDSD
+    /// @dev Packed with `holderVerifier`, which `requestRedemption` reads as well.
+    uint16 public redemptionFeeBps;
+    /// @inheritdoc IEDSD
     uint256 public redemptionCount;
+    /// @inheritdoc IEDSD
+    address public redemptionFeeRecipient;
+    /// @inheritdoc IEDSD
+    uint256 public totalRedemptionFees;
     /// @dev Accounts that may receive EDSD while `transfersOpen` is false (D-30).
     mapping(address account => bool) private _participant;
 
@@ -290,7 +314,9 @@ contract EDSD is ERC20, PermanentAdmin, Pausable, IEDSD {
     // ─── Redemption ─────────────────────────────────────────────────────────────
 
     /// @inheritdoc IEDSD
-    /// @dev Only free balance can be escrowed: the move goes through `_update`.
+    /// @dev Only free balance can be escrowed: the move goes through `_update`. The fee is fixed
+    ///      here; with `MAX_REDEMPTION_FEE_BPS` = 100 it never exceeds the amount (CentMath bounds),
+    ///      which is checked all the same.
     function requestRedemption(uint256 amount, bytes32 payoutRef)
         external
         whenNotPaused
@@ -304,12 +330,17 @@ contract EDSD is ERC20, PermanentAdmin, Pausable, IEDSD {
             revert HolderNotVerified(msg.sender);
         }
 
+        uint256 bps = redemptionFeeBps;
+        uint256 fee = (bps == 0 || msg.sender == redemptionFeeRecipient) ? 0 : CentMath.fee(amount, bps);
+        if (fee > amount) revert FeesExceedAmount(fee, amount);
+
         redemptionId = ++redemptionCount;
         _redemptions[redemptionId] = Redemption({
             holder: msg.sender,
             amount: amount,
             payoutRef: payoutRef,
-            state: RedemptionState.PENDING
+            state: RedemptionState.PENDING,
+            fee: fee
         });
         pendingRedemptions += amount;
 
@@ -317,22 +348,29 @@ contract EDSD is ERC20, PermanentAdmin, Pausable, IEDSD {
         _transfer(msg.sender, address(this), amount);
         _escrowing = false;
 
-        emit RedemptionRequested(redemptionId, msg.sender, amount, payoutRef);
+        emit RedemptionRequested(redemptionId, msg.sender, amount, fee, payoutRef);
     }
 
     /// @inheritdoc IEDSD
+    /// @dev The fee goes to the recipient set at the time of settlement, through `_update`.
     function settleRedemption(uint256 redemptionId) external onlyRole(REDEEMER_ROLE) whenNotPaused {
         Redemption storage r = _redemptions[redemptionId];
         if (r.state != RedemptionState.PENDING) revert RedemptionNotPending(redemptionId, r.state);
 
         uint256 amount = r.amount;
+        uint256 fee = r.fee;
+        uint256 burned = amount - fee;
         r.state = RedemptionState.SETTLED;
         pendingRedemptions -= amount;
-        totalRedeemed += amount;
+        totalRedeemed += burned;
 
-        _burn(address(this), amount);
+        _burn(address(this), burned);
+        if (fee != 0) {
+            totalRedemptionFees += fee;
+            _transfer(address(this), redemptionFeeRecipient, fee);
+        }
 
-        emit RedemptionSettled(redemptionId, r.holder, amount);
+        emit RedemptionSettled(redemptionId, r.holder, burned, fee);
     }
 
     /// @inheritdoc IEDSD
@@ -359,6 +397,20 @@ contract EDSD is ERC20, PermanentAdmin, Pausable, IEDSD {
         if (verifier != address(0) && verifier.code.length == 0) revert VerifierNotContract(verifier);
         holderVerifier = verifier;
         emit HolderVerifierSet(verifier);
+    }
+
+    /// @inheritdoc IEDSD
+    function setRedemptionFee(uint16 bps, address recipient) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        if (bps > MAX_REDEMPTION_FEE_BPS) revert RedemptionFeeTooHigh(bps, MAX_REDEMPTION_FEE_BPS);
+        if (recipient == address(0)) {
+            if (bps != 0) revert ZeroAddress();
+        } else {
+            if (recipient == address(this) || _isPredeploy(recipient)) revert InvalidRecipient(recipient);
+            if (!transfersOpen && !_participant[recipient]) revert RecipientNotParticipant(recipient);
+        }
+        redemptionFeeBps = bps;
+        redemptionFeeRecipient = recipient;
+        emit RedemptionFeeSet(bps, recipient);
     }
 
     // ─── Closed loop (D-30) ─────────────────────────────────────────────────────
@@ -401,13 +453,17 @@ contract EDSD is ERC20, PermanentAdmin, Pausable, IEDSD {
     }
 
     function _admit(address account) private {
-        uint160 a = uint160(account);
-        if (account == address(0) || account == address(this) || (a >= PREDEPLOY_FIRST && a <= PREDEPLOY_LAST)) {
+        if (account == address(0) || account == address(this) || _isPredeploy(account)) {
             revert ParticipantNotAllowed(account);
         }
         if (_participant[account]) return;
         _participant[account] = true;
         emit ParticipantSet(account, true);
+    }
+
+    function _isPredeploy(address account) private pure returns (bool) {
+        uint160 a = uint160(account);
+        return a >= PREDEPLOY_FIRST && a <= PREDEPLOY_LAST;
     }
 
     function _remove(address account) private {

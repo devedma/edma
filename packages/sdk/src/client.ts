@@ -25,6 +25,7 @@ import { deploymentAddress, optionalDeploymentAddress } from "./deployment";
 import { toFeeConfig, toLock, toMilestone, toOrder, toReceipt, toRecord, toRedemption } from "./convert";
 import { decodeError, describeOutcome, explainError, extractRevertData, findEvent, type AddressBook } from "./decode";
 import { subjectOf } from "./evidence";
+import { centFee } from "./cents";
 import { GateClient, simulateVerifyAs } from "./gate";
 import { RoleAdmin } from "./roles";
 import { AttestorSigner, isSignedFor } from "./signer";
@@ -55,6 +56,8 @@ import {
   type Record,
   type RecordAttestors,
   type Redemption,
+  type RedemptionFee,
+  type RedemptionFeeQuote,
   type SettleResult,
   type SimulatedVerdict,
   type TransferPreflight,
@@ -86,7 +89,10 @@ export function canBeParticipant(account: Hex, edsd?: Hex): boolean {
 export interface EdsdTotals {
   totalSupply: bigint;
   totalLocked: bigint;
+  /** USDvf burned by settled redemptions: Σ (amount − fee) */
   totalRedeemed: bigint;
+  /** redemption fees transferred to the fee recipient: Σ fee of settled redemptions (D-37) */
+  totalRedemptionFees: bigint;
   totalReclaimed: bigint;
   /** USDvf escrowed in redemptions that are still pending */
   pendingRedemptions: bigint;
@@ -364,13 +370,44 @@ export class EdmaClient {
   }
 
   async edsdTotals(): Promise<EdsdTotals> {
-    const [totalSupply, totalLocked, totalRedeemed, totalReclaimed, pendingRedemptions, redemptionCount] =
+    const [totalSupply, totalLocked, totalRedeemed, totalRedemptionFees, totalReclaimed, pendingRedemptions, redemptionCount] =
       await Promise.all(
-        ["totalSupply", "totalLocked", "totalRedeemed", "totalReclaimed", "pendingRedemptions", "redemptionCount"].map(
-          (m) => this.readEdsd(m)
-        )
+        [
+          "totalSupply", "totalLocked", "totalRedeemed", "totalRedemptionFees", "totalReclaimed", "pendingRedemptions",
+          "redemptionCount",
+        ].map((m) => this.readEdsd(m))
       );
-    return { totalSupply, totalLocked, totalRedeemed, totalReclaimed, pendingRedemptions, redemptionCount };
+    return { totalSupply, totalLocked, totalRedeemed, totalRedemptionFees, totalReclaimed, pendingRedemptions, redemptionCount };
+  }
+
+  // ─── Reads: redemption fee (D-37) ───────────────────────────────────────────
+
+  /** The redemption fee in force now: rate, recipient and the contract's maximum rate, read at one block. */
+  async redemptionFee(): Promise<RedemptionFee> {
+    const at = { blockTag: await this.blockNumber() };
+    const [bps, recipient, maxBps] = await Promise.all([
+      this.readEdsd("redemptionFeeBps", at),
+      this.readEdsd("redemptionFeeRecipient", at),
+      this.readEdsd("MAX_REDEMPTION_FEE_BPS", at),
+    ]);
+    return { bps: Number(bps), recipient, maxBps: Number(maxBps) };
+  }
+
+  /**
+   * The fee a `requestRedemption(amount)` by `holder` would have fixed if it were made now:
+   * `centFee(amount, bps)` (half up to the cent, as the contract's `CentMath.fee`), or 0 when
+   * `holder` is the fee recipient. The rate can change before the request is mined; the fee
+   * actually fixed is in `requestRedemption`'s result (and in `getRedemption(id).fee`).
+   * `holder` defaults to this client's signer (no exemption when the client has none).
+   */
+  async quoteRedemptionFee(amount: bigint, holder?: Hex): Promise<RedemptionFeeQuote> {
+    if (amount <= 0n) throw new RangeError(`quoteRedemptionFee: amount must be positive, got ${amount}`);
+    const { bps, recipient } = await this.redemptionFee();
+    const who = holder ?? (canWrite(this.runner) ? await (this.runner as ethers.Signer).getAddress() : undefined);
+    const recipientExempt =
+      who !== undefined && recipient !== ethers.ZeroAddress && ethers.getAddress(who) === ethers.getAddress(recipient);
+    const fee = bps === 0 || recipientExempt ? 0n : centFee(amount, bps);
+    return { amount, fee, net: amount - fee, bps, recipient, recipientExempt };
   }
 
   // ─── Reads: closed loop (D-30) ───────────────────────────────────────────────
@@ -871,22 +908,45 @@ export class EdmaClient {
     return this.writeEdsd("transfer", to, amount);
   }
 
-  /** Holder: ask to redeem free USDvf. The amount is escrowed until the redemption is settled or rejected. */
-  async requestRedemption(amount: bigint, payoutRef: Hex): Promise<TxResult & { redemptionId: bigint }> {
+  /**
+   * Holder: ask to redeem free USDvf. The whole amount is escrowed until the redemption is settled
+   * or rejected. `fee` is the redemption fee this request fixed (D-37; 0 while the rate is 0):
+   * settlement burns `amount − fee` and pays `fee` to the fee recipient. Quote it beforehand with
+   * `quoteRedemptionFee`.
+   */
+  async requestRedemption(amount: bigint, payoutRef: Hex): Promise<TxResult & { redemptionId: bigint; fee: bigint }> {
     const tx = await this.writeEdsd("requestRedemption", amount, payoutRef);
     const event = findEvent(tx.events, "RedemptionRequested", "EDSD");
     if (!event) throw new Error(`requestRedemption: transaction ${tx.txHash} has no RedemptionRequested event`);
-    return { ...tx, redemptionId: event.args.redemptionId as bigint };
+    return { ...tx, redemptionId: event.args.redemptionId as bigint, fee: event.args.fee as bigint };
   }
 
-  /** REDEEMER_ROLE: the payout was made; burn the escrowed USDvf. */
-  async settleRedemption(redemptionId: bigint): Promise<TxResult> {
-    return this.writeEdsd("settleRedemption", redemptionId);
+  /**
+   * REDEEMER_ROLE: the payout was made. Burns `amount − fee` (`burned`) and transfers the fee fixed
+   * at request to the current fee recipient (`fee`). With a fee it reverts `RecipientNotParticipant`
+   * while the recipient is not a participant of the closed loop, and `ERC20InvalidReceiver` while
+   * no recipient is set; the redemption then stays pending.
+   */
+  async settleRedemption(redemptionId: bigint): Promise<TxResult & { burned: bigint; fee: bigint }> {
+    const tx = await this.writeEdsd("settleRedemption", redemptionId);
+    const event = findEvent(tx.events, "RedemptionSettled", "EDSD");
+    if (!event) throw new Error(`settleRedemption: transaction ${tx.txHash} has no RedemptionSettled event`);
+    return { ...tx, burned: event.args.burned as bigint, fee: event.args.fee as bigint };
   }
 
-  /** REDEEMER_ROLE: the payout cannot be made; return the escrowed USDvf. Works while USDvf is paused. */
+  /** REDEEMER_ROLE: the payout cannot be made; return the whole escrowed USDvf, no fee. Works while USDvf is paused. */
   async rejectRedemption(redemptionId: bigint, reason: string): Promise<TxResult> {
     return this.writeEdsd("rejectRedemption", redemptionId, reason);
+  }
+
+  /**
+   * Default admin of the EDSD contract: set the redemption fee (D-37) for requests made from now
+   * on — `bps` at most `MAX_REDEMPTION_FEE_BPS` (100), `recipient` a participant while USDvf is
+   * closed (not the zero address when `bps` > 0, never the EDSD contract or an OP Stack
+   * predeploy). `(0, ZeroAddress)` switches the fee off. Pending requests keep their fee.
+   */
+  async setRedemptionFee(bps: number, recipient: Hex): Promise<TxResult> {
+    return this.writeEdsd("setRedemptionFee", bps, recipient);
   }
 
   /**

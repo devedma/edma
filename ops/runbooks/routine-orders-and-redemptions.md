@@ -50,9 +50,13 @@ A holder calls `EDSD.requestRedemption(<amount>, <payoutRef>)`: free USDvf moves
 (`EDSD.pendingRedemptions()`). Redemption is the way out of the closed loop: it works for any
 holder, including one no longer a participant, and a rejected redemption returns to it.
 1. KYC and payout checks off-chain (decision D-22).
-2. Pay out from the bank.
-3. Only **after** the payout: `EDSD.settleRedemption(<redemptionId>)` — burns the escrow.
-4. If it cannot be paid: `EDSD.rejectRedemption(<redemptionId>, "<reason>")` — returns the escrow.
+2. Pay out from the bank: `amount − fee`, where `fee` is the redemption fee fixed at request
+   (`EDSD.getRedemption(<redemptionId>).fee`; 0 while `EDSD.redemptionFeeBps()` is 0, decision D-37).
+3. Only **after** the payout: `EDSD.settleRedemption(<redemptionId>)` — burns `amount − fee` and
+   transfers the fee to `EDSD.redemptionFeeRecipient()`. With a fee it reverts
+   `RecipientNotParticipant` while that recipient is not a participant (admit it again first).
+4. If it cannot be paid: `EDSD.rejectRedemption(<redemptionId>, "<reason>")` — returns the whole
+   escrow; no fee is charged.
 Verify with `EDSD.getRedemption(<redemptionId>)` (state 2 settled, 3 rejected).
 
 ## Do NOT

@@ -944,14 +944,22 @@ async function runDemo(hre, deployment, options = {}) {
   const payoutRef = id(`payout:IBAN-demo:${runTag}`);
   await send(`supplier requests redemption of ${usd(redeemAmount)} USDvf`, edsd.connect(supplier).requestRedemption(redeemAmount, payoutRef));
   const redemptionId = await edsd.redemptionCount();
+  // The redemption fee fixed at request (D-37): 0 unless the deployment set a rate
+  // (EDSD_REDEMPTION_FEE_BPS); settlement burns amount − fee and pays the fee to the treasury.
+  let redemptionFee;
   {
     const red = await edsd.getRedemption(redemptionId);
     if (!same(red.holder, supplier.address) || red.amount !== redeemAmount) {
       throw new Error(`redemption #${redemptionId} is not the supplier's (another redemption was requested at the same time)`);
     }
+    redemptionFee = red.fee;
   }
-  line(`     redemption #${redemptionId} pending: ${usd(await edsd.pendingRedemptions())} USDvf held in escrow by the token contract`);
-  await send(`redeemer settles redemption #${redemptionId} (payout made off-chain → USDvf burned)`, edsd.connect(deployer).settleRedemption(redemptionId));
+  const feeRecipient = redemptionFee > 0n ? await edsd.redemptionFeeRecipient() : null;
+  line(`     redemption #${redemptionId} pending: ${usd(await edsd.pendingRedemptions())} USDvf held in escrow by the token contract; redemption fee ${usd(redemptionFee)} USDvf`);
+  await send(
+    `redeemer settles redemption #${redemptionId} (payout made off-chain → ${usd(redeemAmount - redemptionFee)} USDvf burned${redemptionFee > 0n ? `, ${usd(redemptionFee)} fee to the recipient` : ""})`,
+    edsd.connect(deployer).settleRedemption(redemptionId)
+  );
   await showBalances("supplier ", supplier.address);
   await showBalances("recipient", recipient);
 
@@ -1357,16 +1365,18 @@ async function runDemo(hre, deployment, options = {}) {
   line(`   ${"─".repeat(11)} ${"─".repeat(13)} ${"─".repeat(9)} ${"─".repeat(13)}`);
   line(`   ${"TOTAL".padEnd(11)} ${col(usd(sumGross), 13)} ${col(usd(sumFee), 9)} ${col(usd(sumNet), 13)}   USDvf`);
   line("");
-  const treasuryDelta = after.treasury - before.treasury;
+  // The redemption fee, if any, went to its recipient (the treasury when deployed with a rate).
+  const redemptionFeeToTreasury = redemptionFee > 0n && same(feeRecipient, treasury) ? redemptionFee : 0n;
+  const treasuryDelta = after.treasury - before.treasury - redemptionFeeToTreasury;
   const burnDelta = afterFees.burnReserve - before.burnReserve; // fees received, before the buyback took them out
   const supplyDelta = after.totalSupply - before.totalSupply;
   const edmBurnedDelta = after.edmBurned - before.edmBurned;
   line(`   supplier        ${col(usd(after.supplier.total), 13)} USDvf  (received net ${usd(sumNet)}, transferred ${usd(TRANSFER_AMOUNT)}, redeemed ${usd(redeemAmount)})`);
   line(`   recipient       ${col(usd(after.recipient), 13)} USDvf${edsdBridged ? `  (${usd(BRIDGE_OUT_AMOUNT)} bridged to L1EDSD, escrowed by the L2StandardBridge: ${usd(after.edsdEscrow)} USDvf in all)` : ""}`);
-  line(`   treasury        ${col(usd(after.treasury), 13)} USDvf  (+${usd(treasuryDelta)} in this run)`);
+  line(`   treasury        ${col(usd(after.treasury), 13)} USDvf  (+${usd(treasuryDelta)} fees of the order in this run${redemptionFeeToTreasury > 0n ? `, +${usd(redemptionFeeToTreasury)} redemption fee` : ""})`);
   line(`   burn reserve    ${col(usd(after.burnReserve), 13)} USDvf  (+${usd(burnDelta)} fees in this run, −${usd(feesToReserve)} taken out by buyback #${buybackId})`);
   line(`   off-ramp        ${col(usd(after.offRamp), 13)} USDvf  (the buyback's USDvf, to be redeemed off-chain)`);
-  line(`   total supply    ${col(usd(after.totalSupply), 13)} USDvf  (${supplyDelta >= 0n ? "+" : "-"}${usd(supplyDelta >= 0n ? supplyDelta : -supplyDelta)} in this run: minted ${usd(ORDER_TOTAL)}, burned ${usd(redeemAmount)})`);
+  line(`   total supply    ${col(usd(after.totalSupply), 13)} USDvf  (${supplyDelta >= 0n ? "+" : "-"}${usd(supplyDelta >= 0n ? supplyDelta : -supplyDelta)} in this run: minted ${usd(ORDER_TOTAL)}, burned ${usd(redeemAmount - redemptionFee)})`);
   line(`   total locked    ${col(usd(after.totalLocked), 13)} USDvf  (${usd(before.totalLocked)} before this run)`);
   line(`   EDM burned      ${col(ethers.formatUnits(after.edmBurned, 18), 13)} EDM   (+${ethers.formatUnits(edmBurnedDelta, 18)} in this run; ${ethers.formatUnits(after.edmSink, 18)} in the sink)`);
   line(`   producer        ${col(after.ettProducer, 13)} ETT   (minted ${after.ettMintedProducer}, consumed ${after.ettConsumedProducer}) and ${after.certificatesProducer} CLE certificate (#${cleTokenId})`);
@@ -1402,7 +1412,8 @@ async function runDemo(hre, deployment, options = {}) {
   assertThat(`supplier ends with 0 USDvf; the recipient gained the transfer${edsdBridged ? ` less the ${usd(BRIDGE_OUT_AMOUNT)} USDvf it bridged to L1` : ""}`,
     after.supplier.total === 0n && after.recipient - before.recipient === TRANSFER_AMOUNT - bridgedOut,
     `supplier ${after.supplier.total}, recipient +${after.recipient - before.recipient}`);
-  assertThat("total supply changed by minted − redeemed", supplyDelta === ORDER_TOTAL - redeemAmount, `${supplyDelta} vs ${ORDER_TOTAL - redeemAmount}`);
+  assertThat("total supply changed by minted − burned (redeemed − redemption fee)", supplyDelta === ORDER_TOTAL - (redeemAmount - redemptionFee),
+    `${supplyDelta} vs ${ORDER_TOTAL - (redeemAmount - redemptionFee)}`);
   assertThat("exactly 4 receipts were added", (await settlement.receiptCount()) - before.receiptCount === 4n);
   assertThat("exactly 6 PoV records were added (4 milestones + 1 meter window + 1 serial binding)", (await gate.recordCount()) - before.recordCount === 6n);
   assertThat("five rejected claims were recorded on-chain and moved nothing", rejected.length === 5 && rejected.every((r) => r.outcome !== "PASS"));
@@ -1526,7 +1537,10 @@ async function runDemo(hre, deployment, options = {}) {
       };
     }),
     totals: { gross: u(sumGross), fee: u(sumFee), net: u(sumNet) },
-    redemption: { redemptionId: redemptionId.toString(), amount: u(redeemAmount), payoutRef, transferredTo: recipient, transferred: u(TRANSFER_AMOUNT) },
+    redemption: {
+      redemptionId: redemptionId.toString(), amount: u(redeemAmount), fee: u(redemptionFee), burned: u(redeemAmount - redemptionFee),
+      payoutRef, transferredTo: recipient, transferred: u(TRANSFER_AMOUNT),
+    },
     rejected,
     protections,
     feeTerms: { fixedAtFunding: { rateBps: Number(fixedTerms.rateBps), cumulativeCapBps: Number(fixedTerms.cumulativeCapBps) } },

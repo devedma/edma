@@ -620,7 +620,7 @@ describe("EDSD", function () {
       const self = await edsd.getAddress();
       expect(await edsd.connect(supplier).requestRedemption.staticCall(U(200), id("PAYOUT1"))).to.equal(1n);
       const tx = edsd.connect(supplier).requestRedemption(U(200), id("PAYOUT1"));
-      await expect(tx).to.emit(edsd, "RedemptionRequested").withArgs(1, supplier.address, U(200), id("PAYOUT1"));
+      await expect(tx).to.emit(edsd, "RedemptionRequested").withArgs(1, supplier.address, U(200), 0, id("PAYOUT1")); // fee 0 by default (D-37)
       await expect(tx).to.emit(edsd, "Transfer").withArgs(supplier.address, self, U(200));
 
       expect(await edsd.balanceOf(supplier.address)).to.equal(U(1300));
@@ -673,7 +673,7 @@ describe("EDSD", function () {
       const self = await edsd.getAddress();
       await edsd.connect(supplier).requestRedemption(U(200), id("PAYOUT1"));
       const tx = edsd.connect(redeemer).settleRedemption(1);
-      await expect(tx).to.emit(edsd, "RedemptionSettled").withArgs(1, supplier.address, U(200));
+      await expect(tx).to.emit(edsd, "RedemptionSettled").withArgs(1, supplier.address, U(200), 0); // burned, fee 0
       await expect(tx).to.emit(edsd, "Transfer").withArgs(self, ZERO_ADDR, U(200));
 
       expect(await edsd.balanceOf(self)).to.equal(0n);

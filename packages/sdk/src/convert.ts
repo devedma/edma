@@ -109,7 +109,7 @@ export function toLock(r: any): Lock {
 }
 
 export function toRedemption(r: any): Redemption {
-  return { holder: r.holder, amount: r.amount, payoutRef: r.payoutRef, state: Number(r.state) };
+  return { holder: r.holder, amount: r.amount, payoutRef: r.payoutRef, state: Number(r.state), fee: r.fee };
 }
 
 export function toFeeConfig(r: any): FeeConfig {
