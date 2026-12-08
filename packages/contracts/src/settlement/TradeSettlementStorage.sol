@@ -22,6 +22,7 @@ abstract contract TradeSettlementStorage {
     uint256 internal constant _BPS = 10_000;
     uint256 internal constant _MAX_ALLOCATIONS = 16;
     uint256 internal constant _MAX_MARKET_MILESTONES = 64;
+    uint256 internal constant _MAX_MILESTONE_ENTRIES = 128;
     uint256 internal constant _MAX_ADVANCE_BPS = 5000;
     /// @dev The OP Stack predeploy range on L2 (L2StandardBridge, L2CrossDomainMessenger,
     ///      L2ToL1MessagePasser, fee vaults, …): 0x4200…0000 to 0x4200…07ff.

@@ -3,6 +3,7 @@
 // objects of types.ts: uint256 stays bigint; timestamps, enums and uint16/uint32 become number.
 
 import type {
+  Allocation,
   AttestorInfo,
   Buyback,
   CarbonIssue,
@@ -12,6 +13,8 @@ import type {
   LedgerConsumption,
   LedgerEntry,
   Lock,
+  MarketMilestone,
+  MarketOrder,
   MeterWindow,
   Milestone,
   Order,
@@ -84,6 +87,30 @@ export function toMilestone(r: any): Milestone {
     recordId: r.recordId,
     receiptId: r.receiptId,
   };
+}
+
+export function toMarketOrder(r: any): MarketOrder {
+  return {
+    clientOrg: r.clientOrg,
+    arbiterOrg: r.arbiterOrg,
+    maxAdvanceBps: Number(r.maxAdvanceBps),
+    transferFeeBps: Number(r.transferFeeBps),
+    transferFeeCapBps: Number(r.transferFeeCapBps),
+    transferFeesCharged: r.transferFeesCharged,
+  };
+}
+
+export function toMarketMilestone(r: any): MarketMilestone {
+  return {
+    independentOrg: r.independentOrg,
+    allocatedLive: r.allocatedLive,
+    allocationCount: Number(r.allocationCount),
+    transferFee: r.transferFee,
+  };
+}
+
+export function toAllocation(r: any, index: number): Allocation {
+  return { index, subSupplier: r.subSupplier, status: Number(r.status), amount: r.amount };
 }
 
 export function toReceipt(r: any): Receipt {

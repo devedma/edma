@@ -26,6 +26,10 @@ const CONTRACTS = [
   "L1EDSD",
   "L2EDM",
   "L1EDMBurnLedger",
+  // The market module of TradeSettlement (run by DELEGATECALL from it): its own errors
+  // (NotWholeCents of CentMath, OnlyDelegateCall) are not in TradeSettlement's ABI. Last in the
+  // list, so that an event or error both declare is attributed to TradeSettlement first.
+  "TradeSettlementMarket",
 ];
 
 /** The artifact's ABI as sorted human-readable fragments (constructor left out). */

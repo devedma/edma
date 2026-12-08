@@ -38,7 +38,8 @@ import {PoVTypes} from "../libraries/PoVTypes.sol";
 ///                               handed to the zero address (`DefaultAdminRequired`).
 ///           OPERATOR_ROLE       `createOrder`, `fundOrder`, `setFrozen`, `cancelMilestone`,
 ///                               `cancelOrder`; `createMarketOrder`, `fundMarketOrder`,
-///                               `allocate`, `acceptAllocation`, `revokeAllocation`.
+///                               `allocate`, `acceptAllocation`, `revokeAllocation`,
+///                               `amendMilestones`.
 ///                               Cannot release a tranche. (Default admin also:
 ///                               `setMaxAdvanceBps`, `setArbitrationSchema`.)
 ///           PAUSER_ROLE         `pause` (not `unpause`).
@@ -47,7 +48,7 @@ import {PoVTypes} from "../libraries/PoVTypes.sol";
 ///         Emergency pause (decision D-17). While paused `createOrder`, `fundOrder` and `settle` revert with
 ///         `EnforcedPause`; `cancelMilestone`, `cancelOrder` and `setFrozen` keep working so the
 ///         operator can unwind during an incident. Market orders: `createMarketOrder`,
-///         `fundMarketOrder`, `allocate` and `acceptAllocation` revert while paused;
+///         `fundMarketOrder`, `allocate`, `acceptAllocation` and `amendMilestones` revert while paused;
 ///         `revokeAllocation` keeps working (it reduces what will move).
 ///
 ///         Market orders (marketplace). Created with `createMarketOrder` (explicit whole-cent
@@ -65,10 +66,14 @@ import {PoVTypes} from "../libraries/PoVTypes.sol";
 ///         exactly the order's client organisation and the milestone's independent organisation
 ///         (or the client alone for an advance milestone), and that every ACCEPTED sub-supplier
 ///         can still receive USDvf; otherwise it returns a recorded rejection and no fact is spent.
+///         A frozen market milestone settles only on the arbiter path: one attestation of the
+///         order's arbiter organisation under `arbitrationSchemaId`. `amendMilestones` replaces
+///         every unsettled milestone of a funded market order in one transaction (term change);
+///         settled milestones are final.
 interface ITradeSettlement {
     enum OrderStatus { NONE, CREATED, FUNDED, COMPLETED, CANCELLED }
-    /// @dev REPLACED: reserved for milestones replaced by a term change of a market order; no
-    ///      function of this version sets it.
+    /// @dev REPLACED: a PENDING milestone of a market order replaced by `amendMilestones` (its
+    ///      lock reclaimed under the amendment reference); final, like SETTLED and CANCELLED.
     enum MilestoneStatus { NONE, PENDING, SETTLED, CANCELLED, REPLACED }
 
     /// @notice Status of a sub-supplier allocation. Stored: OFFERED, ACCEPTED, REVOKED. Reported
@@ -88,6 +93,22 @@ interface ITradeSettlement {
         uint256 amount;          // explicit, whole cents (multiple of 1e4 base units); Σ = totalValue
         bytes32 schemaId;        // active global schema with 2 required roles (1 for an advance)
         bytes32 independentOrg;  // PoV orgId of the independent party; 0 = advance (client only)
+    }
+
+    /// @notice One allocation of a milestone created by `amendMilestones` (created ACCEPTED).
+    struct AllocationInput {
+        address subSupplier;
+        uint256 amount;          // whole cents
+    }
+
+    /// @notice One new milestone of `amendMilestones`.
+    struct AmendedMilestoneInput {
+        bytes32 milestoneId;     // new, never used in this order
+        uint256 amount;          // absolute, whole cents
+        bytes32 schemaId;        // as for MarketMilestoneInput
+        bytes32 independentOrg;  // 0 = advance (client only)
+        bool frozen;             // created frozen (carries a dispute over to the new milestone)
+        AllocationInput[] allocations; // created ACCEPTED, consent recorded under amendRef
     }
 
     /// @notice The market part of an order (`getMarketOrder`).
@@ -200,6 +221,13 @@ interface ITradeSettlement {
     event AllocationPaid(bytes32 indexed orderId, bytes32 indexed milestoneId, uint8 index, address indexed subSupplier, uint256 gross, uint256 fee, uint256 net);
     /// @notice Emitted by `settle` for each allocation still OFFERED: the amount stays with the main supplier.
     event AllocationLapsed(bytes32 indexed orderId, bytes32 indexed milestoneId, uint8 index, address indexed subSupplier, uint256 amount);
+    /// @notice Emitted by `amendMilestones` after the replaced and the new milestones:
+    ///         `oldRemaining` = Σ amounts of the replaced (PENDING) milestones, `newRemaining` =
+    ///         Σ amounts of the new ones, `newTotalValue` = the order's total after the amendment.
+    event MilestonesAmended(bytes32 indexed orderId, bytes32 amendRef, bytes32 topUpRef, uint256 oldRemaining, uint256 newRemaining, uint256 newTotalValue);
+    /// @notice Emitted by `amendMilestones` for each replaced milestone (its lock was reclaimed
+    ///         with refundRef = `amendRef`; its live allocations are VOID).
+    event MilestoneReplaced(bytes32 indexed orderId, bytes32 indexed milestoneId, uint256 amount, bytes32 amendRef);
     event MaxAdvanceBpsSet(uint16 bps);
     event ArbitrationSchemaSet(bytes32 schemaId);
 
@@ -281,6 +309,19 @@ interface ITradeSettlement {
     error AllocationNotOffered(uint8 index, AllocationStatus status);
     error AllocationNotLive(uint8 index, AllocationStatus status);
     error RevokeReasonNotAllowed(uint8 index, RevokeReason reason);
+    /// @dev `createMarketOrder`: the arbiter organisation equals the client organisation, the
+    ///      supplier's organisation (when the supplier's address is an attestor of this
+    ///      application). The arbiter must be a separate organisation (an independent
+    ///      organisation equal to it reverts `ApproverOrgsNotDistinct`).
+    error ArbiterOrgNotDistinct(bytes32 arbiterOrg);
+    /// @dev `amendMilestones`: entries of the order (replaced ones included) would exceed
+    ///      MAX_MILESTONE_ENTRIES.
+    error TooManyMilestoneEntries(uint256 entries);
+    /// @dev `amendMilestones`: no replacement given, or no PENDING milestone to replace.
+    error NothingToAmend(bytes32 orderId);
+    /// @dev `amendMilestones`: the new milestones total more than the replaced ones and no
+    ///      top-up reference was given.
+    error TopUpRefRequired();
 
     // ─── Operator ───────────────────────────────────────────────────────────────
     /// @notice Create an order with its full schedule. Reverts unless: orderId unused and non-zero,
@@ -333,7 +374,9 @@ interface ITradeSettlement {
     ///         amount whole cents (`NotWholeCents`), every amount > 0 (`ZeroTranche`), Σ amounts ==
     ///         totalValue (`AmountsNotTotal`), 1..64 milestones (`InvalidMilestoneCount`). Plus:
     ///         clientOrg ≠ 0 (`ZeroOrg`); every independentOrg ≠ clientOrg and, when non-zero,
-    ///         ≠ arbiterOrg (`ApproverOrgsNotDistinct`); the schema's required roles and minimum
+    ///         ≠ arbiterOrg (`ApproverOrgsNotDistinct`); a non-zero arbiterOrg ≠ clientOrg and ≠
+    ///         the supplier's organisation when the supplier's address is an attestor of this
+    ///         application (`ArbiterOrgNotDistinct`); arbiterOrg 0 = no arbiter path; the schema's required roles and minimum
     ///         attestations are 2 when independentOrg ≠ 0 and 1 when it is 0
     ///         (`SchemaApproverMismatch`); Σ amounts of advance milestones (independentOrg == 0)
     ///         ≤ maxAdvanceBps × totalValue / 10000 (`AdvanceCapExceeded`; maxAdvanceBps is
@@ -382,6 +425,32 @@ interface ITradeSettlement {
     ///         returns to the main supplier's share. Operator; available while paused.
     function revokeAllocation(bytes32 orderId, bytes32 milestoneId, uint8 index, RevokeReason reason, bytes32 ref) external;
 
+    /// @notice Term change of a market order: replace EVERY PENDING milestone (frozen ones
+    ///         included) by `replacement` (≥ 1 entry, else `NothingToAmend`). Market order FUNDED
+    ///         (`NotMarketOrder`, `OrderNotFunded`); amendRef ≠ 0 (`ZeroReference`).
+    ///         Replaced milestones: status REPLACED, lock reclaimed with refundRef = amendRef,
+    ///         their allocations VOID (`MilestoneReplaced` each). SETTLED and CANCELLED milestones
+    ///         are not touched. New milestones: the checks of `createMarketOrder` for each entry
+    ///         (non-zero id never used in this order, `DuplicateMilestone`; amount > 0
+    ///         (`ZeroTranche`) and whole cents; active global schema of the right shape; approver
+    ///         organisations distinct), `weightBps` 0, `frozen` as given, a lock minted in the
+    ///         supplier's wallet with paymentRef = amendRef and the per-tranche fee cap of the fee
+    ///         router; each allocation created ACCEPTED (ref = amendRef) under the rules of
+    ///         `allocate` (allowed and receiving sub-supplier, no duplicate on the milestone,
+    ///         0 < amount ≤ type(uint88).max, whole cents, Σ ≤ amount − CentMath.fee(amount,
+    ///         release rate fixed at funding), at most 16). newRemaining = Σ new amounts,
+    ///         oldRemaining = Σ replaced amounts: newRemaining > oldRemaining requires
+    ///         topUpRef ≠ 0 (`TopUpRefRequired`; the client paid the difference); a decrease is
+    ///         refunded off-chain under amendRef. totalValue := totalValue − oldRemaining +
+    ///         newRemaining (≤ type(uint160).max). The advance cap of the order is checked again on
+    ///         the new total, over every milestone not REPLACED (`AdvanceCapExceeded`). Entries
+    ///         of the order, replaced ones included, ≤ MAX_MILESTONE_ENTRIES
+    ///         (`TooManyMilestoneEntries`); milestones not REPLACED ≤ MAX_MARKET_MILESTONES
+    ///         (`InvalidMilestoneCount`). Emits `MilestonesAmended` last. Operator; not while
+    ///         paused; reverts as a whole while EDSD is paused (it mints).
+    function amendMilestones(bytes32 orderId, AmendedMilestoneInput[] calldata replacement, bytes32 amendRef, bytes32 topUpRef)
+        external;
+
     // ─── Admin ──────────────────────────────────────────────────────────────────
     /// @notice Default admin: set the recipient of the treasury half of every fee. Reverts for
     ///         the zero address (ZeroAddress), and with InvalidRecipient for an address that could
@@ -403,9 +472,9 @@ interface ITradeSettlement {
     function setMaxAdvanceBps(uint16 bps) external;
 
     /// @notice Default admin: the schema of arbiter decisions on frozen market milestones. Must
-    ///         be an active global schema of this application with exactly one required role
-    ///         (`InvalidArbitrationSchema`); 0 disables. Stored only: no settlement path of this
-    ///         version reads it.
+    ///         be an active global schema of this application with exactly one required role and
+    ///         one attestation (`InvalidArbitrationSchema`); 0 disables the arbiter path for every
+    ///         order. Read by `settle` at settlement time (not snapshotted into orders).
     function setArbitrationSchema(bytes32 schemaId) external;
 
     /// @notice Stop `createOrder`, `fundOrder` and `settle`. PAUSER_ROLE only.
@@ -423,6 +492,13 @@ interface ITradeSettlement {
     ///      this order):
     ///        - the order is not FUNDED          → FAIL_PENDING_FUNDS, "E_ORDER_NOT_FUNDED"
     ///        - the milestone is frozen          → FAIL_REVOKED,       "E_MILESTONE_FROZEN"
+    ///          except on the arbiter path: a market milestone whose order names an arbiter
+    ///          organisation (≠ 0), while `arbitrationSchemaId` ≠ 0, with exactly one attestation
+    ///          whose organisation is that arbiter organisation. On that path the claim's schema
+    ///          is `arbitrationSchemaId` (not the milestone's schema), the approver check below is
+    ///          the arbiter check just made, and everything else (lock, sub-suppliers, gate,
+    ///          payout of the ACCEPTED allocations) is as for any market milestone. An arbiter
+    ///          attestation on a milestone that is not frozen fails the approver check.
     ///        - EDSD reports the milestone's lock RECLAIMED (burned by EDSD's admin with
     ///          `reclaimFor` while this contract had lost CONTROLLER_ROLE; the tranche no longer
     ///          exists)                          → FAIL_PENDING_FUNDS, "E_LOCK_RECLAIMED"
@@ -518,14 +594,16 @@ interface ITradeSettlement {
     function FEE_TRANSFER() external view returns (bytes32);
     /// @notice Most allocations per milestone, revoked ones included (16).
     function MAX_ALLOCATIONS_PER_MILESTONE() external view returns (uint256);
-    /// @notice Most milestones of a market order (64).
+    /// @notice Most milestones of a market order (64), not counting REPLACED ones.
     function MAX_MARKET_MILESTONES() external view returns (uint256);
+    /// @notice Most entries of a market order, REPLACED milestones included (128).
+    function MAX_MILESTONE_ENTRIES() external view returns (uint256);
     /// @notice Highest value `setMaxAdvanceBps` accepts (5000).
     function MAX_ADVANCE_BPS_LIMIT() external view returns (uint256);
     function maxAdvanceBps() external view returns (uint16);
     function arbitrationSchemaId() external view returns (bytes32);
     /// @notice The contract that holds the code of `createMarketOrder`, `allocate`,
-    ///         `acceptAllocation`, `revokeAllocation`, `setMaxAdvanceBps` and
+    ///         `acceptAllocation`, `revokeAllocation`, `amendMilestones`, `setMaxAdvanceBps` and
     ///         `setArbitrationSchema`, created by this contract's constructor
     ///         and run only by DELEGATECALL from this contract (same storage, same address).
     function marketModule() external view returns (address);

@@ -88,7 +88,7 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
       expect(new Date(d.deployedAt).getTime()).to.equal((await ethers.provider.getBlock(d.blockNumber)).timestamp * 1000);
       expect(Object.keys(d)).to.deep.equal([
         "chainId", "network", "deployer", "deployedAt", "blockNumber", "contracts", "accounts", "config", "roles",
-        "fees", "trade", "energy", "burn", "tokens", "closedLoop", "export", "bridge",
+        "fees", "trade", "market", "energy", "burn", "tokens", "closedLoop", "export", "bridge",
       ]);
       // the USDvf closed loop (D-30): closed by default, the two receiving addresses of the fees admitted
       expect(d.closedLoop).to.deep.equal({ transfersOpen: false, participants: [treasury.address, d.contracts.BurnReserve] });
@@ -583,6 +583,103 @@ describeWithScripts("deploy: script/lib/deploy.js", function () {
         [async (f) => f.feeRouter.beginDefaultAdminTransfer(f.signers[15].address), /FeeRouter\.pendingDefaultAdmin == none/],
         [async (f) => f.registry.transferNetworkAdmin(f.signers[15].address), /PoVRegistry\.pendingNetworkAdmin == none/],
         [async (f) => f.settlement.grantRole(await f.settlement.PAUSER_ROLE(), f.signers[0].address), /TradeSettlement: admin does not hold PAUSER_ROLE/],
+      ];
+      for (const [mutate, pattern] of cases) {
+        const f = await loadFixture(plainFixture);
+        await mutate(f);
+        await failing(f.deployment, pattern);
+      }
+    });
+  });
+
+  describe("market orders (TradeSettlement's market module, fee codes, fact type, schemas)", function () {
+    const failing = async (deployment, pattern) => {
+      await expect(lib.verifyWiring(hre, deployment, { log: quiet })).to.be.rejectedWith(pattern);
+    };
+
+    it("records and sets the market section: module, fees, MARKET_MILESTONE with three purposes and schemas, advance limit 3000, arbitration schema", async function () {
+      const f = await loadFixture(plainFixture);
+      const m = f.deployment.market;
+      const id = ethers.id;
+      expect(Object.keys(m)).to.deep.equal([
+        "module", "fees", "factTypes", "purposes", "roles", "schemas", "factPurposes", "maxAdvanceBps", "arbitrationSchemaId", "attestors",
+      ]);
+      expect(m.module).to.equal(await f.settlement.marketModule());
+      expect(await ethers.provider.getCode(m.module)).to.not.equal("0x");
+      expect(m.fees).to.deep.equal({ transfer: { rateBps: 100, cumulativeCapBps: 100 }, marketRelease: { rateBps: 0, cumulativeCapBps: 1 } });
+      expect(m.factTypes).to.deep.equal({ MARKET_MILESTONE: id("MARKET_MILESTONE") });
+      expect(m.purposes).to.deep.equal({ MILESTONE_RELEASE: id("MILESTONE_RELEASE"), ADVANCE: id("ADVANCE"), DISPUTE_RELEASE: id("DISPUTE_RELEASE") });
+      expect(m.roles).to.deep.equal({ CLIENT: id("CLIENT"), INDEPENDENT: id("INDEPENDENT"), ARBITER: id("ARBITER") });
+      expect(m.schemas).to.deep.equal({ MILESTONE: id("MARKET_MILESTONE_V1"), ADVANCE: id("MARKET_ADVANCE_V1"), DISPUTE: id("MARKET_DISPUTE_V1") });
+      expect(m.factPurposes.map((p) => `${p.factTypeName}/${p.purposeName}`)).to.deep.equal([
+        "MARKET_MILESTONE/MILESTONE_RELEASE", "MARKET_MILESTONE/ADVANCE", "MARKET_MILESTONE/DISPUTE_RELEASE",
+      ]);
+      expect([m.maxAdvanceBps, m.arbitrationSchemaId]).to.deep.equal([3000, id("MARKET_DISPUTE_V1")]);
+      // the chain
+      expect(await f.settlement.maxAdvanceBps()).to.equal(3000n);
+      expect(await f.settlement.arbitrationSchemaId()).to.equal(id("MARKET_DISPUTE_V1"));
+      expect(await f.registry.isFactTypeAllowed(m.factTypes.MARKET_MILESTONE, f.deployment.trade.appId)).to.equal(true);
+      for (const [name, roles, purpose] of [
+        ["MILESTONE", ["CLIENT", "INDEPENDENT"], "MILESTONE_RELEASE"], ["ADVANCE", ["CLIENT"], "ADVANCE"], ["DISPUTE", ["ARBITER"], "DISPUTE_RELEASE"],
+      ]) {
+        const sc = await f.registry.getSchema(f.deployment.trade.appId, m.schemas[name]);
+        expect([sc.active, sc.globalFact, Number(sc.minAttestations), Number(sc.maxAgeSeconds), sc.factType, sc.purpose], name)
+          .to.deep.equal([true, true, roles.length, 604800, m.factTypes.MARKET_MILESTONE, m.purposes[purpose]]);
+        expect([...sc.requiredRoles], name).to.deep.equal(roles.map((r) => m.roles[r]));
+      }
+      for (const [code, terms] of [[await f.settlement.FEE_TRANSFER(), m.fees.transfer], [await f.settlement.FEE_MARKET_RELEASE(), m.fees.marketRelease]]) {
+        const t = await f.feeRouter.feeTerms(ethers.ZeroHash, code);
+        expect([Number(t.rateBps), Number(t.cumulativeCapBps)]).to.deep.equal([terms.rateBps, terms.cumulativeCapBps]);
+      }
+      // demo approvers: client, inspector, arbiter; one organisation each; network-approved for MARKET_MILESTONE only
+      expect(m.attestors.map((a) => [a.role, a.organisation])).to.deep.equal([
+        ["CLIENT", "org:demo-market-client"], ["INDEPENDENT", "org:demo-market-inspector"], ["ARBITER", "org:demo-market-arbiter"],
+      ]);
+      for (const a of m.attestors) {
+        expect(await f.registry.hasRole(f.deployment.trade.appId, a.address, a.roleId)).to.equal(true);
+        expect(await f.registry.isFactTypeAttestor(m.factTypes.MARKET_MILESTONE, a.address)).to.equal(true);
+        expect(await f.registry.isFactTypeAttestor(common.FACT_TYPES.BILL_OF_LADING, a.address)).to.equal(false);
+      }
+      // a market order can be created and funded on this deployment as it stands
+      const op = f.signers[0];
+      const client = m.attestors[0].orgId;
+      const inspector = m.attestors[1].orgId;
+      const arbiter = m.attestors[2].orgId;
+      const lots = [
+        { milestoneId: id("lot-a"), amount: 3_000_000_000n, schemaId: m.schemas.ADVANCE, independentOrg: ethers.ZeroHash },
+        { milestoneId: id("lot-b"), amount: 7_000_000_000n, schemaId: m.schemas.MILESTONE, independentOrg: inspector },
+      ];
+      await f.edsd.admitParticipant(f.signers[11].address);
+      await f.settlement.connect(op).createMarketOrder(id("MKT-deploy"), f.signers[11].address, ethers.ZeroHash, 10_000_000_000n, client, arbiter, ethers.ZeroHash, lots);
+      await expect(f.settlement.connect(op).fundMarketOrder(id("MKT-deploy"), id("pay"), 0, 100)).to.emit(f.settlement, "TransferFeeTermsFixed");
+    });
+
+    it("verifyWiring fails when the file and the chain disagree, or the file has no market section", async function () {
+      const f = await loadFixture(plainFixture);
+      const edit = async (mutate, pattern) => {
+        const d = structuredClone(f.deployment);
+        mutate(d);
+        return failing(d, pattern);
+      };
+      await edit((d) => { delete d.market; }, /the deployment has a market section/);
+      await edit((d) => { delete d.market; }, /the deployment records the market fee terms/);
+      await edit((d) => { d.market.module = f.signers[15].address; }, /TradeSettlement\.marketModule == market\.module/);
+      await edit((d) => { d.market.fees.transfer.rateBps = 50; }, /FeeRouter: transfer fee \(TRANSFER_FEE\) terms are 50 bps/);
+      await edit((d) => { d.market.maxAdvanceBps = 2000; }, /TradeSettlement\.maxAdvanceBps == 2000/);
+      await edit((d) => { d.market.arbitrationSchemaId = ethers.ZeroHash; }, /TradeSettlement\.arbitrationSchemaId == market\.arbitrationSchemaId/);
+      await edit((d) => { d.market.schemas.DISPUTE = ethers.id("OTHER"); }, /the deployment lists the three market schemas/);
+      await edit((d) => { d.market.factPurposes.pop(); }, /every market schema's \(fact type, purpose\) is among the listed fact purposes/);
+      await edit((d) => { d.market.attestors[2].orgId = ethers.id("org:other"); }, /market attestor .* organisation/);
+    });
+
+    it("verifyWiring fails when the chain drifts: advance limit, arbitration schema, a market schema, the fee codes, an approval", async function () {
+      const cases = [
+        [async (f) => f.settlement.setMaxAdvanceBps(0), /TradeSettlement\.maxAdvanceBps == 3000/],
+        [async (f) => f.settlement.setArbitrationSchema(ethers.ZeroHash), /TradeSettlement\.arbitrationSchemaId == market\.arbitrationSchemaId/],
+        [async (f) => f.registry.deactivateSchema(common.APP_ID, common.MARKET_SCHEMA_IDS.ADVANCE), /schema MARKET_ADVANCE_V1 active/],
+        [async (f) => f.feeRouter.setGlobalFee(await f.settlement.FEE_MARKET_RELEASE(), 50, 150), /FeeRouter: market release fee \(MARKET_RELEASE_FEE\) terms are 0 bps/],
+        [async (f) => f.registry.setFactTypeApplication(common.MARKET_FACT_TYPES.MARKET_MILESTONE, common.APP_ID, false), /isFactTypeAllowed\(MARKET_MILESTONE, trade app\)/],
+        [async (f) => f.registry.setFactTypeAttestor(common.MARKET_FACT_TYPES.MARKET_MILESTONE, f.deployment.market.attestors[2].address, false), /market attestor .* is network-approved for MARKET_MILESTONE/],
       ];
       for (const [mutate, pattern] of cases) {
         const f = await loadFixture(plainFixture);

@@ -1,6 +1,8 @@
 # @edma/sdk
 
-TypeScript client (ethers v6) for the EDMA L2 contracts. Version 0.7.0 adds what an integrator
+TypeScript client (ethers v6) for the EDMA L2 contracts. Version 0.8.0 adds market orders of
+`TradeSettlement` (allocations to sub-suppliers, term changes, the arbiter path) with explicit gas
+limits; see [Market orders](#market-orders) and [Changes in 0.8.0](#changes-in-080). Version 0.7.0 adds what an integrator
 running it in production needs: transaction options and a wait policy for every write, OP Stack
 finality (`waitForFinality`), paginated log scans and an `EventIndexer` with reorganisation
 detection, and an installable tarball (`scripts/pack.sh`); nothing is removed, see
@@ -452,6 +454,46 @@ d.revokedBySupersession; // REVOKED only because a later record of the subject i
 await mirror.statusDetail(recordId, "finalized"); // or "safe", "pending", a number, a bigint, "0x…"
 ```
 
+## Market orders
+
+A market order (`createMarketOrder`) has explicit whole-cent milestone amounts, a client
+organisation, an optional arbiter organisation and, per milestone, the independent organisation
+that approves it with the client (zero hash: an advance milestone approved by the client alone).
+
+```js
+const op = new EdmaClient(addresses, operatorSigner);
+await op.createMarketOrder(orderId, supplier, corridorId, 1_000_000_000_000n, clientOrg, arbiterOrg, groupRef, [
+  { milestoneId: lot1, amount: 500_000_000_000n, schemaId: MARKET_MILESTONE_V1, independentOrg: inspectorOrg },
+  { milestoneId: lot2, amount: 500_000_000_000n, schemaId: MARKET_MILESTONE_V1, independentOrg: inspectorOrg2 },
+]);
+const codes = await op.marketFeeCodes();
+const release = await op.feeTerms(corridorId, codes.release);
+const transfer = await op.feeTerms(corridorId, codes.transfer);
+await op.fundMarketOrder(orderId, paymentRef, release.rateBps, transfer.rateBps); // FeeTermsMismatch if they changed
+const { index } = await op.allocate(orderId, lot1, subSupplier, 100_000_000_000n, false); // OFFERED
+await op.acceptAllocation(orderId, lot1, index, consentRef);                               // ACCEPTED
+console.log(await op.getAllocations(orderId, lot1)); // statuses: OFFERED, ACCEPTED, REVOKED; PAID, LAPSED, VOID derived
+```
+
+- **Approvals.** `settle` of a market milestone needs exactly one attestation of the client
+  organisation and one of the milestone's independent organisation (advance: the client alone),
+  checked before the gate (`E_APPROVER_MISMATCH`, no fact spent). Every ACCEPTED sub-supplier must
+  be able to receive USDvf (`E_SUBSUPPLIER_NOT_PARTICIPANT`). `simulateSettle` derives both.
+- **Arbiter path.** A frozen milestone settles with one attestation of the order's arbiter
+  organisation under `arbitrationSchemaId()`; `arbiterClaimFor` builds the claim the arbiter signs.
+  Without an arbiter on the order, or with no arbitration schema set, a frozen milestone is
+  rejected `E_MILESTONE_FROZEN`.
+- **Term changes.** `amendMilestones(orderId, replacement, amendRef, topUpRef?)` replaces every
+  PENDING milestone (status REPLACED, allocations VOID) with new ones (allocations ACCEPTED); an
+  increase needs `topUpRef`.
+- **Gas limits.** `createMarketOrder`, `fundMarketOrder`, `amendMilestones` and `cancelOrder` of a
+  market order are sent with `marketGasLimit(kind, counts)` (linear in the number of milestones,
+  capped at `MARKET_GAS_LIMIT_CAP` = 16,000,000), because node estimates overshoot the 2^24 gas
+  cap per transaction for large orders (64 lots: about 8.0 M used, about 24 M estimated). A client
+  made with `withTxOptions({ gasLimit })` sends its own limit instead.
+- **Errors.** The ABIs include `TradeSettlementMarket`, so `NotWholeCents` and `OnlyDelegateCall`
+  decode; every market error has an explanation in `ERROR_EXPLANATIONS`.
+
 ## The redemption fee of USDvf (D-37)
 
 The default admin of the `EDSD` contract can set a redemption fee of at most 1%
@@ -689,6 +731,23 @@ packages/sdk/scripts/build.sh
 `Abi.test.js` fails until this is done, naming the contract whose ABI moved.
 
 With a working `npm install` on the host, `npm run build` (`tsc`) and `npm run typecheck` do the same.
+
+## Changes in 0.8.0
+
+- Market orders: `createMarketOrder`, `fundMarketOrder`, `allocate` (returns the index),
+  `acceptAllocation`, `revokeAllocation`, `amendMilestones`, `setMaxAdvanceBps`,
+  `setArbitrationSchema`; reads `isMarketOrder`, `getMarketOrder`, `getMarketMilestone`,
+  `getAllocations`, `maxAdvanceBps`, `arbitrationSchemaId`, `marketModule`, `marketFeeCodes`,
+  `marketLimits`, `arbiterClaimFor`.
+- `marketGasLimit` and `MARKET_GAS_LIMIT_CAP`; `cancelOrder` sends an explicit gas limit for a
+  market order (an ordinary order still uses the node's estimate).
+- Types: `MilestoneStatus.REPLACED`, `AllocationStatus`, `RevokeReason`, `MarketMilestoneInput`,
+  `AmendedMilestoneInput`, `AllocationInput`, `MarketOrder`, `MarketMilestone`, `Allocation`,
+  `MarketLimits`.
+- `simulateSettle` derives `E_APPROVER_MISMATCH` and `E_SUBSUPPLIER_NOT_PARTICIPANT` and follows the
+  arbiter path; `REASONS` explains both codes.
+- ABIs regenerated; `TradeSettlementMarket` added (sixteen contracts); explanations for the market
+  errors.
 
 ## Changes in 0.7.0
 

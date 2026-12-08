@@ -8,6 +8,9 @@ exports.toSchema = toSchema;
 exports.toAttestorInfo = toAttestorInfo;
 exports.toOrder = toOrder;
 exports.toMilestone = toMilestone;
+exports.toMarketOrder = toMarketOrder;
+exports.toMarketMilestone = toMarketMilestone;
+exports.toAllocation = toAllocation;
 exports.toReceipt = toReceipt;
 exports.toLock = toLock;
 exports.toRedemption = toRedemption;
@@ -78,6 +81,27 @@ function toMilestone(r) {
         recordId: r.recordId,
         receiptId: r.receiptId,
     };
+}
+function toMarketOrder(r) {
+    return {
+        clientOrg: r.clientOrg,
+        arbiterOrg: r.arbiterOrg,
+        maxAdvanceBps: Number(r.maxAdvanceBps),
+        transferFeeBps: Number(r.transferFeeBps),
+        transferFeeCapBps: Number(r.transferFeeCapBps),
+        transferFeesCharged: r.transferFeesCharged,
+    };
+}
+function toMarketMilestone(r) {
+    return {
+        independentOrg: r.independentOrg,
+        allocatedLive: r.allocatedLive,
+        allocationCount: Number(r.allocationCount),
+        transferFee: r.transferFee,
+    };
+}
+function toAllocation(r, index) {
+    return { index, subSupplier: r.subSupplier, status: Number(r.status), amount: r.amount };
 }
 function toReceipt(r) {
     return {

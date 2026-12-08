@@ -532,7 +532,8 @@ describe("SDK EdmaClient: trade settlement, EDSD and fees", function () {
       e = await revertOf(() => asOperator.createOrder(ORDER, f.supplier.address, h.CORRIDOR, h.PO_TOTAL, h.standardMilestones()));
       expect(e.errorName).to.equal("OrderExists");
       expect(e.errorArgs).to.deep.equal({ orderId: ORDER });
-      expect(e.decoded.contracts).to.deep.equal(["TradeSettlement"]);
+      // (SDK 0.8.0: the market module declares OrderExists too, for createMarketOrder)
+      expect(e.decoded.contracts).to.deep.equal(["TradeSettlement", "TradeSettlementMarket"]);
     });
 
     it("settle: unknown order, unknown milestone, already settled, cancelled order", async function () {
@@ -1066,7 +1067,8 @@ describe("SDK EdmaClient: trade settlement, EDSD and fees", function () {
       },
     };
     // E_WINDOW_ALREADY_MINTED belongs to the energy application: test/sdk/Energy.test.js.
-    const ELSEWHERE = ["E_WINDOW_ALREADY_MINTED"];
+    // E_APPROVER_MISMATCH and E_SUBSUPPLIER_NOT_PARTICIPANT (market orders): test/sdk/Market.test.js
+    const ELSEWHERE = ["E_WINDOW_ALREADY_MINTED", "E_APPROVER_MISMATCH", "E_SUBSUPPLIER_NOT_PARTICIPANT"];
 
     it("every reason code the contracts can emit has a scenario here (or in the energy tests)", function () {
       const codes = Object.keys(sdk.REASONS).filter((c) => c !== "PASS");

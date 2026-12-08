@@ -1,6 +1,6 @@
 # EDMA L2 · Referința contractelor
 
-Cum funcționează fiecare contract și fiecare funcție din EDMA L2. Documentul e scris direct din codul sursă (`packages/contracts/src`, ramura `pov-core`, 2 decembrie 2026; actualizat pe 3 decembrie 2026 cu decizia D-31 și pe 8 decembrie 2026 cu taxa de răscumpărare a USDvf, decizia D-37) și se citește împreună cu specificația (`EDMA_L2_Specification.md`), unde sunt deciziile și limitele cunoscute.
+Cum funcționează fiecare contract și fiecare funcție din EDMA L2. Documentul e scris direct din codul sursă (`packages/contracts/src`, ramura `pov-core`, 2 decembrie 2026; actualizat pe 3 decembrie 2026 cu decizia D-31, pe 8 decembrie 2026 cu taxa de răscumpărare a USDvf, decizia D-37, și tot pe 8 decembrie 2026 cu comenzile de piață din `TradeSettlement`, deciziile D-32–D-36 și D-38–D-43) și se citește împreună cu specificația (`EDMA_L2_Specification.md`), unde sunt deciziile și limitele cunoscute.
 
 **Cum e organizat**
 
@@ -12,7 +12,7 @@ Fiecare parte se încheie cu fluxuri de la un capăt la altul.
 
 **Convenții.** Tokenul de decontare se numește public „USD Verified", simbol USDvf; în cod, contractul lui se numește încă `EDSD`. Numele de funcții, erori, evenimente și roluri apar exact ca în cod.
 
-**Stare.** Contractele sunt construite și testate local (1767 de teste) și au trecut prin trei review-uri interne. Nu au audit extern și nu sunt instalate pe o rețea publică. Circuitul închis al USDvf (decizia D-30, 2 decembrie 2026) a fost adăugat după aceste review-uri și nu a fost revizuit de ele; testele lui sunt în `test/settlement/EDSDClosedLoop.test.js`.
+**Stare.** Contractele sunt construite și testate local (1767 de teste) și au trecut prin trei review-uri interne. Nu au audit extern și nu sunt instalate pe o rețea publică. Circuitul închis al USDvf (decizia D-30, 2 decembrie 2026) a fost adăugat după aceste review-uri și nu a fost revizuit de ele; testele lui sunt în `test/settlement/EDSDClosedLoop.test.js`. Comenzile de piață (alocări către subfurnizori, aprobări legate de organizații, calea arbitrului, modificarea termenilor) au fost adăugate și ele după aceste review-uri și nu au fost revizuite de ele; au rulat doar în rețeaua Hardhat din proces, nu pe vreun lanț (suita completă cu ele: 2.115 trec, 4 în așteptare, 11 eșuate la rularea completă din 9 decembrie 2026; nouă eșecuri au fost corectate și fișierele lor rulate din nou fără eroare, celelalte două sunt depășiri de timp a două teste de proprietăți din `test/export/PoVExportReview.test.js`, cod neatins de această lucrare, sub încărcarea mașinii).
 
 ---
 
@@ -878,6 +878,7 @@ Această parte descrie contractele prin care trec banii în EDMA L2.
 4. **Răscumpărare și ardere EDM.** Periodic, un operator scoate USDvf din `BurnReserve`, cumpără EDM pe piață (în afara lanțului), aduce EDM pe L2 și îl distruge prin `BurnReserve.closeBuyback`. Contractul înregistrează câți USDvf a acoperit arderea. Se oprește după 400 de milioane EDM arse.
 5. **Anulare și răscumpărare USDvf.** O etapă neplătită poate fi anulată: USDvf blocați se ard, iar rambursarea către cumpărător se face în afara lanțului. Un deținător de USDvf liberi îi poate răscumpăra 1:1 de la EDMA: tokenii intră în escrow, iar după plata în afara lanțului sunt arși.
 6. **Punți spre Ethereum.** După deschiderea transferurilor (vezi „Circuitul închis" mai jos), USDvf liberi pot trece pe Ethereum prin puntea standard OP Stack (`L2StandardBridge` / `L1StandardBridge`). Pe Ethereum ei există ca `L1EDSD`. **La lansare USDvf nu pot trece pe Ethereum, iar `L1EDSD` nu se instalează.** EDM este nativ pe Ethereum și există pe L2 ca `L2EDM`. Numărul de EDM arși pe L2 este raportat pe Ethereum prin mesagerul rollup-ului (`L2CrossDomainMessenger` → `L1CrossDomainMessenger`) în contractul `L1EDMBurnLedger`.
+7. **Comenzi de piață (marketplace).** O comandă de piață are sume explicite pe etape, în cenți întregi, o organizație a clientului, opțional o organizație arbitru, iar pe fiecare etapă o organizație independentă (sau niciuna, pentru o etapă de avans). Furnizorul principal poate aloca părți din tranșa unei etape unor subfurnizori; la decontare, același `release` plătește taxele, fiecare alocare acceptată (minus taxa de transfer) și lasă restul furnizorului principal. Detaliile sunt la `TradeSettlement`.
 
 **Circuitul închis la lansare (decizia D-30, 2 decembrie 2026).** USDvf se păstrează, dar la lansare este **doar intern**: se creează și se folosește numai în tranzacțiile sistemului și nu se deschide către exterior până nu decide proprietarul. Motivul: niciun token în dolari transferabil nu e oferit publicului înainte de o autorizare juridică, iar suprafața de audit și de risc e mai mică. Concret, contractul `EDSD` se instalează **închis** (`transfersOpen() == false`): USDvf pot fi **primiți** doar de participanții admiși de administratorul principal (multisig-ul); expeditorul nu e verificat niciodată; ieșirea pentru oricine deține USDvf este răscumpărarea. Administratorul poate deschide transferurile o singură dată și definitiv (`openTransfers`). `TradeSettlement`, `FeeRouter` și `BurnReserve` nu s-au schimbat; ele întâlnesc regula prin erorile tokenului. Detaliile sunt la `EDSD`, iar efectele la fiecare contract.
 
@@ -1157,19 +1158,24 @@ Nu există un rol separat pentru participanți: admiterea se face la înrolarea 
 
 **La ce folosește.** Este escrow-ul pe etape pentru comenzile de cumpărare. O comandă are un furnizor, o valoare totală în USDvf, un „coridor" (folosit pentru taxe) și un program fix de 1–32 de etape, fiecare cu o pondere și o schemă PoV. La finanțare se emit toate tranșele ca USDvf blocați în portofelul furnizorului. Fiecare tranșă se eliberează într-o singură tranzacție, `settle`, doar dacă poarta PoV spune PASS pentru acea etapă. Nimeni (nici operatorul, nici administratorul) nu poate elibera o tranșă altfel.
 
+**Comenzi de piață (marketplace, deciziile D-32–D-36 și D-38–D-43, 8 decembrie 2026).** Pe lângă comenzile obișnuite, contractul ține **comenzi de piață** (`isMarketOrder`): sume explicite pe etape, în cenți întregi (1–64 de etape); o organizație a clientului (`clientOrg`) și, opțional, o organizație arbitru (`arbiterOrg`); pe fiecare etapă o organizație independentă (`independentOrg`), sau zero pentru o etapă de avans aprobată doar de client; până la 16 alocări pe etapă către subfurnizori, plătite din lock-ul etapei la decontare; calea arbitrului pentru o etapă înghețată; înlocuirea etapelor nedecontate (`amendMilestones`). Comenzile obișnuite nu au nimic din acestea și se comportă exact ca înainte. Funcțiile noi sunt descrise mai jos, după `settle`.
+
+**Fișiere și modul.** Starea contractului s-a mutat în `src/settlement/TradeSettlementStorage.sol` (contract abstract moștenit primul, deci numerele sloturilor s-au schimbat; fostele variabile publice `treasury`, `burnReserve`, `receiptCount`, `orderCount` sunt acum funcții explicite, cu același ABI). Codul funcțiilor `createMarketOrder`, `allocate`, `acceptAllocation`, `revokeAllocation`, `amendMilestones`, `setMaxAdvanceBps` și `setArbitrationSchema` este în modulul `src/settlement/TradeSettlementMarket.sol`, creat de constructorul `TradeSettlement` (CREATE, argumente `(edsd, registry, appId)`; adresa: `marketModule()`, imutabilă). `TradeSettlement` verifică rolul, pauza și reintrarea, apoi rulează codul modulului prin DELEGATECALL: același stocaj, aceeași adresă, deci față de `EDSD` apelantul rămâne `TradeSettlement`. Apelat direct, modulul refuză orice cu `OnlyDelegateCall()`; nu ține bani și nu are niciun rol. Mărimi: `TradeSettlement` 22.082 de octeți (buget 22.500, limita EIP-170 24.576), `TradeSettlementMarket` 10.475, codul de inițializare al `TradeSettlement` 34.571 (limita 49.152).
+
 **Cum se leagă de restul.**
 - Apelează `EDSD` (`mintLocked`, `release`, `reclaim`, `getLock`); are nevoie de `CONTROLLER_ROLE` pe `EDSD`.
 - Apelează `PoVGate.verify` (verificarea dovezii) și `PoVGate.getRecord` (la reconstruirea chitanței); apelează `PoVRegistry.getSchema` la crearea comenzii.
-- Apelează `FeeRouter` (`FEE_MILESTONE` la instalare, `feeTerms` și `trancheCap` la finanțare, `computeFee` la decontare).
-- Trimite taxele (prin `EDSD.release`) la `treasury` și la `burnReserve` (contractul `BurnReserve`).
-- Este apelat de operatorul EDMA (creare, finanțare, înghețare, anulare) și de oricine pentru `settle`.
+- Apelează `FeeRouter` (`FEE_MILESTONE` la instalare, `feeTerms` și `trancheCap` la finanțare, `computeFee` la decontare). Pentru comenzile de piață citește termenii sub codurile `MARKET_RELEASE_FEE` și `TRANSFER_FEE` și calculează singur sumele, în cenți întregi (biblioteca `CentMath`), fără `computeFee`.
+- Pentru comenzile de piață apelează și `PoVRegistry.getAttestor(appId, atestator)` (organizația fiecărui atestator, la decontare și la crearea comenzii) și `EDSD.isParticipant` / `EDSD.transfersOpen` (dacă un subfurnizor poate primi).
+- Trimite taxele (prin `EDSD.release`) la `treasury` și la `burnReserve` (contractul `BurnReserve`); la o etapă de piață, în același apel, și plățile către subfurnizori.
+- Este apelat de operatorul EDMA (creare, finanțare, înghețare, anulare; alocări și modificări pentru comenzile de piață) și de oricine pentru `settle`.
 
 **Roluri și cine le deține.**
 
 | Rol | Ce poate face | Ce NU poate face |
 |---|---|---|
-| `DEFAULT_ADMIN_ROLE` (multisig) | Acordă/retrage `OPERATOR_ROLE` și `PAUSER_ROLE`; `setTreasury`; `setBurnReserve`; `unpause` | Nu poate elibera tranșe, nu poate schimba o comandă, nu poate schimba poarta, tokenul sau routerul de taxe |
-| `OPERATOR_ROLE` (operatorul EDMA) | `createOrder`, `fundOrder`, `setFrozen`, `cancelMilestone`, `cancelOrder` | Nu poate elibera o tranșă; nu poate lua înapoi USDvf eliberați; nu poate modifica programul unei comenzi |
+| `DEFAULT_ADMIN_ROLE` (multisig) | Acordă/retrage `OPERATOR_ROLE` și `PAUSER_ROLE`; `setTreasury`; `setBurnReserve`; `unpause`; `setMaxAdvanceBps`; `setArbitrationSchema` | Nu poate elibera tranșe, nu poate schimba o comandă, nu poate schimba poarta, tokenul sau routerul de taxe |
+| `OPERATOR_ROLE` (operatorul EDMA) | `createOrder`, `fundOrder`, `setFrozen`, `cancelMilestone`, `cancelOrder`; `createMarketOrder`, `fundMarketOrder`, `allocate`, `acceptAllocation`, `revokeAllocation`, `amendMilestones` | Nu poate elibera o tranșă; nu poate plăti un subfurnizor în afara lui `settle`; nu poate lua înapoi USDvf eliberați; nu poate modifica programul unei comenzi obișnuite; la o comandă de piață nu poate atinge etapele decontate |
 | `PAUSER_ROLE` (guardian) | `pause` | Nu poate relua |
 | Oricine | `settle` | Nu alege aplicația, subiectul sau schema; furnizează doar cele două hash-uri și atestările |
 
@@ -1180,8 +1186,9 @@ Constructorul acordă doar rolul de administrator. Aplică celor doi destinatari
 - Modificabile de administrator: `treasury`, `burnReserve`.
 - Contoare: `orderCount`, `receiptCount`.
 - Pentru fiecare comandă: furnizor, stare (`NONE`, `CREATED`, `FUNDED`, `COMPLETED`, `CANCELLED`), număr de etape, etape încă deschise, etape decontate, coridor, valoare totală, taxe încasate până acum, referința plății, iar după finanțare rata taxei și plafonul cumulat (fixate).
-- Pentru fiecare etapă: pondere, schemă, stare (`NONE`, `PENDING`, `SETTLED`, `CANCELLED`), înghețată sau nu, suma tranșei, plafonul taxei pe tranșă (fixat la finanțare), iar după decontare: id-ul înregistrării PoV, id-ul chitanței, taxa, partea trezoreriei, momentul.
+- Pentru fiecare etapă: pondere, schemă, stare (`NONE`, `PENDING`, `SETTLED`, `CANCELLED`, `REPLACED`), înghețată sau nu, suma tranșei, plafonul taxei pe tranșă (fixat la finanțare), iar după decontare: id-ul înregistrării PoV, id-ul chitanței, taxa, partea trezoreriei, momentul. `REPLACED` apare doar la comenzile de piață (înlocuită de `amendMilestones`) și e finală, ca `SETTLED` și `CANCELLED`.
 - Lista id-urilor de etape ale fiecărei comenzi și un indicator de la fiecare chitanță la comanda și etapa ei.
+- Comenzi de piață: indicatorul `market` (octetul liber din primul slot al comenzii, deci o decontare obișnuită nu citește niciun slot în plus); pe comandă `MarketOrderData` (3 sloturi: `clientOrg`, `arbiterOrg`, `maxAdvanceBps` copiat la creare, `transferFeeBps` și `transferFeeCapBps` fixate la finanțare, `transferFeesCharged`); pe etapă `MarketMilestoneData` (3 sloturi: `independentOrg`, `allocatedLive`, `allocationCount`, `transferFee`); pe etapă `AllocationData[16]` (câte un slot: adresa subfurnizorului, starea, suma `uint88`). Parametri globali: `_maxAdvanceBps`, `_arbitrationSchemaId`. `milestoneCount` al comenzii numără toate intrările, inclusiv cele `REPLACED`; `openCount` pe cele `PENDING`.
 
 ### Funcții care schimbă starea
 
@@ -1204,7 +1211,7 @@ Constructorul acordă doar rolul de administrator. Aplică celor doi destinatari
   2. Citește de la `FeeRouter` termenii de taxă în vigoare acum pentru coridorul comenzii (rată și plafon cumulat).
   3. Trece comanda în `FUNDED`, salvează `paymentRef` și termenii de taxă.
   4. Pentru fiecare etapă: citește plafonul pe tranșă (`trancheCap`) și îl salvează; apoi cere `EDSD.mintLocked(furnizor, subjectOf(orderId, milestoneId), tranșă, paymentRef)`.
-- **Când refuză (erori):** `AccessControlUnauthorizedAccount`; `EnforcedPause`; `OrderNotFound`; `OrderNotCreated`; `ZeroReference`; `FeeCodeNotActive` (din router); orice eroare a `EDSD` (de exemplu pauză, lipsa `CONTROLLER_ROLE`, `RecipientNotParticipant(furnizor)` cât timp USDvf e închis și furnizorul nu e admis).
+- **Când refuză (erori):** `AccessControlUnauthorizedAccount`; `EnforcedPause`; `OrderNotFound`; `UseFundMarketOrder` (comandă de piață: se finanțează cu `fundMarketOrder`); `OrderNotCreated`; `ZeroReference`; `FeeCodeNotActive` (din router); orice eroare a `EDSD` (de exemplu pauză, lipsa `CONTROLLER_ROLE`, `RecipientNotParticipant(furnizor)` cât timp USDvf e închis și furnizorul nu e admis).
 - **Ce evenimente emite:** `OrderFunded(orderId, totalValue, paymentRef)`; `OrderFeeTermsFixed(orderId, rateBps, cumulativeCapBps)`; plus, din `EDSD`, câte un `LockedMint` și `Transfer` pe etapă.
 - **De reținut:** Cât timp USDvf e închis (D-30), furnizorul trebuie admis de administratorul `EDSD` **înainte** de finanțare; altfel totul se anulează și nu se emite nimic. Comanda rămâne `CREATED`: se finanțează după admitere sau operatorul o anulează. Finanțarea e integrală, într-un singur pas (D-9); nu există finanțare parțială. Termenii de taxă sunt **înghețați** aici: o schimbare ulterioară în `FeeRouter` nu atinge comanda. Faptul că banii cumpărătorului au sosit este declarația operatorului.
 
@@ -1224,7 +1231,7 @@ Constructorul acordă doar rolul de administrator. Aplică celor doi destinatari
   4. Citește starea lock-ului în `EDSD`: dacă e deja `RECLAIMED` (ars de administrator cu `reclaimFor`), nu mai arde nimic; altfel cere `EDSD.reclaim(lockId, refundRef)`.
 - **Când refuză (erori):** `AccessControlUnauthorizedAccount`; `OrderNotFound`; `MilestoneNotFound`; `OrderNotFunded`; `MilestoneNotPending`; `ZeroReference`; erorile `EDSD` (de exemplu `LockNotLocked`, lipsa rolului).
 - **Ce evenimente emite:** `MilestoneCancelled(orderId, milestoneId, amount, refundRef)`; eventual `OrderCompleted(orderId)` sau `OrderCancelled(orderId, refundRef)`; din `EDSD`, `Reclaimed` și `Transfer` (dacă s-a ars).
-- **De reținut:** USDvf blocați ai etapei sunt arși; rambursarea se face în afara lanțului. O etapă înghețată poate fi anulată.
+- **De reținut:** USDvf blocați ai etapei sunt arși; rambursarea se face în afara lanțului. O etapă înghețată poate fi anulată. La o comandă de piață se arde tot lock-ul, inclusiv părțile alocate; alocările `OFFERED` și `ACCEPTED` ale etapei apar apoi `VOID` în `getAllocations` (fără eveniment propriu).
 
 #### `cancelOrder(orderId, refundRef)`
 - **Cine o poate apela:** `OPERATOR_ROLE`. **Funcționează și în pauză.**
@@ -1234,7 +1241,7 @@ Constructorul acordă doar rolul de administrator. Aplică celor doi destinatari
   3. Dacă era `FUNDED`: cere `refundRef` nenul; pune etapele deschise la zero; pentru fiecare etapă `PENDING`, o marchează `CANCELLED` și arde lock-ul (sau îl sare dacă `EDSD` îl raportează deja `RECLAIMED`).
 - **Când refuză (erori):** `AccessControlUnauthorizedAccount`; `OrderNotFound`; `OrderNotOpen`; `ZeroReference` (doar pentru o comandă finanțată); erorile `EDSD`.
 - **Ce evenimente emite:** pentru o comandă finanțată, câte un `MilestoneCancelled` pe etapă anulată; la final `OrderCancelled(orderId, refundRef)`.
-- **De reținut:** Etapele deja decontate rămân decontate; comanda ajunge totuși `CANCELLED`, chiar dacă unele etape au fost plătite. Pentru o comandă doar creată, `refundRef` poate fi zero.
+- **De reținut:** Etapele deja decontate rămân decontate; comanda ajunge totuși `CANCELLED`, chiar dacă unele etape au fost plătite. Pentru o comandă doar creată, `refundRef` poate fi zero. La o comandă de piață bucla trece prin toate intrările (până la 128, cele `REPLACED` sunt sărite); costul crește cu numărul de etape, de aceea SDK-ul trimite apelul cu o limită de gaz explicită (vezi `createMarketOrder`).
 
 #### `setTreasury(treasury)` / `setBurnReserve(burnReserve)`
 - **Cine o poate apela:** `DEFAULT_ADMIN_ROLE`.
@@ -1245,28 +1252,104 @@ Constructorul acordă doar rolul de administrator. Aplică celor doi destinatari
 
 #### `pause()` / `unpause()`
 - **Cine o poate apela:** `pause` — `PAUSER_ROLE`; `unpause` — `DEFAULT_ADMIN_ROLE`.
-- **Ce face:** în pauză eșuează `createOrder`, `fundOrder` și `settle` (cu `EnforcedPause`). Rămân posibile `cancelMilestone`, `cancelOrder`, `setFrozen`, setările administratorului, rolurile, citirile.
+- **Ce face:** în pauză eșuează `createOrder`, `fundOrder` și `settle` (cu `EnforcedPause`), iar pentru comenzile de piață `createMarketOrder`, `fundMarketOrder`, `allocate`, `acceptAllocation` și `amendMilestones`. Rămân posibile `cancelMilestone`, `cancelOrder`, `setFrozen`, `revokeAllocation` (reduce ce se va mișca), setările administratorului (inclusiv `setMaxAdvanceBps`, `setArbitrationSchema`), rolurile, citirile.
 - **Când refuză (erori):** `AccessControlUnauthorizedAccount`; `EnforcedPause`; `ExpectedPause`.
 - **Ce evenimente emite:** `Paused` / `Unpaused`.
 
 #### `settle(orderId, milestoneId, povHash, factHash, attestations[])` → `(settled, outcome, receiptId)`
 - **Cine o poate apela:** oricine; doar fără pauză; protejată împotriva reintrării.
 - **Ce face, pas cu pas:**
-  1. Comanda și etapa trebuie să existe; comanda nu poate fi `CANCELLED`; etapa trebuie să fie `PENDING` (altfel eroare).
+  1. Comanda și etapa trebuie să existe; comanda nu poate fi `CANCELLED`; etapa trebuie să fie `PENDING` (altfel eroare; o etapă `REPLACED` dă tot `MilestoneNotPending`).
   2. **Respingeri fără eroare** (întoarce `settled = false` și emite `SettlementRejected`, etapa rămâne `PENDING`), în această ordine:
      - comanda nu e `FUNDED` → `FAIL_PENDING_FUNDS`, `E_ORDER_NOT_FUNDED`;
-     - etapa e înghețată → `FAIL_REVOKED`, `E_MILESTONE_FROZEN`;
-     - `EDSD` raportează lock-ul `RECLAIMED` → `FAIL_PENDING_FUNDS`, `E_LOCK_RECLAIMED`.
-     Aceste trei verificări se fac înainte de poartă, deci dovada nu se consumă.
-  3. Construiește singur cererea PoV: `appId` propriu, `subject = subjectOf(orderId, milestoneId)`, schema etapei, plus cele două hash-uri primite. Cere `PoVGate.verify`.
+     - etapa e înghețată și nu e pe calea arbitrului (vezi mai jos) → `FAIL_REVOKED`, `E_MILESTONE_FROZEN`;
+     - `EDSD` raportează lock-ul `RECLAIMED` → `FAIL_PENDING_FUNDS`, `E_LOCK_RECLAIMED`;
+     - comandă de piață, etapă neînghețată: organizațiile atestatorilor (citite cu `PoVRegistry.getAttestor(appId, atestator).orgId`) nu sunt exact organizația clientului și organizația independentă a etapei, câte o atestare fiecare, în orice ordine (la o etapă de avans: exact o atestare, a clientului) → `FAIL_SIG`, `E_APPROVER_MISMATCH`. Un atestator necunoscut are organizația 0, care nu se potrivește cu nimic; atestarea arbitrului pe o etapă neînghețată ajunge tot aici;
+     - comandă de piață: un subfurnizor cu alocare `ACCEPTED` nu poate primi USDvf (nu e participant cât timp USDvf e închis) → `FAIL_PENDING_FUNDS`, `E_SUBSUPPLIER_NOT_PARTICIPANT`.
+     Toate aceste verificări se fac înainte de poartă, deci dovada nu se consumă și niciun contor de atestator nu se mișcă.
+     **Calea arbitrului** (doar comenzi de piață, decizia D-41): o etapă înghețată trece mai departe numai dacă `arbiterOrg` al comenzii e nenul, `arbitrationSchemaId` e nenul și apelul are exact o atestare, a cărei organizație e `arbiterOrg`. Atunci cererea se construiește sub `arbitrationSchemaId` (nu sub schema etapei), iar verificarea arbitrului ține locul verificării client/independent; restul (lock recuperat, subfurnizori, poartă, plata alocărilor `ACCEPTED`) e neschimbat. Indicatorul `frozen` rămâne setat după o decontare pe această cale. Comenzile obișnuite nu au calea arbitrului.
+  3. Construiește singur cererea PoV: `appId` propriu, `subject = subjectOf(orderId, milestoneId)`, schema etapei (pe calea arbitrului, `arbitrationSchemaId`), plus cele două hash-uri primite. Cere `PoVGate.verify`.
   4. Dacă rezultatul nu e PASS → întoarce `false` cu rezultatul și motivul porții, emite `SettlementRejected`.
   5. Dacă e PASS dar fără id de înregistrare → eroare `GatePassWithoutRecord`.
   6. Calculează taxa cu `FeeRouter.computeFee`, pe termenii fixați la finanțare (tranșa, rata comenzii, plafonul tranșei, plafonul cumulat, totalul comenzii, taxele deja încasate). Verifică taxa ≤ tranșă și împărțirea corectă.
   7. Scrie toată starea proprie: id chitanță = `keccak256(chainid, adresa contractului, orderId, milestoneId, receiptCount+1)`; etapa `SETTLED` cu înregistrarea, chitanța, taxa, partea trezoreriei, momentul; indicatorul chitanței; taxele încasate ale comenzii; contoarele; comanda `COMPLETED` dacă nu mai e nicio etapă deschisă.
   8. Abia apoi cere `EDSD.release(lock, [treasury, burnReserve], [parteTrezorerie, parteArdere])` și verifică net-ul primit.
+
+  **La o etapă de piață** pașii 6 și 8 diferă: (6) taxa de eliberare este `CentMath.fee(tranșă, rata fixată la finanțare)` (rotunjită în sus de la jumătate de cent), limitată de ce mai permite plafonul cumulat al comenzii și de plafonul tranșei, ambele rotunjite în jos la cent, și împărțită cu `CentMath.split`; pentru fiecare alocare `ACCEPTED`, în ordinea indicilor, taxa de transfer este `min(CentMath.fee(sumă, transferFeeBps), ce mai permite plafonul cumulat de transfer, rotunjit în jos la cent)`, fără plafon pe tranșă, împărțită tot cu `CentMath.split` (jumătate din cenți, rotunjit în jos, la rezerva de ardere; restul, deci și un cent impar, la trezorerie); taxele de transfer se scriu pe etapă (`transferFee`) și pe comandă (`transferFeesCharged`); (8) un singur `EDSD.release` cu destinatarii `[treasury, burnReserve, fiecare subfurnizor ACCEPTED]`: trezoreria și rezerva primesc partea lor din taxa de eliberare plus părțile din taxele de transfer, fiecare subfurnizor alocarea minus taxa de transfer, iar furnizorului principal îi rămâne liber `tranșă − taxa de eliberare − Σ alocări ACCEPTED` (verificat cu `ReleaseMismatch`). Alocările încă `OFFERED` expiră (`AllocationLapsed`), suma lor rămâne la furnizorul principal.
 - **Când refuză (erori):** `EnforcedPause`; `OrderNotFound`; `MilestoneNotFound`; `OrderIsCancelled`; `MilestoneNotPending`; erorile porții (`GatePaused`, `NotConsumer`, `TooManyAttestations` etc.); `GatePassWithoutRecord`; `InvalidFeeQuote`; `ReleaseMismatch`; erorile `EDSD` (`EnforcedPause`, `FeeRecipientIsHolder`, `LockNotLocked`, lipsa rolului; cât timp USDvf e închis, `RecipientNotParticipant` dacă trezoreria sau rezerva de ardere nu e participant și partea ei de taxă nu e zero).
-- **Ce evenimente emite:** la respingere `SettlementRejected(orderId, milestoneId, outcome, reason)`; la succes `MilestoneSettled(orderId, milestoneId, receiptId, recordId, supplier, trancheGross, fee, netToSupplier)` și eventual `OrderCompleted(orderId)`; din `EDSD` `Transfer`-urile taxelor și `Released`; din poartă evenimentele ei.
+- **Ce evenimente emite:** la respingere `SettlementRejected(orderId, milestoneId, outcome, reason)`; la succes `MilestoneSettled(orderId, milestoneId, receiptId, recordId, supplier, trancheGross, fee, netToSupplier)` și eventual `OrderCompleted(orderId)`; din `EDSD` `Transfer`-urile taxelor și `Released`; din poartă evenimentele ei. La o etapă de piață, înainte de `MilestoneSettled`: câte un `AllocationPaid(orderId, milestoneId, index, subSupplier, gross, fee, net)` pentru fiecare alocare `ACCEPTED` și câte un `AllocationLapsed(orderId, milestoneId, index, subSupplier, amount)` pentru fiecare alocare `OFFERED`; `fee` din `MilestoneSettled` și din chitanță este taxa de eliberare, iar `netToSupplier` este ce a rămas furnizorului principal; `Released.feeTotal` din token include și plățile către subfurnizori.
 - **De reținut:** Tranzacția e atomică: dacă eliberarea în `EDSD` eșuează, se anulează tot, inclusiv înregistrarea PoV și faptul consumat. Exemplu din specificație: tranșă 20.000 USDvf, taxă 100 (50 trezorerie, 50 rezervă), furnizorul primește liber 19.900. Trei pauze independente pot opri o decontare: a contractului, a tokenului și a porții. Cât timp USDvf e închis, furnizorul nu trebuie să fie participant la decontare (net-ul nu se mișcă), dar trezoreria și rezerva de ardere trebuie; un furnizor scos din listă după finanțare își decontează etapele și poate răscumpăra net-ul.
+
+#### `createMarketOrder(orderId, supplier, corridorId, totalValue, clientOrg, arbiterOrg, groupRef, milestones[])`
+- **Cine o poate apela:** `OPERATOR_ROLE`; doar fără pauză. Cod în modul.
+- **Ce face, pas cu pas:**
+  1. Verificările lui `createOrder` pentru id, furnizor și total (`ZeroOrderId`, `OrderExists`, `ZeroAddress`, `SupplierIsFeeRecipient`, `SupplierNotAllowed`, `ZeroTotalValue`, `TotalValueTooLarge`); în plus `totalValue` în cenți întregi (1 cent = 10^4 unități de bază; altfel `NotWholeCents`); 1–64 de etape.
+  2. `clientOrg` nenul (`ZeroOrg`). Un `arbiterOrg` nenul trebuie să difere de `clientOrg` și de organizația adresei furnizorului, atunci când acea adresă e atestator al aplicației de comerț (`ArbiterOrgNotDistinct(arbiterOrg)`); `arbiterOrg` zero înseamnă fără cale a arbitrului.
+  3. Pentru fiecare etapă (`{milestoneId, amount, schemaId, independentOrg}`): id nenul și neduplicat; sumă > 0 (`ZeroTranche`), cel mult totalul, în cenți întregi; schemă activă, a acestei aplicații, globală; `independentOrg` diferit de `clientOrg` și, dacă e nenul, de `arbiterOrg` (`ApproverOrgsNotDistinct`); schema are exact 2 roluri cerute și `minAttestations` 2 când `independentOrg` e nenul, respectiv 1 și 1 la o etapă de avans (`SchemaApproverMismatch`). Ponderea salvată e informativă: ⌊sumă × 10000 / total⌋.
+  4. Suma sumelor = exact `totalValue` (`AmountsNotTotal`); etapele de avans (`independentOrg` = 0) însumează cel mult `maxAdvanceBps × totalValue / 10000` (`AdvanceCapExceeded`), cu `maxAdvanceBps` copiat în comandă acum.
+  5. Comanda e `CREATED`, marcată de piață.
+- **Când refuză (erori):** `AccessControlUnauthorizedAccount`; `EnforcedPause`; cele numite la pașii 1–4, plus `InvalidMilestoneCount`, `ZeroMilestoneId`, `DuplicateMilestone`, `SchemaNotActive`, `SchemaNotGlobal`. `NotWholeCents` vine din biblioteca `CentMath` și e în ABI-ul modulului, nu în al lui `TradeSettlement`: un decodor are nevoie de ambele ABI-uri.
+- **Ce evenimente emite:** `OrderCreated`; `MarketOrderCreated(orderId, clientOrg, arbiterOrg, groupRef, maxAdvanceBps)`; câte un `MarketMilestoneSet(orderId, milestoneId, amount, schemaId, independentOrg)` pe etapă.
+- **De reținut:** `groupRef` leagă mai multe comenzi ale aceluiași contract comercial (de exemplu peste 64 de loturi); e doar emis, nu salvat. Gaz (Hardhat): 343.256 pentru un lot, aproximativ 121.300 pe fiecare lot în plus (64 de loturi: 7.987.084). Estimarea nodului (`eth_estimateGas`) pentru 64 de loturi e de circa 24 milioane, peste plafonul de 16.777.216 (2^24) pe tranzacție impus de Hardhat, deși apelul folosește 8 milioane: tranzacțiile al căror gaz crește cu numărul de etape (`createMarketOrder`, `fundMarketOrder`, `cancelOrder` al unei comenzi de piață, `amendMilestones`) se trimit cu limită explicită; SDK 0.8.0 o calculează (`marketGasLimit`, cel mult `MARKET_GAS_LIMIT_CAP` = 16.000.000).
+
+#### `fundMarketOrder(orderId, paymentRef, expectedReleaseRateBps, expectedTransferFeeBps)`
+- **Cine o poate apela:** `OPERATOR_ROLE`; doar fără pauză; protejată împotriva reintrării.
+- **Ce face:** ca `fundOrder` (un lock pe etapă în portofelul furnizorului, plafoanele pe tranșă fixate), cu două diferențe: termenii taxei de eliberare se citesc sub `FEE_MARKET_RELEASE` = `keccak256("MARKET_RELEASE_FEE")`, iar termenii taxei de transfer sub `FEE_TRANSFER` = `keccak256("TRANSFER_FEE")` se copiază în comandă. Rata de eliberare a routerului trebuie să fie `expectedReleaseRateBps`, iar rata de transfer `expectedTransferFeeBps`.
+- **Când refuză (erori):** `AccessControlUnauthorizedAccount`; `EnforcedPause`; `OrderNotFound`; `NotMarketOrder` (comandă obișnuită); `OrderNotCreated`; `ZeroReference`; `FeeCodeNotActive` (din router); `FeeTermsMismatch(feeCode, expectedRateBps, actualRateBps)`; erorile `EDSD` (ca la `fundOrder`).
+- **Ce evenimente emite:** `OrderFunded`; `OrderFeeTermsFixed(orderId, rateBps, cumulativeCapBps)` (taxa de eliberare); `TransferFeeTermsFixed(orderId, transferFeeBps, transferFeeCapBps)`; din `EDSD` câte un `LockedMint` pe etapă.
+- **De reținut:** Ambii termeni rămân neschimbați după finanțare (M-10). Scriptul de instalare setează `TRANSFER_FEE` la 100 bps cu plafon cumulat 100 bps și `MARKET_RELEASE_FEE` la 0 bps cu plafon 1 bps. Gaz (Hardhat): 298.446 pentru 2 loturi, circa 61.800 pe fiecare lot în plus (64 de loturi: 4.128.842).
+
+#### `allocate(orderId, milestoneId, subSupplier, amount, accepted, ref)` → `index`
+- **Cine o poate apela:** `OPERATOR_ROLE`; doar fără pauză. Cod în modul. Nu e protejată împotriva reintrării (cheamă doar funcții de citire ale altor contracte).
+- **Ce face, pas cu pas:**
+  1. Comandă de piață (`NotMarketOrder`) `FUNDED` (`OrderNotFunded`); etapă `PENDING` (poate fi înghețată; altfel `MilestoneNotFound` / `MilestoneNotPending`).
+  2. Subfurnizorul nu e zero, furnizorul comenzii, trezoreria, rezerva de ardere, contractul `EDSD`, `TradeSettlement` sau un predeploy OP Stack (`SubSupplierNotAllowed`); e participant USDvf, dacă transferurile nu sunt deschise (`SubSupplierNotParticipant`).
+  3. `0 < amount ≤ type(uint88).max` (`ZeroAmount`, `AllocationTooLarge`), în cenți întregi (`NotWholeCents`); `accepted = true` cere `ref` nenul (`ZeroReference`).
+  4. Mai puțin de 16 alocări create până acum pe etapă, inclusiv cele revocate (`AllocationLimitReached`); subfurnizorul nu are deja o alocare `OFFERED` sau `ACCEPTED` pe etapă (`DuplicateSubSupplier`).
+  5. Capacitate (M-1): `allocatedLive + amount ≤ tranșă − CentMath.fee(tranșă, rata de eliberare fixată la finanțare)` (`AllocationExceedsTranche(requested, available)`).
+  6. Scrie alocarea la indicele următor (0–15), `OFFERED` sau `ACCEPTED`; crește `allocatedLive` și `allocationCount`. Nu se mișcă niciun USDvf.
+- **Când refuză (erori):** `AccessControlUnauthorizedAccount`; `EnforcedPause`; cele numite la pașii 1–5.
+- **Ce evenimente emite:** `AllocationOffered(orderId, milestoneId, index, subSupplier, amount, accepted, ref)`.
+- **De reținut:** Alocarea se numește prin `(orderId, milestoneId, index)`. Un singur nivel de subfurnizori (D-34): un subfurnizor nu devine furnizorul unei comenzi printr-o alocare. Gaz (Hardhat): 102.013 prima alocare, 87.205 următoarele.
+
+#### `acceptAllocation(orderId, milestoneId, index, ref)`
+- **Cine o poate apela:** `OPERATOR_ROLE`; doar fără pauză. Cod în modul.
+- **Ce face:** `OFFERED` → `ACCEPTED`, cu referința consimțământului subfurnizorului. Etapa trebuie să fie `PENDING`.
+- **Când refuză (erori):** `NotMarketOrder`; `OrderNotFound`; `MilestoneNotFound`; `MilestoneNotPending`; `ZeroReference`; `AllocationNotFound(milestoneId, index)`; `AllocationNotOffered(index, status)`.
+- **Ce evenimente emite:** `AllocationAccepted(orderId, milestoneId, index, subSupplier, ref)`.
+- **De reținut:** Contractul verifică doar că referința există, nu că subfurnizorul a consimțit: operatorul răspunde de consimțământ. Gaz: 45.994.
+
+#### `revokeAllocation(orderId, milestoneId, index, reason, ref)`
+- **Cine o poate apela:** `OPERATOR_ROLE`. **Funcționează și în pauză.** Cod în modul.
+- **Ce face:** `OFFERED` → `REVOKED` cu orice motiv; `ACCEPTED` → `REVOKED` doar cu `SUB_SUPPLIER_CONSENT` sau `DISPUTE_DECISION` și `ref` nenul. Etapa trebuie să fie `PENDING` (poate fi înghețată). Suma revine furnizorului principal (`allocatedLive` scade).
+- **Când refuză (erori):** `NotMarketOrder`; `OrderNotFound`; `MilestoneNotFound`; `MilestoneNotPending`; `AllocationNotFound`; `AllocationNotLive(index, status)`; `RevokeReasonNotAllowed(index, reason)` (alocare `ACCEPTED` cu `OFFER_WITHDRAWN`); `ZeroReference`.
+- **Ce evenimente emite:** `AllocationRevoked(orderId, milestoneId, index, subSupplier, amount, reason, ref)`.
+- **De reținut:** O alocare acceptată e „lipicioasă" (M-6): iese din `ACCEPTED` doar prin decontare (`PAID`), prin această funcție cu consimțământ sau decizie de dispută, sau prin anularea ori înlocuirea etapei (`VOID`). Gaz: 47.840.
+
+#### `amendMilestones(orderId, replacement[], amendRef, topUpRef)`
+- **Cine o poate apela:** `OPERATOR_ROLE`; doar fără pauză; protejată împotriva reintrării. Cod în modul. Decizia D-40: modificarea termenilor unei comenzi de piață.
+- **Ce face, pas cu pas** (fiecare intrare `{milestoneId, amount, schemaId, independentOrg, frozen, allocations[]}`, fiecare alocare `{subSupplier, amount}`):
+  1. Comandă de piață (`NotMarketOrder`, `OrderNotFound`) `FUNDED` (`OrderNotFunded`); `amendRef` nenul (`ZeroReference`); înlocuirea nu e goală (`NothingToAmend(orderId)`); intrările comenzii după modificare, inclusiv cele `REPLACED`, cel mult 128 (`TooManyMilestoneEntries(entries)`).
+  2. Fiecare etapă `PENDING` (inclusiv cele înghețate) devine `REPLACED`; lock-ul ei se arde cu `refundRef = amendRef` (un lock deja ars de `reclaimFor` nu se arde a doua oară); câte un `MilestoneReplaced(orderId, milestoneId, amount, amendRef)`. Etapele `SETTLED` și `CANCELLED` nu sunt atinse. Etapele care nu sunt `REPLACED` după modificare: cel mult 64 (`InvalidMilestoneCount`).
+  3. Etapele noi: aceleași verificări ca o etapă din `createMarketOrder` (id niciodată folosit în comandă, nici de etape înlocuite sau decontate — `DuplicateMilestone`; sumă > 0, în cenți întregi, cel mult 160 de biți — `TotalValueTooLarge`; schemă activă, globală, de forma potrivită; organizații distincte); pondere 0; plafonul taxei pe tranșă după treptele routerului; înghețată dacă `frozen` (atunci `MilestoneFrozen(orderId, milestoneId, true, "amendment")`); `MarketMilestoneSet`. Alocările ei se creează `ACCEPTED`, cu `ref = amendRef`, după regulile lui `allocate` (subfurnizor permis și care poate primi, fără duplicat pe etapă, cenți întregi, cel mult 16, Σ ≤ sumă − `CentMath.fee(sumă, rata de eliberare fixată la finanțare)`), fiecare cu `AllocationOffered(…, true, amendRef)`.
+  4. Cu `oldRemaining` = Σ sumele înlocuite și `newRemaining` = Σ sumele noi: dacă `newRemaining > oldRemaining`, `topUpRef` trebuie să fie nenul (`TopUpRefRequired`); un `topUpRef` nenul la o scădere sau la sumă egală doar se înregistrează. `totalValue := totalValue − oldRemaining + newRemaining`; plafonul avansului se verifică din nou pe toate etapele care nu sunt `REPLACED` (inclusiv cele decontate sau anulate), cu `maxAdvanceBps` al comenzii (`AdvanceCapExceeded`).
+  5. Abia după toate verificările se emit lock-urile noi în portofelul furnizorului, cu `paymentRef = amendRef` (`LockedMint`); ultimul eveniment este `MilestonesAmended(orderId, amendRef, topUpRef, oldRemaining, newRemaining, newTotalValue)`.
+- **Când refuză (erori):** cele de mai sus, plus `AccessControlUnauthorizedAccount`, `EnforcedPause`, `ReentrancyGuardReentrantCall` și erorile alocărilor (`SubSupplierNotAllowed`, `SubSupplierNotParticipant`, `DuplicateSubSupplier`, `ZeroAmount`, `AllocationTooLarge`, `NotWholeCents`, `AllocationExceedsTranche`, `AllocationLimitReached`). Cât timp `EDSD` e în pauză, apelul eșuează în întregime (emite USDvf).
+- **De reținut:** O scădere se rambursează în afara lanțului sub `amendRef`; o creștere este plata suplimentară a clientului sub `topUpRef`. Termenii de taxă fixați la finanțare rămân; plafoanele cumulate se măsoară față de noul total. O etapă `REPLACED` nu mai poate fi decontată, alocată, acceptată, revocată, înghețată sau anulată (`MilestoneNotPending`), iar alocările ei vii apar `VOID`. Un litigiu se poate împărți: etapa înghețată se înlocuiește cu două etape înghețate, una se decontează pe calea arbitrului, cealaltă se anulează. Gaz: vezi specificația, §7.6.
+
+#### `setMaxAdvanceBps(bps)`
+- **Cine o poate apela:** `DEFAULT_ADMIN_ROLE`. Cod în modul.
+- **Ce face:** cât pot însuma etapele de avans ale comenzilor de piață create de acum înainte, în puncte de bază din total. Comenzile existente își păstrează valoarea copiată la creare.
+- **Când refuză (erori):** `AccessControlUnauthorizedAccount`; `AdvanceLimitTooHigh(bps)` peste `MAX_ADVANCE_BPS_LIMIT` = 5000.
+- **Ce evenimente emite:** `MaxAdvanceBpsSet(bps)`.
+- **De reținut:** O instalare pornește de la 0 (nicio etapă de avans permisă); scriptul de instalare setează 3000.
+
+#### `setArbitrationSchema(schemaId)`
+- **Cine o poate apela:** `DEFAULT_ADMIN_ROLE`. Cod în modul.
+- **Ce face:** schema deciziilor arbitrului pentru etapele înghețate ale comenzilor de piață. Acceptă 0 sau o schemă activă, globală, a aplicației de comerț, cu exact un rol cerut și `minAttestations` = 1.
+- **Când refuză (erori):** `AccessControlUnauthorizedAccount`; `InvalidArbitrationSchema(schemaId)`.
+- **Ce evenimente emite:** `ArbitrationSchemaSet(schemaId)`.
+- **De reținut:** Valoarea e una singură pentru toate comenzile și se citește la decontare, nu se copiază în comenzi: 0 închide calea arbitrului pentru toate comenzile deodată, iar o schemă nouă se aplică imediat tuturor. Scriptul de instalare setează `MARKET_DISPUTE_V1` (rol `ARBITER`).
 
 ### Funcții de citire
 
@@ -1278,13 +1361,21 @@ Constructorul acordă doar rolul de administrator. Aplică celor doi destinatari
 | `getMilestoneIds(orderId)` | Lista id-urilor de etape, în ordinea creării. |
 | `feeTermsOf(orderId)` | (fixat?, rată bps, plafon cumulat bps); fals și zero până la finanțare. |
 | `trancheFeeCapOf(orderId, milestoneId)` | Plafonul taxei pe acea tranșă (USDvf, 6 zecimale), fixat la finanțare; zero înainte. |
-| `getReceipt(receiptId)` | Chitanța reconstruită: înregistrare, comandă, etapă, coridor, `povHash` (citit din poartă), furnizor, tranșă brută, taxă, parte trezorerie, parte ardere, net către furnizor, moment. Zero pentru un id necunoscut. |
+| `getReceipt(receiptId)` | Chitanța reconstruită: înregistrare, comandă, etapă, coridor, `povHash` (citit din poartă), furnizor, tranșă brută, taxă, parte trezorerie, parte ardere, net către furnizor, moment. Zero pentru un id necunoscut. La o etapă de piață `fee` este taxa de eliberare, iar net-ul este `tranșă − taxă − Σ alocări plătite` (ce a rămas furnizorului principal). |
 | `orderCount()` / `receiptCount()` | Numărul de comenzi create / de chitanțe emise. |
 | `gate()`, `registry()`, `edsd()`, `feeRouter()`, `appId()` | Adresele și id-ul fixate la instalare. |
 | `treasury()` / `burnReserve()` | Destinatarii actuali ai celor două jumătăți de taxă. |
 | `MAX_MILESTONES` | 32. |
 | `OPERATOR_ROLE` / `PAUSER_ROLE` | `keccak256("OPERATOR_ROLE")` / `keccak256("PAUSER_ROLE")`. |
 | `paused()` | Dacă e în pauză. |
+| `isMarketOrder(orderId)` | Dacă e comandă de piață. |
+| `getMarketOrder(orderId)` | `{clientOrg, arbiterOrg, maxAdvanceBps, transferFeeBps, transferFeeCapBps, transferFeesCharged}`; totul zero pentru o comandă obișnuită; termenii de transfer zero până la finanțare. |
+| `getMarketMilestone(orderId, milestoneId)` | `{independentOrg, allocatedLive, allocationCount, transferFee}`: organizația independentă (zero la avans), suma alocărilor `OFFERED` și `ACCEPTED`, alocările create vreodată (inclusiv revocate), taxa de transfer luată la decontare. |
+| `getAllocations(orderId, milestoneId)` | Alocările etapei în ordinea indicilor, `{subSupplier, status, amount}`, cu starea derivată: `PAID` = `ACCEPTED` pe o etapă `SETTLED`; `LAPSED` = `OFFERED` pe o etapă `SETTLED`; `VOID` = `OFFERED` sau `ACCEPTED` pe o etapă `CANCELLED` sau `REPLACED`. Stocate sunt doar `OFFERED`, `ACCEPTED`, `REVOKED`. |
+| `maxAdvanceBps()` / `arbitrationSchemaId()` | Parametrii globali ai comenzilor de piață. |
+| `marketModule()` | Adresa modulului `TradeSettlementMarket`. |
+| `FEE_MARKET_RELEASE()` / `FEE_TRANSFER()` | `keccak256("MARKET_RELEASE_FEE")` / `keccak256("TRANSFER_FEE")`. |
+| `MAX_ALLOCATIONS_PER_MILESTONE` / `MAX_MARKET_MILESTONES` / `MAX_MILESTONE_ENTRIES` / `MAX_ADVANCE_BPS_LIMIT` | 16 / 64 (etape care nu sunt `REPLACED`) / 128 (intrări, inclusiv `REPLACED`) / 5000. |
 
 ### Evenimente
 
@@ -1301,6 +1392,16 @@ Constructorul acordă doar rolul de administrator. Aplică celor doi destinatari
 | `OrderCompleted` | Când nu mai rămâne nicio etapă deschisă și măcar una a fost decontată. |
 | `TreasurySet` / `BurnReserveSet` | La instalare și la fiecare schimbare. |
 | `Paused` / `Unpaused`, evenimentele de roluri | Vezi `PermanentAdmin`. |
+| `MarketOrderCreated` | La `createMarketOrder`, după `OrderCreated`: organizațiile, `groupRef`, `maxAdvanceBps`. |
+| `MarketMilestoneSet` | Pentru fiecare etapă, la `createMarketOrder` și la `amendMilestones`: suma, schema, organizația independentă. |
+| `TransferFeeTermsFixed` | La `fundMarketOrder`, după `OrderFeeTermsFixed`: termenii taxei de transfer, definitivi. |
+| `AllocationOffered` / `AllocationAccepted` / `AllocationRevoked` | La `allocate` (și la `amendMilestones`, cu `accepted = true`, `ref = amendRef`) / `acceptAllocation` / `revokeAllocation`. |
+| `AllocationPaid` / `AllocationLapsed` | La decontarea unei etape de piață, înainte de `MilestoneSettled`, pentru fiecare alocare `ACCEPTED` / `OFFERED`. |
+| `MilestoneReplaced` | La `amendMilestones`, pentru fiecare etapă înlocuită. |
+| `MilestonesAmended` | Ultimul eveniment al lui `amendMilestones`: `amendRef`, `topUpRef`, `oldRemaining`, `newRemaining`, `newTotalValue`. |
+| `MaxAdvanceBpsSet` / `ArbitrationSchemaSet` | La setarea parametrilor. |
+
+Nu există eveniment pe alocare la anulare sau înlocuire: un indexator derivă starea `VOID` din `MilestoneCancelled` sau `MilestoneReplaced` al etapei.
 
 ### Limite și lucruri de știut
 - **PASS înseamnă că atestatorii au semnat, nu că evenimentul e adevărat.** Încrederea în atestatori e descrisă în partea despre PoV.
@@ -1310,8 +1411,32 @@ Constructorul acordă doar rolul de administrator. Aplică celor doi destinatari
 - **Verificarea furnizorului acoperă doar intervalul predeploy** OP Stack, `EDSD` și contractul însuși; o punte sau un contract de sistem la altă adresă nu e prins (limită acceptată).
 - **Administratorul poate redirecționa taxele** viitoare oriunde (în afara adresei zero și a `EDSD`). Cât timp USDvf e închis, noua adresă trebuie să fie și participant USDvf; altfel fiecare decontare eșuează (atomic, fără nimic cheltuit) până când administratorul `EDSD` o admite.
 - **Contractul nu s-a schimbat pentru circuitul închis (D-30).** `createOrder` nu verifică participarea furnizorului; verificarea o face tokenul la `fundOrder`. Instalarea admite trezoreria și `BurnReserve` înainte de predarea administrării.
-- **Gaz.** Testele fixează plafoane de 670.000 gaz pentru o decontare cu o atestare și 757.000 cu două.
-- **Fix după instalare:** poarta, registrul, tokenul, routerul de taxe, aplicația PoV.
+- **Gaz.** Testele fixează plafoane de 670.000 gaz pentru o decontare cu o atestare și 757.000 cu două. O decontare de piață cu două atestări și subfurnizori care primesc prima dată: 627.176 fără alocări, 793.328 cu 3, 1.274.913 cu 16 (`test/settlement/MarketplaceGas.test.js`).
+- **Fix după instalare:** poarta, registrul, tokenul, routerul de taxe, aplicația PoV, modulul de piață.
+- **Comenzi de piață: operatorul răspunde de consimțăminte.** Contractul verifică prezența referințelor (`ref`, `amendRef`, `topUpRef`), nu că părțile au consimțit sau că clientul a plătit suplimentul.
+- **Aprobările sunt legate de organizații, nu de chei.** O cheie rotită în registru sub același `orgId` aprobă în continuare comenzile deschise. Organizațiile le atribuie proprietarul aplicației; acesta ar putea admite o cheie proprie sub `orgId`-ul unui client sau al unui arbitru.
+- **Un subfurnizor scos din participanți** blochează decontarea etapei (`E_SUBSUPPLIER_NOT_PARTICIPANT`) până e admis din nou sau alocarea e revocată cu `DISPUTE_DECISION`.
+- **Calea arbitrului depinde de un parametru global.** `setArbitrationSchema(0)` o închide pentru toate comenzile deodată.
+- **Sumele sunt publice.** Alocările, subfurnizorii și plățile lor se văd pe L2 (`getAllocations`, `AllocationPaid`).
+- **Cenți întregi.** Toate sumele unei comenzi de piață sunt multipli de 10^4 unități de bază (M-12); `CentMath.fee` rotunjește în sus de la jumătate de cent (de exemplu 1% din 333.333,33 = 3.333,33; 1% din 0,50 = 0,01; 1% din 0,49 = 0,00). SDK-ul are aceleași funcții (`cents.ts`), testate pe aceiași vectori.
+- **Nerulat pe niciun lanț.** Comenzile de piață au rulat doar în rețeaua Hardhat din proces; devnetul nu a fost reinstalat, iar demo-ul lui nu are un scenariu de piață.
+
+### Invarianții comenzilor de piață (M-1…M-12)
+
+Verificați după fiecare pas al unor secvențe aleatoare (`test/settlement/Marketplace.stateful.test.js`) și caz cu caz în celelalte fișiere `Marketplace.*`. *m* este o etapă a unei comenzi de piață *o*, *a* o alocare a lui *m*.
+
+- **M-1 Capacitate.** Pentru orice *m* `PENDING`: suma alocărilor `OFFERED` și `ACCEPTED` = `allocatedLive(m)` ≤ `suma(m) − CentMath.fee(suma(m), rata de eliberare a lui o)`.
+- **M-2 Un singur lock.** Fiecare etapă a unei comenzi finanțate are un lock sub `TradeSettlement`, exact de suma ei: `LOCKED` cât e `PENDING` (sau `RECLAIMED` după `reclaimFor`), `RELEASED` când e `SETTLED`, `RECLAIMED` când e `CANCELLED` sau `REPLACED`. Nu există alt lock al `TradeSettlement` pentru comandă.
+- **M-3 Plată doar la decontare.** Soldul unui subfurnizor crește prin `TradeSettlement` doar în `settle(o, m)`, cu exact Σ (`a.amount − taxa de transfer(a)`) pentru alocările `ACCEPTED` atunci, în aceeași tranzacție cu eliberarea furnizorului principal.
+- **M-4 Conservare.** La fiecare decontare de piață: `suma(m) = taxa de eliberare + Σ taxe de transfer + Σ net subfurnizori + net furnizor principal`, toți termenii ≥ 0.
+- **M-5 Nicio plată prematură sau orfană.** Niciun subfurnizor nu primește nimic pentru o etapă `PENDING`, `CANCELLED` sau `REPLACED`.
+- **M-6 Acceptat rămâne acceptat.** O alocare `ACCEPTED` iese din această stare doar prin decontare (`PAID`), prin `revokeAllocation` cu `SUB_SUPPLIER_CONSENT` sau `DISPUTE_DECISION` și referință nenulă, sau prin anularea ori înlocuirea etapei (`VOID`).
+- **M-7 Valoare.** `totalValue(o)` = suma etapelor lui *o* care nu sunt `REPLACED`.
+- **M-8 Aprobatori.** O etapă de piață se decontează doar dacă organizațiile atestărilor sunt exact {client, organizația independentă a etapei}, {client} la avans, sau {arbitru} când etapa e înghețată, sub `arbitrationSchemaId`.
+- **M-9 Plafonul avansului.** Suma etapelor care nu sunt `REPLACED` cu `independentOrg = 0` ≤ `maxAdvanceBps(o) × totalValue(o) / 10000`.
+- **M-10 Termeni ficși.** Rata și plafonul cumulat de eliberare, `transferFeeBps` și `transferFeeCapBps` nu se schimbă după `fundMarketOrder`.
+- **M-11 Decontat e definitiv.** Nicio funcție nu schimbă o etapă `SETTLED`, chitanța ei sau alocările ei `PAID`.
+- **M-12 Cenți întregi.** Orice sumă a unei comenzi de piață pe care `TradeSettlement` o stochează sau o mută (total, sume de etape, alocări, taxe și jumătățile lor, net-ul furnizorului principal, sumele arse sau emise la modificare, anulare, decontare) este multiplu de 10^4.
 
 ---
 
@@ -1335,6 +1460,7 @@ Nu există alte roluri și nici pauză.
 - Pentru fiecare cod de taxă: configurația globală (rată bps, plafon cumulat bps, activ).
 - Pentru fiecare (coridor, cod de taxă): o eventuală configurație specifică coridorului.
 - La instalare: `FEE_MILESTONE` = 50 bps (0,50%) pe tranșă, plafon cumulat 150 bps (1,50%) din totalul comenzii.
+- Scriptul de instalare mai setează, imediat după instalarea `TradeSettlement`, cele două coduri ale comenzilor de piață: `TRANSFER_FEE` = 100 bps cu plafon cumulat 100 bps și `MARKET_RELEASE_FEE` = 0 bps cu plafon 1 bps (`setGlobalFee` acceptă orice cod). Pentru comenzile de piață `TradeSettlement` citește de aici doar termenii (`feeTerms`) și treptele plafonului pe tranșă (`trancheCap`); sumele le calculează singur, în cenți întregi, fără `computeFee`.
 
 **Aritmetica (`computeFee`).**
 1. `fee = bază × rată / 10000`, rotunjit în jos.
@@ -1905,6 +2031,16 @@ Exemplu: comandă de 100.000 USDvf, patru etape (20/20/30/30%). USDvf e închis,
 3. O relație încetează: `EDSD.removeParticipant(adresă)`. Adresa nu mai poate primi nimic; își păstrează soldul și lock-urile, lock-urile se eliberează în continuare, iar ea poate plăti un participant sau răscumpăra: `EDSD.requestRedemption` → `settleRedemption` (arde) sau `rejectRedemption` (USDvf se întorc la ea, deși nu mai e participant).
 4. Starea se citește cu `isParticipant`, `transfersOpen` și din evenimentele `ParticipantSet` / `TransfersOpened` (instrumentul de operațiuni `participants`).
 5. Când proprietarul decide deschiderea: `EDSD.openTransfers()` → `TransfersOpened`; apoi Flux 4.
+
+### Flux 6 · O comandă de piață cu subfurnizori, litigiu și modificare
+Exemplu cu termenii instalării (taxa de eliberare 0, taxa de transfer 100 bps). Furnizorul principal și subfurnizorii sunt participanți USDvf; cheile clientului, ale inspectorului și ale arbitrului sunt atestatori ai aplicației de comerț, cu rolurile `CLIENT`, `INDEPENDENT`, `ARBITER`, sub organizațiile lor, aprobați de rețea pentru `MARKET_MILESTONE`.
+1. Operatorul: `TradeSettlement.createMarketOrder(orderId, furnizor, coridor, 1.000.000e6, clientOrg, arbiterOrg, groupRef, etape)` cu o etapă de avans de 300.000 (`independentOrg` = 0, schema `MARKET_ADVANCE_V1`) și două etape inspectate de 350.000 (organizația inspectorului, schema `MARKET_MILESTONE_V1`) → `OrderCreated`, `MarketOrderCreated`, trei `MarketMilestoneSet`. Avansul (30%) e exact la plafonul de 3000 bps.
+2. Clientul plătește. Operatorul: `fundMarketOrder(orderId, paymentRef, 0, 100)` → termenii routerului sunt cei așteptați; trei lock-uri în portofelul furnizorului; `OrderFunded`, `OrderFeeTermsFixed(…, 0, 1)`, `TransferFeeTermsFixed(…, 100, 100)`.
+3. Operatorul: `allocate(orderId, „LOT1", sub1, 200.000e6, true, consimțământ1)` → indice 0, `ACCEPTED`; `allocate(orderId, „LOT1", sub2, 50.000e6, false, 0)` → indice 1, `OFFERED`. Nu se mișcă nimic.
+4. Clientul aprobă avansul: o atestare a cheii clientului; oricine: `settle(orderId, „ADVANCE", …)` → 300.000 liberi la furnizor.
+5. Clientul și inspectorul aprobă „LOT1"; oricine: `settle` → un `release`: sub1 primește 198.000, trezoreria și `BurnReserve` câte 1.000, furnizorului îi rămân 150.000; `AllocationPaid` (indice 0), `AllocationLapsed` (indice 1), `MilestoneSettled(…, fee 0, netToSupplier 150.000)`.
+6. Apare un litigiu pe „LOT2": `setFrozen(orderId, „LOT2", true, motiv)`. Se decide o împărțire: `amendMilestones(orderId, [{„LOT2A", 200.000e6, MARKET_MILESTONE_V1, inspector, frozen: true, []}, {„LOT2B", 150.000e6, …, frozen: true, []}], amendRef, 0)` → „LOT2" devine `REPLACED` (lock ars sub `amendRef`), două etape noi înghețate, emise sub `amendRef`; `MilestonesAmended(…, 350.000, 350.000, 1.000.000)`.
+7. Arbitrul semnează cererea sub `arbitrationSchemaId` (SDK: `arbiterClaimFor`); oricine: `settle(orderId, „LOT2A", …, [atestareArbitru])` → 200.000 liberi la furnizor. Operatorul: `cancelMilestone(orderId, „LOT2B", refundRef)` → 150.000 arși; rambursarea către client se face în afara lanțului. Comanda devine `COMPLETED`.
 
 
 ---

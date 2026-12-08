@@ -52,6 +52,38 @@ const TRADE_FACT_PURPOSES = Object.keys(SCHEMA_IDS).map((name) => ({
   factTypeName: "BILL_OF_LADING", factType: FACT_TYPES.BILL_OF_LADING, purposeName: name, purpose: PURPOSES[name],
 }));
 
+// ── Market orders of the trade application (marketplace) ───────────────────────
+// One shared fact type, MARKET_MILESTONE, allowed for the trade application only; three purposes;
+// three roles; three global schemas (design P1 §5.1). TradeSettlement binds the approvers of a
+// market milestone to organisations (client of the order, independent party of the milestone,
+// arbiter of the order); the schemas fix how many attestations and of which roles.
+const MARKET_FACT_TYPES = { MARKET_MILESTONE: id("MARKET_MILESTONE") };
+const MARKET_PURPOSES = {
+  MILESTONE_RELEASE: id("MILESTONE_RELEASE"),
+  ADVANCE: id("ADVANCE"),
+  DISPUTE_RELEASE: id("DISPUTE_RELEASE"),
+};
+const MARKET_ROLES = { CLIENT: id("CLIENT"), INDEPENDENT: id("INDEPENDENT"), ARBITER: id("ARBITER") };
+const MARKET_SCHEMA_IDS = {
+  MILESTONE: id("MARKET_MILESTONE_V1"),
+  ADVANCE: id("MARKET_ADVANCE_V1"),
+  DISPUTE: id("MARKET_DISPUTE_V1"),
+};
+// name → { roles, purpose }; every market schema: global, max age 7 days, one attestation per role.
+const MARKET_SCHEMAS = {
+  MILESTONE: { roles: ["CLIENT", "INDEPENDENT"], purpose: "MILESTONE_RELEASE" },
+  ADVANCE: { roles: ["CLIENT"], purpose: "ADVANCE" },
+  DISPUTE: { roles: ["ARBITER"], purpose: "DISPUTE_RELEASE" },
+};
+const MARKET_MAX_AGE_SECONDS = 7 * 24 * 3600;
+/// TradeSettlement.setMaxAdvanceBps at deployment: advance milestones together at most 30% of an
+/// order (the contract accepts up to 5000).
+const MARKET_MAX_ADVANCE_BPS = 3000;
+/// (fact type, purpose) pairs of the market schemas.
+const MARKET_FACT_PURPOSES = Object.values(MARKET_SCHEMAS).map((s) => ({
+  factTypeName: "MARKET_MILESTONE", factType: MARKET_FACT_TYPES.MARKET_MILESTONE, purposeName: s.purpose, purpose: MARKET_PURPOSES[s.purpose],
+}));
+
 // ── Energy application ──────────────────────────────────────────────────────────
 const ENERGY_APP_NAME = "EDMA Energy";
 const ENERGY_APP_ID = id("EDMA_ENERGY");
@@ -112,6 +144,13 @@ const ENERGY_DEMO_ATTESTORS = [
   { who: "meter operator", signerIndex: 7, role: "METER_OPERATOR", org: "org:demo-meter-operator" },
   { who: "carbon verifier", signerIndex: 8, role: "VERIFIER", org: "org:demo-carbon-verifier" },
   { who: "certificate registry", signerIndex: 9, role: "REGISTRY", org: "org:demo-certificate-registry" },
+];
+// Market approvers (sign only, no funds): one organisation each, local chains only. Dev accounts
+// #60..#62, far from the accounts other scripts use.
+const MARKET_DEMO_ATTESTORS = [
+  { who: "market client", signerIndex: 60, role: "CLIENT", org: "org:demo-market-client" },
+  { who: "market inspector", signerIndex: 61, role: "INDEPENDENT", org: "org:demo-market-inspector" },
+  { who: "market arbiter", signerIndex: 62, role: "ARBITER", org: "org:demo-market-arbiter" },
 ];
 // Used only by the demo (never admitted by the deployment): a customs broker the trade
 // application admits but the network does NOT approve for the shared BILL_OF_LADING fact type.
@@ -197,6 +236,8 @@ module.exports = {
   id, APP_NAME, APP_ID, FACT_TYPES, ROLES, PURPOSES, SCHEMA_IDS, SCHEMA_ROLES, MAX_AGE_SECONDS,
   ENERGY_APP_NAME, ENERGY_APP_ID, ENERGY_FACT_TYPES, ENERGY_PURPOSES, ENERGY_ROLES, ENERGY_SCHEMA_IDS, ENERGY_SCHEMAS,
   TRADE_FACT_PURPOSES, ENERGY_FACT_PURPOSES, ENERGY_REGISTRIES, ENERGY_PROGRAMME_TYPES,
+  MARKET_FACT_TYPES, MARKET_PURPOSES, MARKET_ROLES, MARKET_SCHEMA_IDS, MARKET_SCHEMAS, MARKET_MAX_AGE_SECONDS,
+  MARKET_MAX_ADVANCE_BPS, MARKET_FACT_PURPOSES, MARKET_DEMO_ATTESTORS,
   tradeFactTypesOfRole, energyFactTypesOfRole,
   DEV_MNEMONIC, devWallet, TRADE_DEMO_ATTESTORS, ENERGY_DEMO_ATTESTORS, UNAPPROVED_DEMO_ATTESTOR,
   EDSD_NAME, EDSD_SYMBOL, EDSD_DECIMALS,

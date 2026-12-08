@@ -2,7 +2,7 @@
 
 How EDMA L2 works, what each contract does, and how other companies can use it and integrate it into their own processes.
 
-**Version:** 8 December 2026 · contracts at branch `pov-core` with the USDvf redemption fee (D-37) · SDK 0.7.0 · specification draft 0.15
+**Version:** 8 December 2026 · contracts at branch `pov-core` with the USDvf redemption fee (D-37) and the market orders of `TradeSettlement` (D-32 to D-36, D-38 to D-43) · SDK 0.8.0 · specification draft 0.16
 
 **Status in one paragraph.** EDMA L2 is built and tested locally: 1,910 contract tests pass and the code has been through three internal review rounds. A local development network runs it, and a full launch rehearsal passes on a local Ethereum with Sepolia's current rules. There is no public testnet or mainnet yet, no external audit, and the SDK is not published to a package registry. Nothing in this guide is a commitment to dates, prices or service levels.
 
@@ -42,7 +42,8 @@ Read this before relying on anything else in this guide.
 - **Three internal review rounds** were run, and their findings were fixed or accepted as documented limits (section 7.6). **There has been no external audit**, none is under way, and internal reviews do not replace one.
 - **Local chains only.** A local devnet (L2 chain id 741) runs the contracts. A full launch of the planned public testnet's chain has been rehearsed on a local Ethereum chain with Sepolia's current rules, and passed end to end with USDvf closed. Both chains ran with throw-away or public keys and withdrawal clocks of seconds.
 - **There is no public testnet and no mainnet yet.** The planned chain ids are 7410 (public testnet, settling on Sepolia) and 7411 (mainnet). Chain id 741 belongs to another network in the public chain registry and is for local use only. This guide gives no URLs or addresses; they will be published when the public testnet is live.
-- **The SDK (version 0.7.0) is not published to a package registry.** It lives in the repository (`packages/sdk`); `packages/sdk/scripts/pack.sh` builds a tarball that installs from a file path (section 15.1).
+- **Market orders are newer than everything above.** The market orders of `TradeSettlement` (sub-supplier allocations, organisation-bound approvals, the arbiter path, term changes; section 11.9) are tested on the in-process Hardhat network only (full suite with them: 2,115 passing, 4 pending, 11 failing on the full run of 9 Dec 2026; nine of the failures were fixed and their files re-run green, the other two are time-outs of two property tests in `test/export/PoVExportReview.test.js`, code untouched by this work, under host load). They have not run on any chain, the local devnet included, and no internal review round has covered them.
+- **The SDK (version 0.8.0) is not published to a package registry.** It lives in the repository (`packages/sdk`); `packages/sdk/scripts/pack.sh` builds a tarball that installs from a file path (section 15.1).
 - **The contracts are not upgradeable.** A change of logic is a new deployment at new addresses.
 - **USDvf starts as a closed loop** (decision D-30): only participants admitted by the admin can receive it, it is not bridged to Ethereum, and the only exit is redemption with EDMA. Opening it is a later, one-way admin action. This guide describes the closed loop as the default.
 
@@ -922,6 +923,8 @@ The contract is not upgradeable. Fixed for good: the name, symbol and 6 decimals
 
 `TradeSettlement` pays a supplier for a trade order in milestones. The whole order is funded at once as locked USDvf in the supplier's wallet, one lock per milestone. Each milestone is released by one transaction that verifies the evidence through the Proof-of-Verification (PoV) gate and, if it passes, releases that milestone's USDvf minus the protocol fee. No operator or admin function releases USDvf: the only way from locked to free is `settle` with a PASS.
 
+It also holds **market orders** for the marketplace: orders with explicit whole-cent milestone amounts, sub-supplier allocations paid out of the milestone's lock at settlement, approvals bound to the organisations the order names, an arbiter path for frozen milestones and term changes. This section describes ordinary orders and notes where market orders differ; section 11.9 is the integrator's guide to market orders. The code of the market functions is in `TradeSettlementMarket` (`packages/contracts/src/settlement/TradeSettlementMarket.sol`), a module that the `TradeSettlement` constructor creates and that runs only by DELEGATECALL from it, on its storage (`TradeSettlementStorage.sol`) and at its address; its address is `marketModule()`, and called directly it reverts `OnlyDelegateCall()`.
+
 #### Where it runs
 
 On EDMA L2. It holds no USDvf itself. It holds `CONTROLLER_ROLE` on `EDSD` and is a registered consumer of one PoV application (`appId`).
@@ -944,6 +947,7 @@ Constructor: `TradeSettlement(gate, edsd, feeRouter, appId, admin, adminDelay, t
 | PENDING | Not yet paid. Can be frozen (`frozen = true`). |
 | SETTLED | Released by `settle`; carries a PoV record id and a receipt id. Final. |
 | CANCELLED | Its lock was burned (or had already been burned by `reclaimFor`). Final. |
+| REPLACED | Market orders only: replaced by `amendMilestones`; its lock was burned under the amendment reference. Final. |
 
 An order id can be used once, in any state.
 
@@ -969,7 +973,7 @@ Tranche amounts are fixed at creation: `amount_i = totalValue × weight_i / 1000
 | `TradeSettlement` paused | `EnforcedPause` |
 | Unknown order or milestone | `OrderNotFound`, `MilestoneNotFound` |
 | Order CANCELLED | `OrderIsCancelled` |
-| Milestone SETTLED or CANCELLED | `MilestoneNotPending` |
+| Milestone SETTLED, CANCELLED or REPLACED | `MilestoneNotPending` |
 | The gate is paused, this contract is not a consumer, too many attestations | the gate's error (for example `GatePaused`, `NotConsumer`, `TooManyAttestations`) |
 | `EDSD` refuses the release after a PASS | `EDSD`'s error, for example `EnforcedPause`, `FeeRecipientIsHolder`, or `RecipientNotParticipant` when the treasury or the burn reserve is not a participant while closed |
 | Defensive checks against a misbehaving dependency | `InvalidFeeQuote`, `ReleaseMismatch`, `GatePassWithoutRecord` |
@@ -981,11 +985,13 @@ Because the call is atomic, a revert after the gate passed also undoes the gate'
 | Condition (checked in this order) | Outcome | Reason |
 |---|---|---|
 | Order is not FUNDED (still CREATED) | `FAIL_PENDING_FUNDS` | `E_ORDER_NOT_FUNDED` |
-| Milestone is frozen | `FAIL_REVOKED` | `E_MILESTONE_FROZEN` |
+| Milestone is frozen (for a market order: and not on the arbiter path, section 11.9) | `FAIL_REVOKED` | `E_MILESTONE_FROZEN` |
 | The milestone's lock reads RECLAIMED in `EDSD` (burned by `reclaimFor`) | `FAIL_PENDING_FUNDS` | `E_LOCK_RECLAIMED` |
+| Market order, milestone not frozen: the attestors' organisations are not exactly the order's client and the milestone's independent organisation (advance milestone: the client alone) | `FAIL_SIG` | `E_APPROVER_MISMATCH` |
+| Market order: an ACCEPTED sub-supplier cannot receive USDvf | `FAIL_PENDING_FUNDS` | `E_SUBSUPPLIER_NOT_PARTICIPANT` |
 | The gate does not return PASS | the gate's outcome (`FAIL_INCOMPLETE`, `FAIL_SIG`, `FAIL_CONFLICT`, `FAIL_DUPLICATE`, `FAIL_STALE`, `FAIL_REVOKED`) | the gate's reason code |
 
-The first three are decided before the gate is asked, so no evidence is consumed and no gate event is emitted. A milestone rejected with `E_LOCK_RECLAIMED` can never be paid; the operator cancels it.
+All but the last are decided before the gate is asked, so no evidence is consumed, no attestor counter moves and no gate event is emitted. A milestone rejected with `E_LOCK_RECLAIMED` can never be paid; the operator cancels it.
 
 *3. Settlement:* `settled = true`. In one transaction:
 
@@ -1016,8 +1022,8 @@ The supplier does not need to be a participant at settlement time, because the n
 
 | Role | Can | Cannot |
 |---|---|---|
-| `DEFAULT_ADMIN_ROLE` (admin Safe) | Grant and revoke `OPERATOR_ROLE` and `PAUSER_ROLE` (immediate); `setTreasury`, `setBurnReserve`; `unpause` | Release a tranche; change an order's schedule, supplier, total, schemas or fixed fee terms; re-point the gate, `EDSD`, the fee router or `appId`; renounce or hand the role to the zero address |
-| `OPERATOR_ROLE` (EDMA operator key) | `createOrder`, `fundOrder`, `setFrozen`, `cancelMilestone`, `cancelOrder` | Release a tranche; take back released USDvf; change fee terms |
+| `DEFAULT_ADMIN_ROLE` (admin Safe) | Grant and revoke `OPERATOR_ROLE` and `PAUSER_ROLE` (immediate); `setTreasury`, `setBurnReserve`; `unpause`; for market orders `setMaxAdvanceBps`, `setArbitrationSchema` | Release a tranche; change an order's schedule, supplier, total, schemas or fixed fee terms; re-point the gate, `EDSD`, the fee router or `appId`; renounce or hand the role to the zero address |
+| `OPERATOR_ROLE` (EDMA operator key) | `createOrder`, `fundOrder`, `setFrozen`, `cancelMilestone`, `cancelOrder`; for market orders `createMarketOrder`, `fundMarketOrder`, `allocate`, `acceptAllocation`, `revokeAllocation`, `amendMilestones` | Release a tranche; pay a sub-supplier outside `settle`; take back released USDvf; change fee terms; change a settled milestone |
 | `PAUSER_ROLE` (guardian key) | `pause` | `unpause` |
 | Anyone | `settle`; all views | Choose the application, subject or schema of the claim |
 
@@ -1032,6 +1038,7 @@ The constructor grants only the admin role.
 - `setFrozen(orderId, milestoneId, frozen, reason)`. Refuses: `OrderNotFound`, `MilestoneNotFound`, `OrderNotOpen`, `MilestoneNotPending`. Works while paused.
 - `cancelMilestone(orderId, milestoneId, refundRef)`. Refuses: `OrderNotFound`, `MilestoneNotFound`, `OrderNotFunded`, `MilestoneNotPending`, `ZeroReference`. Works while paused.
 - `cancelOrder(orderId, refundRef)`. Refuses: `OrderNotFound`, `OrderNotOpen`, `ZeroReference` (FUNDED order). Works while paused.
+- Market orders (section 11.9): `createMarketOrder(orderId, supplier, corridorId, totalValue, clientOrg, arbiterOrg, groupRef, milestones)`, `fundMarketOrder(orderId, paymentRef, expectedReleaseRateBps, expectedTransferFeeBps)`, `allocate(orderId, milestoneId, subSupplier, amount, accepted, ref)` → `index`, `acceptAllocation(orderId, milestoneId, index, ref)`, `revokeAllocation(orderId, milestoneId, index, reason, ref)` (works while paused), `amendMilestones(orderId, replacement, amendRef, topUpRef)`. `fundOrder` refuses a market order (`UseFundMarketOrder`).
 
 *Anyone*
 
@@ -1040,6 +1047,7 @@ The constructor grants only the admin role.
 *Default admin*
 
 - `setTreasury(treasury)`, `setBurnReserve(burnReserve)`. Refuse: `ZeroAddress`, `InvalidRecipient`.
+- `setMaxAdvanceBps(bps)` (at most 5000, `AdvanceLimitTooHigh`), `setArbitrationSchema(schemaId)` (0, or an active global schema with one required role and one attestation, `InvalidArbitrationSchema`).
 - `unpause()`.
 
 *Pauser*
@@ -1048,23 +1056,23 @@ The constructor grants only the admin role.
 
 *Views*
 
-`getOrder(orderId)` (supplier, corridor, total, status, fees charged, milestone count, open count, payment reference; the number of settled milestones is not returned: count the milestones of `getMilestoneIds` whose `getMilestone` status is SETTLED), `getMilestone(orderId, milestoneId)`, `getMilestoneIds(orderId)`, `getReceipt(receiptId)`, `feeTermsOf(orderId)`, `trancheFeeCapOf(orderId, milestoneId)`, `subjectOf(orderId, milestoneId)`, `orderCount`, `receiptCount`, `treasury`, `burnReserve`, `gate`, `registry`, `edsd`, `feeRouter`, `appId`.
+`getOrder(orderId)` (supplier, corridor, total, status, fees charged, milestone count, open count, payment reference; the number of settled milestones is not returned: count the milestones of `getMilestoneIds` whose `getMilestone` status is SETTLED), `getMilestone(orderId, milestoneId)`, `getMilestoneIds(orderId)`, `getReceipt(receiptId)`, `feeTermsOf(orderId)`, `trancheFeeCapOf(orderId, milestoneId)`, `subjectOf(orderId, milestoneId)`, `orderCount`, `receiptCount`, `treasury`, `burnReserve`, `gate`, `registry`, `edsd`, `feeRouter`, `appId`. Market orders: `isMarketOrder`, `getMarketOrder`, `getMarketMilestone`, `getAllocations`, `maxAdvanceBps`, `arbitrationSchemaId`, `marketModule`, `FEE_MARKET_RELEASE`, `FEE_TRANSFER`, `MAX_ALLOCATIONS_PER_MILESTONE` (16), `MAX_MARKET_MILESTONES` (64), `MAX_MILESTONE_ENTRIES` (128), `MAX_ADVANCE_BPS_LIMIT` (5000).
 
 #### Main events
 
-`OrderCreated(orderId, supplier, corridorId, totalValue, milestoneCount)`, `OrderFunded(orderId, totalValue, paymentRef)`, `OrderFeeTermsFixed(orderId, rateBps, cumulativeCapBps)`, `MilestoneSettled(orderId, milestoneId, receiptId, recordId, supplier, trancheGross, fee, netToSupplier)`, `SettlementRejected(orderId, milestoneId, outcome, reason)`, `MilestoneFrozen(orderId, milestoneId, frozen, reason)`, `MilestoneCancelled(orderId, milestoneId, amount, refundRef)`, `OrderCancelled(orderId, refundRef)`, `OrderCompleted(orderId)`, `TreasurySet(treasury)`, `BurnReserveSet(burnReserve)`.
+`OrderCreated(orderId, supplier, corridorId, totalValue, milestoneCount)`, `OrderFunded(orderId, totalValue, paymentRef)`, `OrderFeeTermsFixed(orderId, rateBps, cumulativeCapBps)`, `MilestoneSettled(orderId, milestoneId, receiptId, recordId, supplier, trancheGross, fee, netToSupplier)`, `SettlementRejected(orderId, milestoneId, outcome, reason)`, `MilestoneFrozen(orderId, milestoneId, frozen, reason)`, `MilestoneCancelled(orderId, milestoneId, amount, refundRef)`, `OrderCancelled(orderId, refundRef)`, `OrderCompleted(orderId)`, `TreasurySet(treasury)`, `BurnReserveSet(burnReserve)`. Market orders add the events listed in section 11.9.
 
 #### Pause behaviour
 
 | Reverts with `EnforcedPause` | Still works |
 |---|---|
-| `createOrder`, `fundOrder`, `settle` (also for an unfunded order, which would otherwise only be rejected) | `setFrozen`, `cancelMilestone`, `cancelOrder`; `setTreasury`, `setBurnReserve`; role administration; all views |
+| `createOrder`, `fundOrder`, `settle` (also for an unfunded order, which would otherwise only be rejected); `createMarketOrder`, `fundMarketOrder`, `allocate`, `acceptAllocation`, `amendMilestones` | `setFrozen`, `cancelMilestone`, `cancelOrder`, `revokeAllocation`; `setTreasury`, `setBurnReserve`, `setMaxAdvanceBps`, `setArbitrationSchema`; role administration; all views |
 
 Three independent pauses can stop a settlement: this contract's, the USDvf token's (a passing `settle` reverts inside `release`), and the PoV gate's (`GatePaused`). In each case nothing is recorded, and the same evidence can settle after the unpause. Cancelling works under all three, because `EDSD.reclaim` is exempt from the token's pause.
 
 #### What cannot change after deployment
 
-Not upgradeable. Immutable: the gate, the registry, `EDSD`, the fee router, `appId` and the fee code. Per order, once created: the supplier, corridor, total, schedule, tranche amounts and schemas. Per order, once funded: the fee rate, the cumulative cap and each milestone's per-tranche cap. Per milestone, once settled: everything the receipt is built from. Changeable by the admin at any time: the treasury and burn-reserve addresses, role holders and the pause state.
+Not upgradeable. Immutable: the gate, the registry, `EDSD`, the fee router, `appId`, the fee code and the market module. Per order, once created: the supplier, corridor, total, schedule, tranche amounts and schemas (a market order: except through `amendMilestones`, which replaces only unsettled milestones). Per order, once funded: the fee rate, the cumulative cap and each milestone's per-tranche cap. Per milestone, once settled: everything the receipt is built from. Changeable by the admin at any time: the treasury and burn-reserve addresses, role holders and the pause state.
 
 ### 4.9 `FeeRouter`
 
@@ -1101,7 +1109,7 @@ No argument is validated. With terms read from `feeTerms` and `trancheCap`, the 
 | up to 5,000,000 (`CAP_TIER2_THRESHOLD` = `5_000_000e6`) | 25,000 (`CAP_TIER2_MAX` = `25_000e6`) |
 | above 5,000,000 | 50,000 (`CAP_TIER3_MAX` = `50_000e6`) |
 
-**Defaults at deployment.** The constructor sets `FEE_MILESTONE` to 50 bps (0.50% of each tranche) with a cumulative cap of 150 bps (1.50% of the order total). At the default rate, fees total 0.50% of an order, so the cumulative cap binds only under a higher rate.
+**Defaults at deployment.** The constructor sets `FEE_MILESTONE` to 50 bps (0.50% of each tranche) with a cumulative cap of 150 bps (1.50% of the order total). At the default rate, fees total 0.50% of an order, so the cumulative cap binds only under a higher rate. The deploy script also sets the two fee codes of market orders (section 11.9): `TRANSFER_FEE` to 100 bps with a cumulative cap of 100 bps, and `MARKET_RELEASE_FEE` to 0 bps with a cap of 1 bps. For market orders `TradeSettlement` reads only the terms and the tranche-cap tiers from the router and computes the amounts itself in whole cents (`CentMath`), not with `computeFee`.
 
 **Bounds on changes.** A rate is at most `MAX_RATE_BPS` = 1000 (10%). A cumulative cap is from 1 to `MAX_CUMULATIVE_CAP_BPS` = 1000 bps. A rate of 0 is allowed and means no fee. A corridor override is possible only for a fee code that has a global fee. A change takes effect at once for `quote` and for orders funded afterwards; it never reaches an order already funded, because `TradeSettlement` stored that order's terms at funding.
 
@@ -2159,6 +2167,7 @@ Every step below is an on-chain fact that anyone can check with a view call. "Ad
    - `TradeSettlement.hasRole(OPERATOR_ROLE, operatorKey)` for the key that will create your orders;
    - for each milestone schema you will use: `PoVRegistry.getSchema(appId, schemaId)` is active, and the attestors you expect hold its required roles (9.1).
 5. The buyer has no on-chain identity: it pays off-chain, and its payment appears only as the operator's `paymentRef`.
+6. For market orders (section 11.9) in addition: every sub-supplier is admitted as a participant like a supplier, before it is allocated anything; the client, each independent party and the arbiter have a signing key admitted in the trade application under their organisation id with the role `CLIENT`, `INDEPENDENT` or `ARBITER` (application owner, `admitAttestor`) and approved by the network for the fact type `MARKET_MILESTONE` (network admin, `setFactTypeAttestor`). Use a signing key other than the wallet key: an attestor key revoked in an application can never be admitted there again, while the wallet must stay usable.
 
 ### 9.3 Application builder
 
@@ -2451,7 +2460,7 @@ async function settleMilestone(submitter, orderId, milestoneId, hashes, attestat
 }
 ```
 
-The rejections answered by `TradeSettlement` itself, before the gate is asked, are `E_ORDER_NOT_FUNDED`, `E_MILESTONE_FROZEN` and `E_LOCK_RECLAIMED`; every other reason is the gate's (section 10.7).
+The rejections answered by `TradeSettlement` itself, before the gate is asked, are `E_ORDER_NOT_FUNDED`, `E_MILESTONE_FROZEN` and `E_LOCK_RECLAIMED`, and for market orders `E_APPROVER_MISMATCH` and `E_SUBSUPPLIER_NOT_PARTICIPANT` (section 11.9); every other reason is the gate's (section 10.7). `simulateSettle` derives all five the way the contract does.
 
 The `receipt` that `settle` returns is built from its own mined transaction (the `MilestoneSettled` event, the two fee transfers, the block's timestamp), not read back from the chain afterwards; it equals `getReceipt(receiptId)`.
 
@@ -2629,7 +2638,7 @@ function classifyError(error) {
 | `EnforcedPause` | `TradeSettlement` or `EDSD` is paused | nothing was recorded; read `pauseState()` and retry the same call after the unpause |
 | `GatePaused` | the PoV gate is paused | as above |
 | `OrderExists` | the order id was used | read the order; the earlier attempt succeeded |
-| `MilestoneNotPending` | the milestone is SETTLED or CANCELLED | read the milestone; do not resend |
+| `MilestoneNotPending` | the milestone is SETTLED, CANCELLED or (market order) REPLACED | read the milestone; do not resend |
 | `OrderIsCancelled` | the order is cancelled | stop |
 | `OrderNotFound`, `MilestoneNotFound` | unknown id | fix the request |
 | `OrderNotCreated`, `OrderNotFunded`, `OrderNotOpen` | the order is not in the state the call needs | read the order |
@@ -2640,7 +2649,186 @@ function classifyError(error) {
 | `FeeRecipientIsHolder` | the supplier was made a fee recipient | report to EDMA; settlement of that supplier's milestones is blocked until the admin changes it |
 | `InsufficientFreeBalance`, `ERC20InsufficientBalance` | a transfer or redemption above the free balance | send less |
 
-A rejected claim is not an error: `settle` returns `settled: false` with `outcome`, `reason` (`E_*`) and `explanation`, and the transaction is mined.
+A rejected claim is not an error: `settle` returns `settled: false` with `outcome`, `reason` (`E_*`) and `explanation`, and the transaction is mined. The errors of market orders are in section 11.9.
+
+### 11.9 Market orders (marketplace)
+
+A market order is an order of `TradeSettlement` made for the marketplace. Compared with an ordinary order: its milestone amounts are explicit and in whole cents; the main supplier can assign parts of a milestone's tranche to sub-suppliers, who are paid out of the same lock when the milestone settles; each milestone is approved by the order's client organisation together with an independent organisation (or, for an advance milestone, by the client alone), and `TradeSettlement` checks the organisations itself; a frozen milestone can be settled by the order's arbiter; and the unsettled part of the schedule can be replaced in one transaction. Everything else (locks in the supplier's wallet, settlement by anyone, the closed loop, pauses, cancellation) is as in sections 11.1 to 11.8. Market orders have not run on any chain yet (section 1.4). The decisions are D-32 to D-36 and D-38 to D-43 of the specification (§14), which describes them in its §7.6.
+
+#### Who does what
+
+| Step | Function | Who signs | Notes |
+|---|---|---|---|
+| Contract agreed | `createMarketOrder` | EDMA operator | amounts, client, arbiter, per milestone an independent organisation or none (advance) |
+| Client's payment received | `fundMarketOrder` | EDMA operator | with the fee rates shown to the parties; mints every milestone as locked USDvf in the main supplier's wallet |
+| Main supplier assigns work | `allocate` | EDMA operator | OFFERED, or ACCEPTED with the sub-supplier's consent reference |
+| Sub-supplier consents | `acceptAllocation` | EDMA operator | consent reference |
+| Allocation withdrawn | `revokeAllocation` | EDMA operator | an ACCEPTED one only with the sub-supplier's consent or a dispute decision |
+| Milestone approved | attestations (section 10) | the client's key and the independent party's key (advance: the client's key) | under the milestone's schema |
+| Evidence complete | `settle` | anyone | pays the ACCEPTED allocations and leaves the rest with the main supplier |
+| Dispute opened | `setFrozen` | EDMA operator | as for an ordinary order |
+| Dispute decided: pay | attestation of the arbiter, then `settle` | the arbiter's key | under `arbitrationSchemaId` |
+| Dispute decided: refund | `cancelMilestone` | EDMA operator | as for an ordinary order |
+| Terms changed | `amendMilestones` | EDMA operator | replaces every unsettled milestone |
+
+The companies' keys do not send transactions for these steps: the operator records each step with a reference (a `bytes32`, for example the hash of the signed in-app record) that the contract stores or emits. The contract checks that a reference is present, not who consented.
+
+#### Organisations and approvers
+
+An organisation is the `orgId` under which the application owner admitted an attestor key in `PoVRegistry` (section 4.1), the same for every key a company ever has. A market order names `clientOrg` (required) and `arbiterOrg` (zero hash = no arbiter path); each milestone names `independentOrg` (zero hash = an advance milestone). The deployment provides, in the trade application, the shared fact type `MARKET_MILESTONE` with three purposes and three global schemas, each with one attestation per role and a maximum age of 7 days:
+
+| Schema | Roles | Purpose | Used for |
+|---|---|---|---|
+| `MARKET_MILESTONE_V1` | `CLIENT`, `INDEPENDENT` | `MILESTONE_RELEASE` | a milestone with an independent organisation |
+| `MARKET_ADVANCE_V1` | `CLIENT` | `ADVANCE` | an advance milestone |
+| `MARKET_DISPUTE_V1` | `ARBITER` | `DISPUTE_RELEASE` | the arbiter path (`arbitrationSchemaId`) |
+
+`createMarketOrder` accepts any active global schema of the trade application with the right shape: 2 required roles and 2 attestations when `independentOrg` is set, 1 and 1 for an advance milestone (`SchemaApproverMismatch` otherwise). If the second approval comes more than 7 days after the first, the gate returns `FAIL_STALE` and the first party signs again. Each fact counts once per purpose (section 5): the same `factHash` cannot release two market milestones under the same purpose, so a document that covers several lots needs a fact hash per lot.
+
+The organisations must be distinct: every `independentOrg` differs from `clientOrg` and from a non-zero `arbiterOrg` (`ApproverOrgsNotDistinct(milestoneId)`), and a non-zero `arbiterOrg` differs from `clientOrg` and from the organisation of the supplier's address when that address is an attestor of the trade application (`ArbiterOrgNotDistinct(arbiterOrg)`).
+
+#### Creating and funding
+
+```text
+createMarketOrder(orderId, supplier, corridorId, totalValue, clientOrg, arbiterOrg, groupRef, milestones)
+  milestones[i] = { milestoneId, amount, schemaId, independentOrg }
+fundMarketOrder(orderId, paymentRef, expectedReleaseRateBps, expectedTransferFeeBps)
+```
+
+- **Amounts in whole cents.** One cent is 10,000 base units (USDvf has 6 decimals). `totalValue` and every amount must be a multiple of it (`NotWholeCents(amount)`); the amounts must sum to exactly `totalValue` (`AmountsNotTotal(sum, totalValue)`); every amount above zero; 1 to 64 milestones. There are no weights: `getMilestone(...).weightBps` is informational. A contract with more than 64 lots is split into several orders with the same `groupRef`, which `MarketOrderCreated` carries for display (it is not stored).
+- **Advance milestones.** Together at most `maxAdvanceBps` of `totalValue` (`AdvanceCapExceeded`). `maxAdvanceBps()` is read when the order is created and kept in it (`getMarketOrder(orderId).maxAdvanceBps`); the deployment sets 3000 (30%), the contract allows at most 5000, and 0 refuses advance milestones.
+- **Funding with the expected fee rates.** Pass the release rate and the transfer rate the parties were shown. `fundMarketOrder` reverts `FeeTermsMismatch(feeCode, expected, actual)` unless the fee router's rate under `MARKET_RELEASE_FEE` and its rate under `TRANSFER_FEE` for the order's corridor equal them; it then fixes both for the order (`OrderFeeTermsFixed`, `TransferFeeTermsFixed`; `feeTermsOf`, `getMarketOrder`). The deployment's terms: release fee 0 bps, transfer fee 100 bps with a cumulative cap of 100 bps of the order total. The SDK's `marketFeeCodes()` returns the two fee codes; read the current rates with the fee router's `feeTerms`. `fundOrder` refuses a market order (`UseFundMarketOrder`), and `fundMarketOrder` an ordinary one (`NotMarketOrder`). While USDvf is closed the main supplier must be a participant (section 11.7).
+
+#### Allocations
+
+| Function | Rules |
+|---|---|
+| `allocate(orderId, milestoneId, subSupplier, amount, accepted, ref)` → `index` | market order FUNDED, milestone PENDING (frozen allowed); `subSupplier` not zero, the supplier, the treasury, the burn reserve, the `EDSD` contract, `TradeSettlement` or an OP Stack predeploy (`SubSupplierNotAllowed`), a participant while USDvf is closed (`SubSupplierNotParticipant`), without another live allocation on this milestone (`DuplicateSubSupplier`); `amount` above zero, at most `type(uint88).max`, whole cents; the live allocations of the milestone at most `tranche − CentMath.fee(tranche, release rate)` (`AllocationExceedsTranche(requested, available)`); at most 16 allocations per milestone, revoked ones included (`AllocationLimitReached`); `accepted = true` needs `ref ≠ 0` |
+| `acceptAllocation(orderId, milestoneId, index, ref)` | OFFERED → ACCEPTED; `ref ≠ 0` (the consent); milestone PENDING |
+| `revokeAllocation(orderId, milestoneId, index, reason, ref)` | OFFERED → REVOKED with any `reason`; ACCEPTED → REVOKED only with `SUB_SUPPLIER_CONSENT` or `DISPUTE_DECISION` and `ref ≠ 0` (`RevokeReasonNotAllowed`); works while `TradeSettlement` is paused |
+
+An allocation is named by `(orderId, milestoneId, index)`; the index (0 to 15) is in `AllocationOffered` and the SDK's `allocate` returns it. No USDvf moves until settlement: the allocated amount stays locked in the main supplier's wallet. `getAllocations(orderId, milestoneId)` lists them in index order with a status:
+
+| Status | Stored or derived | Meaning |
+|---|---|---|
+| OFFERED | stored | waiting for the sub-supplier's consent |
+| ACCEPTED | stored | will be paid at settlement |
+| REVOKED | stored | withdrawn; its amount went back to the main supplier |
+| PAID | derived | ACCEPTED on a SETTLED milestone |
+| LAPSED | derived | OFFERED on a SETTLED milestone; the amount stayed with the main supplier |
+| VOID | derived | OFFERED or ACCEPTED on a CANCELLED or REPLACED milestone; refunded with it |
+
+An indexer derives the same statuses from events: PAID and LAPSED from `AllocationPaid` and `AllocationLapsed`, VOID from `MilestoneCancelled` or `MilestoneReplaced` of the milestone (no event is emitted per allocation then). Allocate only to admitted parties: a sub-supplier removed from the participant list after its allocation was accepted blocks the milestone's settlement (`E_SUBSUPPLIER_NOT_PARTICIPANT`) until it is admitted again or the allocation is revoked with `DISPUTE_DECISION`.
+
+#### Settling a market milestone
+
+`settle(orderId, milestoneId, povHash, factHash, attestations)` as in section 11.3. Who signs, for a milestone that is not frozen:
+
+- a milestone with an independent organisation: exactly two attestations, one by a key of `clientOrg` and one by a key of the milestone's `independentOrg`, in either order, under the milestone's schema (`claimFor` builds the claim);
+- an advance milestone: exactly one attestation, by a key of `clientOrg`.
+
+Anything else — a third attestation, two keys of one organisation, the client of another order, an arbiter's attestation — is rejected `E_APPROVER_MISMATCH` (`FAIL_SIG`) before the gate, with no fact spent. Then every ACCEPTED sub-supplier must be able to receive (`E_SUBSUPPLIER_NOT_PARTICIPANT`, `FAIL_PENDING_FUNDS`, also before the gate). On PASS, in one transaction and one `EDSD.release`:
+
+1. release fee = `CentMath.fee(tranche, release rate)`, within the order's cumulative cap and the milestone's per-tranche cap (both rounded down to the cent); 0 with the deployment's terms;
+2. per ACCEPTED allocation, in index order: transfer fee = `CentMath.fee(amount, transferFeeBps)`, within what the order's cumulative transfer-fee cap still allows (rounded down to the cent); the sub-supplier receives `amount − transfer fee`;
+3. every fee is split with `CentMath.split`: half of its cents, rounded down, to the burn reserve, the rest to the treasury;
+4. the main supplier keeps `tranche − release fee − Σ ACCEPTED amounts`, free in its wallet; OFFERED allocations lapse.
+
+`CentMath.fee(amount, bps)` is the rate rounded half up to the cent; the SDK carries the same function (`cents.ts`). Example with the deployment's terms: an order of one milestone of 1,000,000.00 USDvf with an allocation of 600,000.00 ACCEPTED: the sub-supplier receives 594,000.00, the treasury and the burn reserve 3,000.00 each, and the main supplier keeps 400,000.00. `MilestoneSettled.fee` and the receipt's `fee` are the release fee; their `netToSupplier` is what the main supplier kept. The token's `Released.feeTotal` includes the sub-supplier payouts.
+
+`simulateSettle` gives the reason of a rejection before sending, including the two market reasons and the arbiter path.
+
+#### The arbiter path
+
+A frozen market milestone settles only on the arbiter path, when all of these hold: the order names an arbiter (`getMarketOrder(orderId).arbiterOrg` non-zero), an arbitration schema is set (`arbitrationSchemaId()` non-zero), and the call carries exactly one attestation, by a key of the arbiter organisation. The claim the arbiter signs is built under `arbitrationSchemaId`, not under the milestone's schema: build it with the SDK's `arbiterClaimFor(orderId, milestoneId, povHash, factHash)` (it throws when no arbitration schema is set). The rest is as for any market milestone: the reclaimed-lock check, the sub-supplier check, the gate, and the payout of the ACCEPTED allocations. Otherwise a frozen milestone is rejected `E_MILESTONE_FROZEN`; an arbiter's attestation on a milestone that is not frozen is rejected `E_APPROVER_MISMATCH`. The milestone stays marked frozen after it settled this way.
+
+`arbitrationSchemaId` is one value for every market order, read at settlement time: the admin's `setArbitrationSchema(0)` closes the arbiter path for every order at once, and a new schema applies at once to every order. A refund after a dispute is `cancelMilestone`; a partial outcome is an amendment that replaces the frozen milestone by frozen ones, one settled on the arbiter path and the other cancelled. Ordinary orders have no arbiter path.
+
+#### Term changes
+
+```text
+amendMilestones(orderId, replacement, amendRef, topUpRef)
+  replacement[i] = { milestoneId, amount, schemaId, independentOrg, frozen, allocations[] }
+  allocations[j] = { subSupplier, amount }
+```
+
+Every PENDING milestone of the funded market order, frozen ones included, is replaced: it becomes REPLACED, its lock is burned under `amendRef` (`MilestoneReplaced`; a lock already burned by `reclaimFor` is not burned twice), and its live allocations read VOID. SETTLED and CANCELLED milestones and PAID allocations are not touched. The new milestones need new ids (never used in the order, replaced and settled ones included), pass the same checks as at creation, and are minted in the main supplier's wallet under `amendRef`; their allocations are created ACCEPTED under `amendRef`, with the rules of `allocate`; a milestone with `frozen = true` is created frozen. If the new milestones total more than the replaced ones, `topUpRef` (the client's additional payment) must be non-zero (`TopUpRefRequired`); a decrease is refunded off-chain under `amendRef`. The order's total becomes `total − replaced + new`, and the advance cap is checked again. Limits: at most 64 milestones not REPLACED (`InvalidMilestoneCount`) and 128 entries in all, REPLACED included (`TooManyMilestoneEntries`). The fee terms fixed at funding stay. The call reverts as a whole while `TradeSettlement` or `EDSD` is paused. `getOrder(orderId).milestoneCount` counts every entry, `openCount` the PENDING ones; `getMilestoneIds` lists every entry.
+
+#### Events to index
+
+| Event | When | Use |
+|---|---|---|
+| `MarketOrderCreated(orderId, clientOrg, arbiterOrg, groupRef, maxAdvanceBps)` | `createMarketOrder`, after `OrderCreated` | parties; `groupRef` links orders of one contract |
+| `MarketMilestoneSet(orderId, milestoneId, amount, schemaId, independentOrg)` | per milestone at creation and at amendment | amount and approver of each milestone |
+| `TransferFeeTermsFixed(orderId, transferFeeBps, transferFeeCapBps)` | `fundMarketOrder`, after `OrderFeeTermsFixed` | transfer-fee terms of the order |
+| `AllocationOffered(orderId, milestoneId, index, subSupplier, amount, accepted, ref)` | `allocate`; at amendment with `accepted = true`, `ref = amendRef` | allocation created |
+| `AllocationAccepted(orderId, milestoneId, index, subSupplier, ref)` | `acceptAllocation` | consent recorded |
+| `AllocationRevoked(orderId, milestoneId, index, subSupplier, amount, reason, ref)` | `revokeAllocation` | withdrawn |
+| `AllocationPaid(orderId, milestoneId, index, subSupplier, gross, fee, net)` | `settle`, before `MilestoneSettled` | PAID; `fee` = transfer fee |
+| `AllocationLapsed(orderId, milestoneId, index, subSupplier, amount)` | `settle` | LAPSED |
+| `MilestoneReplaced(orderId, milestoneId, amount, amendRef)` | `amendMilestones`, per replaced milestone | REPLACED; its allocations VOID |
+| `MilestoneFrozen(orderId, milestoneId, true, "amendment")` | `amendMilestones`, per new milestone created frozen | on hold |
+| `MilestonesAmended(orderId, amendRef, topUpRef, oldRemaining, newRemaining, newTotalValue)` | last event of `amendMilestones` | new total |
+| `MaxAdvanceBpsSet(bps)`, `ArbitrationSchemaSet(schemaId)` | admin | parameters |
+
+From `EDSD`: `Reclaimed` and `LockedMint` with `amendRef` at an amendment, and `Released` at settlement. The existing events of section 11.5 apply to market orders too.
+
+#### Errors
+
+| Error | Meaning | What to do |
+|---|---|---|
+| `NotMarketOrder(orderId)`, `UseFundMarketOrder(orderId)` | a market function on an ordinary order, or `fundOrder` on a market order | use the other function |
+| `NotWholeCents(amount)` | an amount that is not whole cents (in the module's ABI, `TradeSettlementMarket`) | round to the cent |
+| `AmountsNotTotal(sum, totalValue)` | the milestone amounts do not sum to the total | fix the request |
+| `FeeTermsMismatch(feeCode, expectedRateBps, actualRateBps)` | the fee router's rate is not the one expected | read the terms; do not fund on unexpected terms; escalate |
+| `ZeroOrg()`, `ApproverOrgsNotDistinct(milestoneId)`, `ArbiterOrgNotDistinct(arbiterOrg)` | missing or overlapping organisations | fix the request |
+| `SchemaApproverMismatch(milestoneId, schemaId)` | the schema's roles do not fit the approvers | use the schema for that kind of milestone |
+| `AdvanceCapExceeded(advanceAmount, maxAmount)` | too much in advance milestones | fix the request |
+| `ZeroAmount()`, `AllocationTooLarge(amount)`, `AllocationExceedsTranche(requested, available)`, `AllocationLimitReached(milestoneId)` | allocation amount or count | fix the request |
+| `SubSupplierNotAllowed(account)` | the sub-supplier is a party or a system address that cannot be one | fix the request |
+| `SubSupplierNotParticipant(account)` | USDvf is closed and the sub-supplier is not admitted | complete onboarding, then retry |
+| `DuplicateSubSupplier(account)` | it already has a live allocation on the milestone | use that one |
+| `AllocationNotFound(milestoneId, index)`, `AllocationNotOffered(index, status)`, `AllocationNotLive(index, status)` | wrong index or status | read `getAllocations` |
+| `RevokeReasonNotAllowed(index, reason)` | an ACCEPTED allocation revoked with `OFFER_WITHDRAWN` | use `SUB_SUPPLIER_CONSENT` or `DISPUTE_DECISION` with a reference |
+| `NothingToAmend(orderId)`, `TooManyMilestoneEntries(entries)`, `TopUpRefRequired()` | amendment empty, too many entries, or an increase without top-up reference | fix the request |
+| `AdvanceLimitTooHigh(bps)`, `InvalidArbitrationSchema(schemaId)` | admin parameters out of bounds | fix the request |
+| `OnlyDelegateCall()` | the module was called directly | call `TradeSettlement` |
+
+`decodeError` of SDK 0.8.0 knows them all, including the two that are only in the module's ABI.
+
+#### Explicit gas limits
+
+Send `createMarketOrder`, `fundMarketOrder`, `cancelOrder` of a market order and `amendMilestones` with an explicit gas limit. Their gas grows with the number of milestones, and node estimates overshoot by far: for a 64-lot `createMarketOrder`, which uses about 8.0 M gas, `eth_estimateGas` answers about 24 M, above the per-transaction cap of 16,777,216 (2^24) that EIP-7825 nodes and Hardhat enforce, so a transaction sent with the estimate is refused. The SDK sends these four with the limit from `marketGasLimit(kind, counts)`, capped at `MARKET_GAS_LIMIT_CAP` = 16,000,000:
+
+| `kind` | Limit | Counts |
+|---|---|---|
+| `"create"` | 600,000 + 160,000 × lots | `lots` = milestones of the call |
+| `"fund"` | 400,000 + 90,000 × lots | `lots` = milestones of the order |
+| `"cancel"` | 250,000 + 50,000 × entries | `entries` = `getOrder().milestoneCount` |
+| `"amend"` | 400,000 + 60,000 × replaced + 230,000 × new + 50,000 × allocations | the PENDING milestones replaced, the new entries, the allocations they carry |
+
+The formulas have margins of about 25–60 % over the gas measured on the Hardhat network (`packages/contracts/test/settlement/MarketplaceGas.test.js`, `Marketplace.amend.test.js`). A client made with `withTxOptions({ gasLimit })` sends its own limit instead. Measured, for orientation: `createMarketOrder` 7,987,084 gas for 64 lots, `fundMarketOrder` 4,128,842, `cancelOrder` 2,061,390; `settle` with two attestations 627,176 without allocations and 1,274,913 with 16.
+
+#### The `market` section of the address file
+
+| Key | Content |
+|---|---|
+| `module` | address of `TradeSettlementMarket` (= `marketModule()`) |
+| `fees` | `transfer` and `marketRelease`, each `{ rateBps, cumulativeCapBps }` as set at deployment |
+| `factTypes` | `MARKET_MILESTONE` → its id |
+| `purposes` | `MILESTONE_RELEASE`, `ADVANCE`, `DISPUTE_RELEASE` → ids |
+| `roles` | `CLIENT`, `INDEPENDENT`, `ARBITER` → ids |
+| `schemas` | `MILESTONE`, `ADVANCE`, `DISPUTE` → the ids of `MARKET_MILESTONE_V1`, `MARKET_ADVANCE_V1`, `MARKET_DISPUTE_V1` |
+| `factPurposes` | the (fact type, purpose) pairs registered |
+| `maxAdvanceBps` | 3000 |
+| `arbitrationSchemaId` | the id of `MARKET_DISPUTE_V1` |
+| `attestors` | the demo approvers (by default on local chains only: dev accounts #60 to #62, a client, an inspector and an arbiter organisation); empty elsewhere |
+
+The deployment's read-back checks every item against the chain and refuses an address file without this section. The chain is the authority: read `maxAdvanceBps()`, `arbitrationSchemaId()` and the fee router's terms before relying on the file.
+
+#### SDK 0.8.0
+
+`EdmaClient` methods: `createMarketOrder`, `fundMarketOrder`, `allocate` (returns `index`), `acceptAllocation`, `revokeAllocation`, `amendMilestones`, `getMarketOrder`, `getMarketMilestone`, `getAllocations`, `isMarketOrder`, `maxAdvanceBps`, `arbitrationSchemaId`, `marketModule`, `marketFeeCodes`, `marketLimits`, `arbiterClaimFor`, `setMaxAdvanceBps`, `setArbitrationSchema`; `cancelOrder` sends an explicit gas limit for a market order; `simulateSettle` covers the market reasons and the arbiter path. Exports: `marketGasLimit`, `MARKET_GAS_LIMIT_CAP`. Types: `MilestoneStatus.REPLACED`, `AllocationStatus`, `RevokeReason`, `MarketMilestoneInput`, `AmendedMilestoneInput`, `AllocationInput`, `MarketOrder`, `MarketMilestone`, `Allocation` (with its `index`).
 
 ## 12. Building your own application on the verification layer
 
@@ -3040,10 +3228,10 @@ async function checkCertificate(energy, gate, tokenId) {
 
 ### 15.1 Installing the SDK from the repository
 
-`@edma/sdk` 0.7.0 lives in `packages/sdk`. It is marked `private` and is not published to any package registry. Its build output (`packages/sdk/dist`) is not committed.
+`@edma/sdk` 0.8.0 lives in `packages/sdk`. It is marked `private` and is not published to any package registry. Its build output (`packages/sdk/dist`) is not committed.
 
-1. Pack it: `packages/sdk/scripts/pack.sh` builds it from its sources with the TypeScript compiler in Docker and runs `npm pack`. The result is `packages/sdk/pack/edma-sdk-0.7.0.tgz` (not committed), with its SHA-256 next to it: `package.json`, the SDK's README and `dist/` (JavaScript, `.d.ts` declarations, and `SOURCE_SHA256`, the fingerprint of the sources it was built from). The same sources give the same tarball.
-2. Install it from that file in your project: `npm install /path/to/edma-sdk-0.7.0.tgz`. Its one runtime dependency, ethers v6 (^6.13), comes from your registry. Then `require("@edma/sdk")` or `import { EdmaClient } from "@edma/sdk"`, with the TypeScript declarations.
+1. Pack it: `packages/sdk/scripts/pack.sh` builds it from its sources with the TypeScript compiler in Docker and runs `npm pack`. The result is `packages/sdk/pack/edma-sdk-0.8.0.tgz` (not committed), with its SHA-256 next to it: `package.json`, the SDK's README and `dist/` (JavaScript, `.d.ts` declarations, and `SOURCE_SHA256`, the fingerprint of the sources it was built from). The same sources give the same tarball.
+2. Install it from that file in your project: `npm install /path/to/edma-sdk-0.8.0.tgz`. Its one runtime dependency, ethers v6 (^6.13), comes from your registry. Then `require("@edma/sdk")` or `import { EdmaClient } from "@edma/sdk"`, with the TypeScript declarations.
 3. `packages/sdk/scripts/pack.sh --test` checks that step in a clean `node:22` container: the tarball installs into an empty project, `require("@edma/sdk")` loads with its main exports, and a strict TypeScript file compiles against the installed declarations.
 4. Pin the SDK to the commit whose contracts were deployed. The SDK's ABIs are generated from the compiled contracts (`abis.ts`); a deployment from another commit may have other ABIs.
 
@@ -3091,7 +3279,7 @@ Every client's `fromDeployment` throws a `DeploymentKeyError` naming the missing
 |---|---|
 | `evidence.ts` | `canonicalJson`, `povHashOf`, `billOfLadingFactHash`, `normalizeBillOfLading`, `subjectOf`, `uniquenessKeyOf`, `attestorsHashOf`, `recordHashOf`, `recordIdOf`, `receiptIdOf`, `meterSubjectOf`, `meterFactOf`, `bindSubjectOf`, `carbonSubjectOf`, `serialKeyOf`, `canonicalSerial`, `isCanonicalSerial`, `sameSerialKey` |
 | `signer.ts` | `AttestorSigner`, `attestationDigest`, `recoverAttestor`, `isSignedFor`, `ATTESTATION_TYPES`, `povDomain` |
-| `client.ts` | `EdmaClient`: orders, `settle`, `simulateSettle`, locks, balances, redemption, the closed loop (`transfersOpen`, `isParticipant`, `canReceive`, `checkTransfer`), pause state, fee terms and quotes |
+| `client.ts` | `EdmaClient`: orders, `settle`, `simulateSettle`, locks, balances, redemption, the closed loop (`transfersOpen`, `isParticipant`, `canReceive`, `checkTransfer`), pause state, fee terms and quotes; market orders (section 11.9); `marketGasLimit`, `MARKET_GAS_LIMIT_CAP` |
 | `gate.ts` | `GateClient`: records, attestors, `checkRecordHash`, `checkAttestors`, `revoke`, `pause`, `simulateVerifyAs` |
 | `registry.ts` | `RegistryClient`: applications, consumers, schemas, attestors, active periods (`earliestIssuedAt`), shared fact types |
 | `energy.ts` | `EnergyClient`: devices, meter windows, ETT, CLE, serials, carbon claims, simulations |
@@ -3106,7 +3294,7 @@ Every client's `fromDeployment` throws a `DeploymentKeyError` naming the missing
 ### 15.4 Reading records, orders and tokens
 
 - Records: `GateClient.getRecord`, `isValid`, `recordOf(appId, subject)`, `getRecordAttestors`, `recordHash`; also `EdmaClient.getRecord`.
-- Orders: `EdmaClient.getOrder`, `getMilestoneIds`, `getMilestone`, `getReceipt`, `feeTermsOf`, `lockOf`.
+- Orders: `EdmaClient.getOrder`, `getMilestoneIds`, `getMilestone`, `getReceipt`, `feeTermsOf`, `lockOf`; market orders: `isMarketOrder`, `getMarketOrder`, `getMarketMilestone`, `getAllocations`.
 - USDvf: `balancesOf(holder)` (total, locked, free), `getLock(lockId, controller)`, `getRedemption(id)` (with the `fee` fixed at request), `edsdTotals()` (with `totalRedemptionFees`), `redemptionFee()` (rate, recipient, maximum), `quoteRedemptionFee(amount, holder?)` (the fee a request made now would fix, with `centFee`). `requestRedemption` returns the fee it fixed, `settleRedemption` the amount burned and the fee; the admin sets the fee with `setRedemptionFee(bps, recipient)`.
 - Energy: `getDevice`, `ettOf(producer)`, `getCertificate`, `tokenOfSerial`, `getCarbonIssue`.
 - Every revert is thrown as an `EdmaRevertError` with `errorName` and `errorArgs`; `decodeError(anything)` does the same for an error or raw revert data caught elsewhere (section 11.8).
@@ -3232,7 +3420,7 @@ Neither exists. The testnet is planned as chain 7410 settling on Sepolia, mainne
 
 - The contracts are not upgradeable. A new deployment means new addresses for every contract, a new gate, new application spaces, and a new exporter and mirror. Records, orders and balances do not move to a new deployment.
 - Attestations are bound to the chain id, the gate and the consumer: signatures made for one deployment are worthless on another.
-- The SDK is versioned with the contracts (0.6.0 follows decision D-30; 0.7.0 adds transaction options, finality waiting, paginated scans, the `EventIndexer` and the installable tarball, without changing what it reads from the contracts). Use the SDK of the commit that was deployed; its changelog is in `packages/sdk/README.md`.
+- The SDK is versioned with the contracts (0.6.0 follows decision D-30; 0.7.0 adds transaction options, finality waiting, paginated scans, the `EventIndexer` and the installable tarball, without changing what it reads from the contracts; 0.8.0 adds the market orders of section 11.9, explicit gas limits for the market transactions, and the ABI of `TradeSettlementMarket`, so 16 contracts). Use the SDK of the commit that was deployed; its changelog is in `packages/sdk/README.md`.
 
 ### 16.4 Pauses and incidents as an integrator sees them
 

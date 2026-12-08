@@ -5,7 +5,7 @@
 // bytes32 / address / bytes values are 0x-prefixed hex strings; uint256 values are bigint;
 // uint64 timestamps and uint16/uint32 values are number.
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.CertificateFamily = exports.BuybackState = exports.RedemptionState = exports.LockState = exports.MilestoneStatus = exports.OrderStatus = exports.AttestorStatus = exports.RecordStatus = exports.Outcome = exports.BRIDGED_TOKEN_NAME = exports.TOKEN_SYMBOL = exports.TOKEN_NAME = void 0;
+exports.CertificateFamily = exports.BuybackState = exports.RedemptionState = exports.LockState = exports.RevokeReason = exports.AllocationStatus = exports.MilestoneStatus = exports.OrderStatus = exports.AttestorStatus = exports.RecordStatus = exports.Outcome = exports.BRIDGED_TOKEN_NAME = exports.TOKEN_SYMBOL = exports.TOKEN_NAME = void 0;
 /**
  * Public name and symbol of the settlement token (the `EDSD` contract on EDMA L2), as its
  * `name()` / `symbol()` return them. Identifiers in this SDK (`EdsdBridgeClient`, `edsd` fields,
@@ -58,7 +58,31 @@ var MilestoneStatus;
     MilestoneStatus[MilestoneStatus["PENDING"] = 1] = "PENDING";
     MilestoneStatus[MilestoneStatus["SETTLED"] = 2] = "SETTLED";
     MilestoneStatus[MilestoneStatus["CANCELLED"] = 3] = "CANCELLED";
+    /** a milestone of a market order replaced by `amendMilestones` (final) */
+    MilestoneStatus[MilestoneStatus["REPLACED"] = 4] = "REPLACED";
 })(MilestoneStatus || (exports.MilestoneStatus = MilestoneStatus = {}));
+/**
+ * ITradeSettlement.AllocationStatus. Stored: OFFERED, ACCEPTED, REVOKED. Derived by
+ * `getAllocations`, never stored: PAID (ACCEPTED on a SETTLED milestone), LAPSED (OFFERED on a
+ * SETTLED milestone), VOID (OFFERED or ACCEPTED on a CANCELLED or REPLACED milestone).
+ */
+var AllocationStatus;
+(function (AllocationStatus) {
+    AllocationStatus[AllocationStatus["NONE"] = 0] = "NONE";
+    AllocationStatus[AllocationStatus["OFFERED"] = 1] = "OFFERED";
+    AllocationStatus[AllocationStatus["ACCEPTED"] = 2] = "ACCEPTED";
+    AllocationStatus[AllocationStatus["REVOKED"] = 3] = "REVOKED";
+    AllocationStatus[AllocationStatus["PAID"] = 4] = "PAID";
+    AllocationStatus[AllocationStatus["LAPSED"] = 5] = "LAPSED";
+    AllocationStatus[AllocationStatus["VOID"] = 6] = "VOID";
+})(AllocationStatus || (exports.AllocationStatus = AllocationStatus = {}));
+/** ITradeSettlement.RevokeReason. An ACCEPTED allocation needs SUB_SUPPLIER_CONSENT or DISPUTE_DECISION. */
+var RevokeReason;
+(function (RevokeReason) {
+    RevokeReason[RevokeReason["OFFER_WITHDRAWN"] = 0] = "OFFER_WITHDRAWN";
+    RevokeReason[RevokeReason["SUB_SUPPLIER_CONSENT"] = 1] = "SUB_SUPPLIER_CONSENT";
+    RevokeReason[RevokeReason["DISPUTE_DECISION"] = 2] = "DISPUTE_DECISION";
+})(RevokeReason || (exports.RevokeReason = RevokeReason = {}));
 /** IEDSD.LockState */
 var LockState;
 (function (LockState) {

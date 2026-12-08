@@ -59,6 +59,30 @@ export enum MilestoneStatus {
   PENDING = 1,
   SETTLED = 2,
   CANCELLED = 3,
+  /** a milestone of a market order replaced by `amendMilestones` (final) */
+  REPLACED = 4,
+}
+
+/**
+ * ITradeSettlement.AllocationStatus. Stored: OFFERED, ACCEPTED, REVOKED. Derived by
+ * `getAllocations`, never stored: PAID (ACCEPTED on a SETTLED milestone), LAPSED (OFFERED on a
+ * SETTLED milestone), VOID (OFFERED or ACCEPTED on a CANCELLED or REPLACED milestone).
+ */
+export enum AllocationStatus {
+  NONE = 0,
+  OFFERED = 1,
+  ACCEPTED = 2,
+  REVOKED = 3,
+  PAID = 4,
+  LAPSED = 5,
+  VOID = 6,
+}
+
+/** ITradeSettlement.RevokeReason. An ACCEPTED allocation needs SUB_SUPPLIER_CONSENT or DISPUTE_DECISION. */
+export enum RevokeReason {
+  OFFER_WITHDRAWN = 0,
+  SUB_SUPPLIER_CONSENT = 1,
+  DISPUTE_DECISION = 2,
 }
 
 /** PoVTypes.Claim — what is being verified. Every field is covered by each attestor's signature. */
@@ -266,6 +290,65 @@ export interface MilestoneInput {
   /** share of the order total; all weights of an order sum to 10000 */
   weightBps: number;
   schemaId: Hex;
+}
+
+/** ITradeSettlement.MarketMilestoneInput: one milestone of `createMarketOrder`. */
+export interface MarketMilestoneInput {
+  milestoneId: Hex;
+  /** explicit, whole cents (a multiple of 10^4 base units); the amounts sum to the order total */
+  amount: bigint;
+  /** an active global schema with 2 required roles (1 for an advance milestone) */
+  schemaId: Hex;
+  /** PoV organisation id of the independent approver; zero hash = advance milestone (client alone) */
+  independentOrg: Hex;
+}
+
+/** ITradeSettlement.AllocationInput: an allocation created ACCEPTED by `amendMilestones`. */
+export interface AllocationInput {
+  subSupplier: Hex;
+  /** whole cents */
+  amount: bigint;
+}
+
+/** ITradeSettlement.AmendedMilestoneInput: one new milestone of `amendMilestones`. */
+export interface AmendedMilestoneInput extends MarketMilestoneInput {
+  /** created frozen (a dispute carried over to the new milestone) */
+  frozen: boolean;
+  allocations: AllocationInput[];
+}
+
+/** ITradeSettlement.MarketOrder (`getMarketOrder`); all zero for an order that is not a market order. */
+export interface MarketOrder {
+  clientOrg: Hex;
+  /** zero hash = no arbiter path */
+  arbiterOrg: Hex;
+  /** snapshot of maxAdvanceBps at creation */
+  maxAdvanceBps: number;
+  /** fixed at funding (FEE_TRANSFER); 0 until funded */
+  transferFeeBps: number;
+  transferFeeCapBps: number;
+  transferFeesCharged: bigint;
+}
+
+/** ITradeSettlement.MarketMilestone (`getMarketMilestone`). */
+export interface MarketMilestone {
+  /** zero hash = advance milestone */
+  independentOrg: Hex;
+  /** Σ amounts of the OFFERED and ACCEPTED allocations */
+  allocatedLive: bigint;
+  /** allocations ever created on it, revoked ones included (at most 16) */
+  allocationCount: number;
+  /** total transfer fee taken at its settlement */
+  transferFee: bigint;
+}
+
+/** ITradeSettlement.Allocation, with its derived status (`getAllocations`). */
+export interface Allocation {
+  /** index on the milestone (0…15): how `acceptAllocation` / `revokeAllocation` name it */
+  index: number;
+  subSupplier: Hex;
+  status: AllocationStatus;
+  amount: bigint;
 }
 
 /** ITradeSettlement.Order */

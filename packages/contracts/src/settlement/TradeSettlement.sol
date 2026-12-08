@@ -56,7 +56,7 @@ interface IPoVGateRegistryView {
 ///      record (for `povHash`). Every value so rebuilt is fixed for ever once the milestone settled.
 ///
 ///      Market orders: the operator functions `createMarketOrder`, `allocate`,
-///      `acceptAllocation` and `revokeAllocation` run the code of `marketModule`
+///      `acceptAllocation`, `revokeAllocation` and `amendMilestones` run the code of `marketModule`
 ///      (TradeSettlementMarket, created by the constructor) by DELEGATECALL, after this
 ///      contract's role and pause checks: same storage, same address, so EDSD and the gate see
 ///      this contract and no lock rule changes. It keeps the deployed code of this contract
@@ -81,6 +81,8 @@ contract TradeSettlement is ITradeSettlement, TradeSettlementStorage, PermanentA
     uint256 public constant MAX_ALLOCATIONS_PER_MILESTONE = _MAX_ALLOCATIONS;
     /// @inheritdoc ITradeSettlement
     uint256 public constant MAX_MARKET_MILESTONES = _MAX_MARKET_MILESTONES;
+    /// @inheritdoc ITradeSettlement
+    uint256 public constant MAX_MILESTONE_ENTRIES = _MAX_MILESTONE_ENTRIES;
     /// @inheritdoc ITradeSettlement
     uint256 public constant MAX_ADVANCE_BPS_LIMIT = _MAX_ADVANCE_BPS;
 
@@ -417,6 +419,18 @@ contract TradeSettlement is ITradeSettlement, TradeSettlementStorage, PermanentA
         _delegateToMarketModule();
     }
 
+    /// @inheritdoc ITradeSettlement
+    function amendMilestones(bytes32 orderId, AmendedMilestoneInput[] calldata replacement, bytes32 amendRef, bytes32 topUpRef)
+        external
+        onlyRole(OPERATOR_ROLE)
+        whenNotPaused
+        nonReentrant
+    {
+        // Not _delegateToMarketModule: its assembly `return` would end the call before the
+        // nonReentrant modifier resets the guard. This returns normally (no return value).
+        _delegateToMarketModuleNoReturn();
+    }
+
     // ─── Admin ──────────────────────────────────────────────────────────────────
 
     /// @inheritdoc ITradeSettlement
@@ -479,9 +493,16 @@ contract TradeSettlement is ITradeSettlement, TradeSettlementStorage, PermanentA
             emit SettlementRejected(orderId, milestoneId, PoVTypes.Outcome.FAIL_PENDING_FUNDS, "E_ORDER_NOT_FUNDED");
             return (false, PoVTypes.Outcome.FAIL_PENDING_FUNDS, bytes32(0));
         }
-        if (ms.frozen) {
-            emit SettlementRejected(orderId, milestoneId, PoVTypes.Outcome.FAIL_REVOKED, "E_MILESTONE_FROZEN");
-            return (false, PoVTypes.Outcome.FAIL_REVOKED, bytes32(0));
+        // A frozen milestone settles only on the arbiter path (market orders): then the claim is
+        // made under the arbitration schema, and the arbiter's organisation is the approver check.
+        bytes32 schemaId = ms.schemaId;
+        bool frozen = ms.frozen;
+        if (frozen) {
+            schemaId = o.market ? _arbitrationSchemaFor(orderId, attestations) : bytes32(0);
+            if (schemaId == bytes32(0)) {
+                emit SettlementRejected(orderId, milestoneId, PoVTypes.Outcome.FAIL_REVOKED, "E_MILESTONE_FROZEN");
+                return (false, PoVTypes.Outcome.FAIL_REVOKED, bytes32(0));
+            }
         }
 
         // The claim is built here, from stored data. The submitter chooses only the two hashes,
@@ -498,7 +519,7 @@ contract TradeSettlement is ITradeSettlement, TradeSettlementStorage, PermanentA
         // Market milestone: who approves and who is paid are checked here, before the gate, so a
         // mismatch spends no fact and moves no attestor counter.
         if (o.market) {
-            if (!_approversMatch(orderId, milestoneId, attestations)) {
+            if (!frozen && !_approversMatch(orderId, milestoneId, attestations)) {
                 emit SettlementRejected(orderId, milestoneId, PoVTypes.Outcome.FAIL_SIG, "E_APPROVER_MISMATCH");
                 return (false, PoVTypes.Outcome.FAIL_SIG, bytes32(0));
             }
@@ -513,7 +534,7 @@ contract TradeSettlement is ITradeSettlement, TradeSettlementStorage, PermanentA
             PoVTypes.Claim({
                 appId: appId,
                 subject: subject,
-                schemaId: ms.schemaId,
+                schemaId: schemaId,
                 povHash: povHash,
                 factHash: factHash
             }),
@@ -875,6 +896,22 @@ contract TradeSettlement is ITradeSettlement, TradeSettlementStorage, PermanentA
         return (first == clientOrg && second == independentOrg) || (first == independentOrg && second == clientOrg);
     }
 
+    /// @dev Arbiter path of a frozen market milestone (M-8): exactly one attestation, of the
+    ///      order's arbiter organisation, while an arbitration schema is set. Returns that schema,
+    ///      or 0 when the path is closed (no arbiter named, no schema set, or other attestations).
+    function _arbitrationSchemaFor(bytes32 orderId, PoVTypes.Attestation[] calldata attestations)
+        private
+        view
+        returns (bytes32 schemaId)
+    {
+        bytes32 arbiterOrg = _marketOrders[orderId].arbiterOrg;
+        schemaId = _arbitrationSchemaId;
+        if (
+            arbiterOrg == bytes32(0) || schemaId == bytes32(0) || attestations.length != 1
+                || _orgOf(attestations[0].attestor) != arbiterOrg
+        ) return bytes32(0);
+    }
+
     function _orgOf(address attestor) private view returns (bytes32) {
         return IPoVRegistry(registry).getAttestor(appId, attestor).orgId;
     }
@@ -906,6 +943,18 @@ contract TradeSettlement is ITradeSettlement, TradeSettlementStorage, PermanentA
             returndatacopy(ptr, 0, returndatasize())
             if iszero(ok) { revert(ptr, returndatasize()) }
             return(ptr, returndatasize())
+        }
+    }
+
+    /// @dev Like `_delegateToMarketModule`, for a function without return value guarded by a
+    ///      modifier with code after the body (nonReentrant): reverts with the module's revert
+    ///      data, otherwise returns to the caller normally so that the modifier completes.
+    function _delegateToMarketModuleNoReturn() private {
+        (bool ok, bytes memory ret) = marketModule.delegatecall(msg.data);
+        if (!ok) {
+            assembly ("memory-safe") {
+                revert(add(ret, 0x20), mload(ret))
+            }
         }
     }
 

@@ -5,7 +5,9 @@
 //   signer.ts    EIP-712 attestations for the PoV gate
 //   decode.ts    verdicts (Outcome + E_* reason), custom errors and events of every contract
 //   client.ts    EdmaClient: TradeSettlement / EDSD / FeeRouter; `settle` is one transaction;
-//                the closed loop of USDvf (D-30): participants, transfersOpen, canReceive
+//                the closed loop of USDvf (D-30): participants, transfersOpen, canReceive;
+//                market orders (0.8.0): create / fund / allocate / amend, arbiter claims,
+//                explicit gas limits (marketGasLimit)
 //   roles.ts     RoleAdmin: grant / revoke / hasRole, default-admin hand-over, who holds what
 //   gate.ts      GateClient: records, attestors, pause, revoke, record-hash checks
 //   registry.ts  RegistryClient: applications, schemas, attestors, guardian, fact types
@@ -142,6 +144,9 @@ export {
   canBeParticipant,
   OP_STACK_PREDEPLOY_FIRST,
   OP_STACK_PREDEPLOY_LAST,
+  MARKET_GAS_LIMIT_CAP,
+  marketGasLimit,
+  type MarketLimits,
   type EdsdTotals,
   type SimulatedSettle,
 } from "./client";

@@ -42,10 +42,12 @@ describe("SDK ABIs and decoders against the compiled contracts", function () {
     for (const name of CONTRACTS) artifacts[name] = await hre.artifacts.readArtifact(name);
   });
 
-  it("knows the fifteen contracts, the three bridge tokens included", function () {
+  it("knows the sixteen contracts, the three bridge tokens and TradeSettlement's market module included", function () {
     expect([...sdk.CONTRACT_NAMES].sort()).to.deep.equal([...CONTRACTS].sort());
     expect(Object.keys(sdk.ABIS).sort()).to.deep.equal([...CONTRACTS].sort());
-    expect(CONTRACTS).to.have.length(15);
+    expect(CONTRACTS).to.have.length(16);
+    expect(CONTRACTS[CONTRACTS.length - 1]).to.equal("TradeSettlementMarket");
+    expect(constantName("TradeSettlementMarket")).to.equal("TRADE_SETTLEMENT_MARKET_ABI");
     expect(CONTRACTS).to.include.members(["L1EDSD", "L2EDM", "L1EDMBurnLedger"]);
     expect(constantName("L1EDSD")).to.equal("L1_EDSD_ABI");
     expect(constantName("L2EDM")).to.equal("L2_EDM_ABI");

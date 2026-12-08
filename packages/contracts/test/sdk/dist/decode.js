@@ -63,9 +63,10 @@ const OUTCOME_MEANING = {
 };
 /**
  * Every reason code the contracts emit with a verdict, and what it means.
- * The E_* codes of the gate are listed in IPoVGate.verify; E_ORDER_NOT_FUNDED and
- * E_MILESTONE_FROZEN and E_LOCK_RECLAIMED are TradeSettlement's, E_WINDOW_ALREADY_MINTED is EnergyApplication's
- * (these three are answered by the application itself: the gate is not asked).
+ * The E_* codes of the gate are listed in IPoVGate.verify; E_ORDER_NOT_FUNDED,
+ * E_MILESTONE_FROZEN, E_LOCK_RECLAIMED, E_APPROVER_MISMATCH and E_SUBSUPPLIER_NOT_PARTICIPANT
+ * are TradeSettlement's, E_WINDOW_ALREADY_MINTED is EnergyApplication's (these are answered by
+ * the application itself: the gate is not asked, no fact is spent).
  */
 exports.REASONS = {
     PASS: "the claim was verified and its record written",
@@ -87,7 +88,9 @@ exports.REASONS = {
     E_SUBJECT_ALREADY_VERIFIED: "this subject already has a valid record",
     E_FACT_ALREADY_CLAIMED: "this fact was already used for the same purpose (one-claim)",
     E_ORDER_NOT_FUNDED: "the order is not funded",
-    E_MILESTONE_FROZEN: "the milestone is frozen",
+    E_MILESTONE_FROZEN: "the milestone is frozen; a frozen milestone of a market order settles only on the arbiter path (exactly one attestation of the order's arbiter organisation, under TradeSettlement.arbitrationSchemaId, while both are set)",
+    E_APPROVER_MISMATCH: "market order: the attestations are not exactly one of the order's client organisation and one of the milestone's independent organisation (for an advance milestone: one, of the client organisation); organisations are read from the PoV registry. An arbiter attestation on a milestone that is not frozen is refused here too",
+    E_SUBSUPPLIER_NOT_PARTICIPANT: "market order: a sub-supplier with an ACCEPTED allocation on this milestone cannot receive USDvf (not a participant of the closed loop); the admin of the EDSD contract re-admits it, or the operator revokes the allocation (dispute decision)",
     E_LOCK_RECLAIMED: "the milestone's USDvf lock was reclaimed by the admin of the EDSD contract (reclaimFor, after TradeSettlement lost CONTROLLER_ROLE): the tranche no longer exists; the operator cancels the milestone",
     E_WINDOW_ALREADY_MINTED: "this exact meter window of the device was already minted",
 };
@@ -120,6 +123,31 @@ exports.ERROR_EXPLANATIONS = {
     ParticipantNotAllowed: "this address can never be a participant of the USDvf closed loop: the zero address, the EDSD contract itself or an OP Stack predeploy (0x4200…0000 – 0x4200…07ff)",
     TransfersAlreadyOpen: "USDvf transfers are already open: openTransfers is one-way and was called before",
     RedemptionFeeTooHigh: "the redemption fee rate is above MAX_REDEMPTION_FEE_BPS (100 basis points, 1%), the most the EDSD contract accepts (D-37)",
+    // Market orders (SDK 0.8.0).
+    NotWholeCents: "an amount of a market order (total, milestone, allocation) is not a whole number of cents: it must be a multiple of 10^4 base units of USDvf (CentMath; raised by TradeSettlement's market module)",
+    OnlyDelegateCall: "TradeSettlementMarket (the market module) was called directly: its functions run only inside TradeSettlement; call TradeSettlement instead",
+    NotMarketOrder: "the order is an ordinary order; this function is for market orders (createMarketOrder)",
+    UseFundMarketOrder: "the order is a market order: fund it with fundMarketOrder (with the expected fee rates), not fundOrder",
+    AmountsNotTotal: "the milestone amounts of a market order do not sum to its total value exactly (or one amount alone exceeds it)",
+    FeeTermsMismatch: "the fee router's rate for this fee code is not the rate expected by the caller: the terms changed since they were shown; read them again (feeTerms) before funding",
+    ZeroOrg: "the client organisation of a market order is the zero hash",
+    ApproverOrgsNotDistinct: "a milestone's independent organisation equals the order's client organisation or its arbiter organisation",
+    ArbiterOrgNotDistinct: "the arbiter organisation equals the client organisation, or the supplier's organisation (the supplier's address is an attestor of the trade application): the arbiter must be a separate organisation",
+    SchemaApproverMismatch: "the schema does not ask for exactly the approvers of the milestone: 2 required roles and 2 attestations with an independent organisation, 1 and 1 for an advance milestone",
+    AdvanceCapExceeded: "the advance milestones (no independent organisation) together exceed maxAdvanceBps of the order total",
+    AdvanceLimitTooHigh: "setMaxAdvanceBps: above MAX_ADVANCE_BPS_LIMIT (5000 basis points)",
+    InvalidArbitrationSchema: "setArbitrationSchema: the schema is not an active global schema of the trade application with exactly one required role and one attestation",
+    AllocationExceedsTranche: "the allocations of the milestone would exceed its tranche minus the release fee (`available` is what is left)",
+    AllocationLimitReached: "the milestone already has 16 allocations (revoked ones count)",
+    SubSupplierNotAllowed: "this address cannot be a sub-supplier: zero, the order's supplier, a fee recipient, the EDSD contract, TradeSettlement or an OP Stack predeploy",
+    SubSupplierNotParticipant: "the sub-supplier is not a participant of the USDvf closed loop: the admin of the EDSD contract admits it first",
+    DuplicateSubSupplier: "the sub-supplier already has a live (OFFERED or ACCEPTED) allocation on this milestone",
+    AllocationNotOffered: "only an OFFERED allocation can be accepted",
+    AllocationNotLive: "the allocation is not OFFERED or ACCEPTED (already revoked)",
+    RevokeReasonNotAllowed: "an ACCEPTED allocation is revoked only with SUB_SUPPLIER_CONSENT or DISPUTE_DECISION and a non-zero reference",
+    TooManyMilestoneEntries: "amendMilestones: the order would have more than 128 milestone entries (replaced ones included)",
+    NothingToAmend: "amendMilestones: no replacement milestone was given (or the order has no PENDING milestone)",
+    TopUpRefRequired: "amendMilestones: the new milestones total more than the replaced ones; the reference of the client's top-up payment is required",
 };
 /** The sentence `ERROR_EXPLANATIONS` has for an error name, or undefined. */
 function explainError(errorName) {
