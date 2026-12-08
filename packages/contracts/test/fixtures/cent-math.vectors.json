@@ -1,0 +1,487 @@
+{
+  "about": "Golden vectors of CentMath (packages/contracts/src/libraries/CentMath.sol) and of the SDK's cents.ts. All values are decimal strings in base units of USDvf (6 decimals; one cent = 10000). fee = ((amount*bps + 50000000) / 100000000) * 10000; split: burn = ((fee / 10000) / 2) * 10000, treasury = fee - burn; floor = (x / 10000) * 10000; whole = x % 10000 == 0.",
+  "cent": "10000",
+  "bps": "10000",
+  "fee": [
+    {
+      "name": "1% of 333,333.33 -> 3,333.33",
+      "amount": "333333330000",
+      "bps": "100",
+      "fee": "3333330000"
+    },
+    {
+      "name": "1% of 0.50 -> 0.01",
+      "amount": "500000",
+      "bps": "100",
+      "fee": "10000"
+    },
+    {
+      "name": "1% of 0.49 -> 0.00",
+      "amount": "490000",
+      "bps": "100",
+      "fee": "0"
+    },
+    {
+      "name": "0.5% of 356,400.00 -> 1,782.00",
+      "amount": "356400000000",
+      "bps": "50",
+      "fee": "1782000000"
+    },
+    {
+      "name": "0.5% of 100,000.00 -> 500.00",
+      "amount": "100000000000",
+      "bps": "50",
+      "fee": "500000000"
+    },
+    {
+      "name": "0.5% of 0.01 -> 0.00",
+      "amount": "10000",
+      "bps": "50",
+      "fee": "0"
+    },
+    {
+      "name": "1% of 600,000.00 -> 6,000.00",
+      "amount": "600000000000",
+      "bps": "100",
+      "fee": "6000000000"
+    },
+    {
+      "name": "1% of 10,000,000.00 -> 100,000.00",
+      "amount": "10000000000000",
+      "bps": "100",
+      "fee": "100000000000"
+    },
+    {
+      "name": "1% of 0.50: exact half cent rounds up",
+      "amount": "500000",
+      "bps": "100",
+      "fee": "10000"
+    },
+    {
+      "name": "1% of 0.50 minus 1 base unit: just below half rounds down",
+      "amount": "499999",
+      "bps": "100",
+      "fee": "0"
+    },
+    {
+      "name": "1% of 0.50 plus 1 base unit: just above half rounds up",
+      "amount": "500001",
+      "bps": "100",
+      "fee": "10000"
+    },
+    {
+      "name": "0.5% of 1.00: exact half cent rounds up",
+      "amount": "1000000",
+      "bps": "50",
+      "fee": "10000"
+    },
+    {
+      "name": "0.5% of 1.00 minus 1 base unit: just below half rounds down",
+      "amount": "999999",
+      "bps": "50",
+      "fee": "0"
+    },
+    {
+      "name": "0.5% of 1.00 plus 1 base unit: just above half rounds up",
+      "amount": "1000001",
+      "bps": "50",
+      "fee": "10000"
+    },
+    {
+      "name": "1% of 1.50: exact half cent rounds up",
+      "amount": "1500000",
+      "bps": "100",
+      "fee": "20000"
+    },
+    {
+      "name": "1% of 1.50 minus 1 base unit: just below half rounds down",
+      "amount": "1499999",
+      "bps": "100",
+      "fee": "10000"
+    },
+    {
+      "name": "1% of 1.50 plus 1 base unit: just above half rounds up",
+      "amount": "1500001",
+      "bps": "100",
+      "fee": "20000"
+    },
+    {
+      "name": "0.01% of 50.00: exact half cent rounds up",
+      "amount": "50000000",
+      "bps": "1",
+      "fee": "10000"
+    },
+    {
+      "name": "0.01% of 50.00 minus 1 base unit: just below half rounds down",
+      "amount": "49999999",
+      "bps": "1",
+      "fee": "0"
+    },
+    {
+      "name": "0.01% of 50.00 plus 1 base unit: just above half rounds up",
+      "amount": "50000001",
+      "bps": "1",
+      "fee": "10000"
+    },
+    {
+      "name": "10% of 0.05: exact half cent rounds up",
+      "amount": "50000",
+      "bps": "1000",
+      "fee": "10000"
+    },
+    {
+      "name": "10% of 0.05 minus 1 base unit: just below half rounds down",
+      "amount": "49999",
+      "bps": "1000",
+      "fee": "0"
+    },
+    {
+      "name": "10% of 0.05 plus 1 base unit: just above half rounds up",
+      "amount": "50001",
+      "bps": "1000",
+      "fee": "10000"
+    },
+    {
+      "name": "0.5% of 356,401.00: exact half cent rounds up",
+      "amount": "356401000000",
+      "bps": "50",
+      "fee": "1782010000"
+    },
+    {
+      "name": "0.5% of 356,401.00 minus 1 base unit: just below half rounds down",
+      "amount": "356400999999",
+      "bps": "50",
+      "fee": "1782000000"
+    },
+    {
+      "name": "0.5% of 356,401.00 plus 1 base unit: just above half rounds up",
+      "amount": "356401000001",
+      "bps": "50",
+      "fee": "1782010000"
+    },
+    {
+      "name": "1% of 333,333.50: exact half cent rounds up",
+      "amount": "333333500000",
+      "bps": "100",
+      "fee": "3333340000"
+    },
+    {
+      "name": "1% of 333,333.50 minus 1 base unit: just below half rounds down",
+      "amount": "333333499999",
+      "bps": "100",
+      "fee": "3333330000"
+    },
+    {
+      "name": "1% of 333,333.50 plus 1 base unit: just above half rounds up",
+      "amount": "333333500001",
+      "bps": "100",
+      "fee": "3333340000"
+    },
+    {
+      "name": "0.03% of 16.666666: just below half",
+      "amount": "16666666",
+      "bps": "3",
+      "fee": "0"
+    },
+    {
+      "name": "0.03% of 16.666667: just above half",
+      "amount": "16666667",
+      "bps": "3",
+      "fee": "10000"
+    },
+    {
+      "name": "zero amount",
+      "amount": "0",
+      "bps": "100",
+      "fee": "0"
+    },
+    {
+      "name": "zero rate",
+      "amount": "1000000000000",
+      "bps": "0",
+      "fee": "0"
+    },
+    {
+      "name": "zero amount and rate",
+      "amount": "0",
+      "bps": "0",
+      "fee": "0"
+    },
+    {
+      "name": "zero amount at 1000 bps",
+      "amount": "0",
+      "bps": "1000",
+      "fee": "0"
+    },
+    {
+      "name": "1 base unit at 1000 bps",
+      "amount": "1",
+      "bps": "1000",
+      "fee": "0"
+    },
+    {
+      "name": "9,999 base units at 1000 bps",
+      "amount": "9999",
+      "bps": "1000",
+      "fee": "0"
+    },
+    {
+      "name": "333,333.3333 (not whole cents) at 1%",
+      "amount": "333333333300",
+      "bps": "100",
+      "fee": "3333330000"
+    },
+    {
+      "name": "1.234567 at 77 bps",
+      "amount": "1234567",
+      "bps": "77",
+      "fee": "10000"
+    },
+    {
+      "name": "0.123456 at 999 bps",
+      "amount": "123456",
+      "bps": "999",
+      "fee": "10000"
+    },
+    {
+      "name": "123,456.789012 at 50 bps",
+      "amount": "123456789012",
+      "bps": "50",
+      "fee": "617280000"
+    },
+    {
+      "name": "99.999999 at 1000 bps",
+      "amount": "99999999",
+      "bps": "1000",
+      "fee": "10000000"
+    },
+    {
+      "name": "0.01 at 1000 bps",
+      "amount": "10000",
+      "bps": "1000",
+      "fee": "0"
+    },
+    {
+      "name": "0.05 at 1000 bps -> 0.01",
+      "amount": "50000",
+      "bps": "1000",
+      "fee": "10000"
+    },
+    {
+      "name": "0.15 at 1000 bps -> 0.02",
+      "amount": "150000",
+      "bps": "1000",
+      "fee": "20000"
+    },
+    {
+      "name": "50% of 0.01 -> 0.01 (exact half up)",
+      "amount": "10000",
+      "bps": "5000",
+      "fee": "10000"
+    },
+    {
+      "name": "100% of 0.004999",
+      "amount": "4999",
+      "bps": "10000",
+      "fee": "0"
+    },
+    {
+      "name": "100% of 0.005",
+      "amount": "5000",
+      "bps": "10000",
+      "fee": "10000"
+    },
+    {
+      "name": "100% of 1.00",
+      "amount": "1000000",
+      "bps": "10000",
+      "fee": "1000000"
+    },
+    {
+      "name": "type(uint160).max at 1000 bps",
+      "amount": "1461501637330902918203684832716283019655932542975",
+      "bps": "1000",
+      "fee": "146150163733090291820368483271628301965593250000"
+    },
+    {
+      "name": "type(uint160).max at 100 bps",
+      "amount": "1461501637330902918203684832716283019655932542975",
+      "bps": "100",
+      "fee": "14615016373309029182036848327162830196559330000"
+    },
+    {
+      "name": "type(uint160).max at 10000 bps",
+      "amount": "1461501637330902918203684832716283019655932542975",
+      "bps": "10000",
+      "fee": "1461501637330902918203684832716283019655932540000"
+    },
+    {
+      "name": "2^128 at 50 bps",
+      "amount": "340282366920938463463374607431768211456",
+      "bps": "50",
+      "fee": "1701411834604692317316873037158840000"
+    },
+    {
+      "name": "type(uint160).max at 0 bps",
+      "amount": "1461501637330902918203684832716283019655932542975",
+      "bps": "0",
+      "fee": "0"
+    }
+  ],
+  "split": [
+    {
+      "name": "zero",
+      "fee": "0",
+      "treasury": "0",
+      "burn": "0"
+    },
+    {
+      "name": "one cent: odd, to treasury",
+      "fee": "10000",
+      "treasury": "10000",
+      "burn": "0"
+    },
+    {
+      "name": "two cents",
+      "fee": "20000",
+      "treasury": "10000",
+      "burn": "10000"
+    },
+    {
+      "name": "three cents: odd cent to treasury",
+      "fee": "30000",
+      "treasury": "20000",
+      "burn": "10000"
+    },
+    {
+      "name": "6,000.00",
+      "fee": "6000000000",
+      "treasury": "3000000000",
+      "burn": "3000000000"
+    },
+    {
+      "name": "3,333.33: odd",
+      "fee": "3333330000",
+      "treasury": "1666670000",
+      "burn": "1666660000"
+    },
+    {
+      "name": "1,782.00",
+      "fee": "1782000000",
+      "treasury": "891000000",
+      "burn": "891000000"
+    },
+    {
+      "name": "0.99: odd",
+      "fee": "990000",
+      "treasury": "500000",
+      "burn": "490000"
+    },
+    {
+      "name": "fee of type(uint160).max at 1000 bps",
+      "fee": "146150163733090291820368483271628301965593250000",
+      "treasury": "73075081866545145910184241635814150982796630000",
+      "burn": "73075081866545145910184241635814150982796620000"
+    },
+    {
+      "name": "not whole cents: 1 base unit",
+      "fee": "1",
+      "treasury": "1",
+      "burn": "0"
+    },
+    {
+      "name": "not whole cents: 1.234567",
+      "fee": "1234567",
+      "treasury": "624567",
+      "burn": "610000"
+    }
+  ],
+  "floorCent": [
+    {
+      "x": "0",
+      "floor": "0"
+    },
+    {
+      "x": "1",
+      "floor": "0"
+    },
+    {
+      "x": "9999",
+      "floor": "0"
+    },
+    {
+      "x": "10000",
+      "floor": "10000"
+    },
+    {
+      "x": "10001",
+      "floor": "10000"
+    },
+    {
+      "x": "19999",
+      "floor": "10000"
+    },
+    {
+      "x": "20000",
+      "floor": "20000"
+    },
+    {
+      "x": "333333333333",
+      "floor": "333333330000"
+    },
+    {
+      "x": "1461501637330902918203684832716283019655932542975",
+      "floor": "1461501637330902918203684832716283019655932540000"
+    },
+    {
+      "x": "115792089237316195423570985008687907853269984665640564039457584007913129639935",
+      "floor": "115792089237316195423570985008687907853269984665640564039457584007913129630000"
+    }
+  ],
+  "isWholeCents": [
+    {
+      "x": "0",
+      "whole": true
+    },
+    {
+      "x": "1",
+      "whole": false
+    },
+    {
+      "x": "9999",
+      "whole": false
+    },
+    {
+      "x": "10000",
+      "whole": true
+    },
+    {
+      "x": "10001",
+      "whole": false
+    },
+    {
+      "x": "20000",
+      "whole": true
+    },
+    {
+      "x": "333333330000",
+      "whole": true
+    },
+    {
+      "x": "333333333301",
+      "whole": false
+    },
+    {
+      "x": "1461501637330902918203684832716283019655932542975",
+      "whole": false
+    },
+    {
+      "x": "115792089237316195423570985008687907853269984665640564039457584007913129639935",
+      "whole": false
+    },
+    {
+      "x": "115792089237316195423570985008687907853269984665640564039457584007913129630000",
+      "whole": true
+    }
+  ]
+}

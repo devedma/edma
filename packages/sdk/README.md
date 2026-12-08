@@ -30,6 +30,7 @@ and wallets: [Integrating USDvf on Ethereum](#integrating-usdvf-on-ethereum).
 | `export.ts` | `ExporterClient` (L2) and `MirrorClient` (L1): export a record and its attestors, find and send stale statuses (`isStatusStale`, `staleRecords`, `exportStaleStatuses`), read the mirrored record (`statusDetail`: reported and stored status at one block), recompute and check its hash |
 | `bridge.ts` | `EdsdBridgeClient`: USDvf between EDMA L2 and Ethereum (`EDSD` ↔ `L1EDSD`) through the canonical StandardBridge, every documented foot-gun refused before sending, escrow vs L1 supply (`supplyCheck`). `EdmClient`: L2EDM (balances, holder `burn` / `burnFrom`, counters, `reportBurned` with the gas floor read from chain) and the L1EDMBurnLedger (`burnedOnL2`, `escrowed`, `effectiveTotalSupply`), `checkConsistency` across the two chains |
 | `opstack.ts` | The OP Stack contracts the bridge tokens use (StandardBridge, CrossDomainMessenger, L2ToL1MessagePasser, OptimismPortal2; hand-written fragments, decoded like the EDMA ones); withdrawal hashing (`hashWithdrawal`, `parseWithdrawals`, `hashCrossDomainMessage`) and `withdrawalStatus`: the stage of an L2 withdrawal on L1 |
+| `cents.ts` | Whole cents of USDvf, the same functions as the contracts' `CentMath` library: `centFee` (fee rounded half up to the cent), `centSplit` (burn / treasury halves at cent granularity), `floorCent`, `isWholeCents`, `CENT`, `BPS`; see [Whole cents](#whole-cents) |
 | `base.ts` | What every client shares: write options (`withTxOptions`: nonce, gas, fees, confirmations, finality), `waitForFinality` (safe / finalized head with a block-hash check), `resolveBlockNumber` |
 | `events.ts` | Reading events: `scanLogs` / `logPages` (paginated `eth_getLogs`), `EventIndexer` (decoded events of the EDMA contracts from a checkpoint, up to the safe head, with reorganisation detection) |
 | `deployment.ts` | Reading `deployments/<network>/addresses.json`: every client's `fromDeployment` (`EdmaClient` included), `DeploymentKeyError` naming a missing key, the `closedLoop` section (`closedLoopFromDeployment`), `isEdsdBridged` / `EdsdNotBridgedError` for a deployment without L1EDSD |
@@ -276,6 +277,32 @@ if (result.settled) {
 The fee router's admin is the AccessControl default admin (`feeRouterRoles()`); `setGlobalFee`,
 `setCorridorOverride`, `clearCorridorOverride` change the terms for orders funded afterwards. A
 cumulative cap of 0 is refused (`InvalidCumulativeCap`).
+
+## Whole cents
+
+`cents.ts` computes amounts the way `packages/contracts/src/libraries/CentMath.sol` does. One cent is `CENT` =
+10^4 base units (USDvf has 6 decimals); every input and output is a `bigint` in base units.
+
+| Helper | Result | Equals |
+| --- | --- | --- |
+| `centFee(amount, bps)` | `((amount × bps + BPS × CENT / 2) / (BPS × CENT)) × CENT`: the fee rounded half up to the cent (an exact half cent rounds up, less than half rounds down); any amount in, whole cents out | `CentMath.fee` |
+| `centSplit(fee)` | `{ treasury, burn }`: `burn` = the fee's cents halved and rounded down, `treasury` the rest (an odd cent goes to the treasury); `treasury + burn === fee` | `CentMath.split` |
+| `floorCent(x)` | `x` rounded down to whole cents | `CentMath.floorCent` |
+| `isWholeCents(x)` | `x % CENT === 0n` (zero is whole cents) | `CentMath.isWholeCents` |
+
+```ts
+centFee(333_333_330_000n, 100); // 3_333_330_000n — 1% of 333,333.33 is 3,333.33
+centFee(500_000n, 100);         // 10_000n        — 1% of 0.50 is 0.01 (exact half cent, up)
+centFee(490_000n, 100);         // 0n             — 1% of 0.49 is 0.00
+centSplit(3_333_330_000n);      // { treasury: 1_666_670_000n, burn: 1_666_660_000n }
+```
+
+`bps` is a `bigint` or a safe integer `number`. Negative inputs and values above 2^256 − 1 throw a
+`RangeError`, and so does `centFee` where the contract would revert (`amount × bps` overflowing a
+uint256, which cannot happen for `amount ≤ 2^160 − 1` and `bps ≤ 10_000`). A contract that requires
+whole cents reverts with `NotWholeCents(uint256 amount)`. The golden vectors in
+`packages/contracts/test/fixtures/cent-math.vectors.json` are checked against both this module and
+the library, so the two cannot disagree.
 
 ## Roles
 
@@ -577,6 +604,7 @@ The chain's own computation is the oracle for every hash, subject, digest, quote
 | `WriteOptions.test.js` | `withTxOptions` (nonce counter across held clients, gas and fee fields, legacy pricing), confirmations, finality, `waitForFinality` on a reorganised block and on a timeout, the receipt `settle` builds from its own transaction, the attestation validity default |
 | `Events.test.js` | `scanLogs` / `logPages` chunks and halving, block tags, the paginated exporter and role scans with their defaults, `statusDetail` with every tag, `EventIndexer` (checkpoints, bounded polls, confirmations, reorganisation and rewind) |
 | `Devnet.test.js` | read-only, against the running devnet (skipped elsewhere): the indexer on op-geth's safe head, `waitForFinality` on safe / finalized, `simulateSettle`, `simulateVerifyAs` as TradeSettlement, `checkTransfer`; sends no transaction (checks the dev keys' nonces) |
+| `Cents.test.js` | `cents.ts` against the golden vectors shared with `test/libraries/CentMath.test.js`, and against `CentMath` itself on 10,000 random (amount, bps) pairs |
 | `Loader.test.js` | the stale-build guard of the test loader |
 
 ## Build and test (Docker only)

@@ -17,6 +17,8 @@
 //   deployment.ts  reading deployments/<network>/addresses.json (every client's fromDeployment)
 //   events.ts    paginated log scans and EventIndexer (decoded events, checkpoints, reorgs)
 //   base.ts      write options (withTxOptions), waitForFinality, block tags
+//   cents.ts     whole cents of USDvf: centFee (half up to the cent), centSplit, floorCent,
+//                isWholeCents — the same functions as the contracts' CentMath library
 //   abis.ts      the ABIs, generated from the compiled contracts
 
 export * from "./types";
@@ -133,6 +135,7 @@ export {
   type ReorgReport,
   type EventIndexerOptions,
 } from "./events";
+export { CENT, BPS, centFee, centSplit, floorCent, isWholeCents, type CentSplit } from "./cents";
 export { RoleAdmin, CONTRACT_ROLES, DEFAULT_ADMIN_ROLE, roleId } from "./roles";
 export {
   EdmaClient,
