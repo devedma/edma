@@ -28,6 +28,13 @@ const DEFAULT_PERIOD_LENGTH = 30 * 24 * 3600;         // seconds of that period
 // default on a public network; on local chains: 2 EDM per EDSD (EDM at no more than $0.50).
 const LOCAL_MIN_EDM_PER_EDSD = E.parseUnits("2", 18);
 const MILESTONE_FEE = { rateBps: 50, cumulativeCapBps: 150 }; // set by the FeeRouter constructor
+// Fee codes of market orders (TradeSettlement.FEE_TRANSFER, TradeSettlement.FEE_MARKET_RELEASE),
+// set by this script on the FeeRouter right after TradeSettlement is deployed. A market order copies
+// both into itself when it is funded (fundMarketOrder checks them against the expected terms).
+const MARKET_FEES = {
+  transfer: { rateBps: 100, cumulativeCapBps: 100 },
+  marketRelease: { rateBps: 0, cumulativeCapBps: 1 },
+};
 const MAX_UINT48 = (1n << 48n) - 1n;
 
 const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
@@ -579,6 +586,20 @@ async function deployAll(hre, options = {}) {
     gateAddr, edsdAddr, await feeRouter.getAddress(), APP_ID, admin, adminDelay, treasury, burnReserveAddr,
   ]);
   const settlementAddr = await settlement.getAddress();
+
+  step("FeeRouter: the fee codes of market orders (transfer fee, market release fee)");
+  {
+    const t = MARKET_FEES.transfer;
+    const r = MARKET_FEES.marketRelease;
+    await send(
+      `FeeRouter.setGlobalFee(TRANSFER_FEE, ${t.rateBps}, ${t.cumulativeCapBps})`,
+      feeRouter.setGlobalFee(await settlement.FEE_TRANSFER(), t.rateBps, t.cumulativeCapBps)
+    );
+    await send(
+      `FeeRouter.setGlobalFee(MARKET_RELEASE_FEE, ${r.rateBps}, ${r.cumulativeCapBps})`,
+      feeRouter.setGlobalFee(await settlement.FEE_MARKET_RELEASE(), r.rateBps, r.cumulativeCapBps)
+    );
+  }
 
   step("Wire TradeSettlement, the EDSD contract (USDvf) and BurnReserve: consumer, roles, guardian");
   const CONTROLLER_ROLE = await edsd.CONTROLLER_ROLE();
@@ -1155,6 +1176,23 @@ async function verifyWiring(hre, deployment, options = {}) {
         `recipient ${redemption.recipient}, treasury ${acc.treasury}`);
     }
   }
+
+  // Market orders: the two fee codes TradeSettlement reads for them, set by the deploy script.
+  for (const [name, getter, terms] of [
+    ["transfer fee (TRANSFER_FEE)", "FEE_TRANSFER", MARKET_FEES.transfer],
+    ["market release fee (MARKET_RELEASE_FEE)", "FEE_MARKET_RELEASE", MARKET_FEES.marketRelease],
+  ]) {
+    let code = null;
+    try { code = await settlement[getter](); } catch (_) { /* reported below */ }
+    check(`TradeSettlement names the fee code of the ${name}`, code !== null, `TradeSettlement.${getter}() not readable (contract predates market orders?)`);
+    if (code === null) continue;
+    await read(
+      `FeeRouter: ${name} terms are ${terms.rateBps} bps with a ${terms.cumulativeCapBps} bps cumulative cap`,
+      async () => feeRouter.effectiveFee(E.ZeroHash, code),
+      (f) => f.active === true && Number(f.rateBps) === terms.rateBps && Number(f.cumulativeCapBps) === terms.cumulativeCapBps,
+      `active, ${terms.rateBps} / ${terms.cumulativeCapBps} bps`
+    );
+  }
   await eq("BurnReserve.edsd == USDvf", () => burnReserve.edsd(), c.EDSD);
   await eq("BurnReserve.edm == EDM", () => burnReserve.edm(), c.EDM);
   await eq("deployment.burn.edm == EDM", async () => deployment.burn?.edm, c.EDM);
@@ -1422,4 +1460,5 @@ module.exports = {
   edsdTransfersOption, EDSD_TRANSFERS_MODES, redemptionFeeOption, MAX_REDEMPTION_FEE_BPS,
   EDSD_NAME, EDSD_SYMBOL, EDSD_DECIMALS,
   DEFAULT_MAX_BUYBACK, DEFAULT_BUYBACK_WINDOW, DEFAULT_PERIOD_CAP, DEFAULT_PERIOD_LENGTH, LOCAL_MIN_EDM_PER_EDSD, MILESTONE_FEE,
+  MARKET_FEES,
 };
