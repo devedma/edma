@@ -7,12 +7,15 @@ import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 
 import {PoVTypes} from "../libraries/PoVTypes.sol";
+import {CentMath} from "../libraries/CentMath.sol";
 import {IPoVGate} from "../interfaces/IPoVGate.sol";
 import {IPoVRegistry} from "../interfaces/IPoVRegistry.sol";
 import {IEDSD} from "../interfaces/IEDSD.sol";
 import {IFeeRouter} from "../interfaces/IFeeRouter.sol";
 import {ITradeSettlement} from "../interfaces/ITradeSettlement.sol";
 import {PermanentAdmin} from "./PermanentAdmin.sol";
+import {TradeSettlementStorage} from "./TradeSettlementStorage.sol";
+import {TradeSettlementMarket} from "./TradeSettlementMarket.sol";
 
 /// @dev The part of the gate, outside IPoVGate, this contract relies on to find the registry.
 interface IPoVGateRegistryView {
@@ -48,12 +51,17 @@ interface IPoVGateRegistryView {
 /// @dev Not upgradeable. `settle` is guarded against reentrancy and
 ///      writes all of its own state before it asks EDSD to move anything.
 ///
-///      Storage is laid out for the cost of `settle`: an order's supplier, status, counters and
-///      fee terms share one slot; a milestone's tranche and its per-tranche fee cap share one slot; a settled milestone keeps only what cannot be derived (record, receipt id,
-///      fee and, packed with its status, treasury share and time); a receipt is stored as a pointer to its milestone and
+///      Storage (TradeSettlementStorage, inherited first) is laid out for the cost of `settle`;
 ///      `getReceipt` rebuilds the public `Receipt` from the order, the milestone and the gate's
 ///      record (for `povHash`). Every value so rebuilt is fixed for ever once the milestone settled.
-contract TradeSettlement is ITradeSettlement, PermanentAdmin, Pausable, ReentrancyGuard {
+///
+///      Market orders: the operator functions `createMarketOrder`, `allocate`,
+///      `acceptAllocation` and `revokeAllocation` run the code of `marketModule`
+///      (TradeSettlementMarket, created by the constructor) by DELEGATECALL, after this
+///      contract's role and pause checks: same storage, same address, so EDSD and the gate see
+///      this contract and no lock rule changes. It keeps the deployed code of this contract
+///      within the size limit. `fundMarketOrder`, `settle` and every view are here.
+contract TradeSettlement is ITradeSettlement, TradeSettlementStorage, PermanentAdmin, Pausable, ReentrancyGuard {
     // ─── Roles ──────────────────────────────────────────────────────────────────
     /// @notice May create, fund, freeze and cancel orders and milestones. Granted and revoked by
     ///         the default admin.
@@ -65,11 +73,16 @@ contract TradeSettlement is ITradeSettlement, PermanentAdmin, Pausable, Reentran
     // ─── Constants ──────────────────────────────────────────────────────────────
     /// @inheritdoc ITradeSettlement
     uint256 public constant MAX_MILESTONES = 32;
-    uint256 private constant BPS = 10_000;
-    /// @dev The OP Stack predeploy range on L2 (L2StandardBridge, L2CrossDomainMessenger,
-    ///      L2ToL1MessagePasser, fee vaults, …): 0x4200…0000 to 0x4200…07ff.
-    uint160 private constant PREDEPLOY_FIRST = uint160(0x4200000000000000000000000000000000000000);
-    uint160 private constant PREDEPLOY_LAST = PREDEPLOY_FIRST + 0x7ff;
+    /// @inheritdoc ITradeSettlement
+    bytes32 public constant FEE_MARKET_RELEASE = keccak256("MARKET_RELEASE_FEE");
+    /// @inheritdoc ITradeSettlement
+    bytes32 public constant FEE_TRANSFER = keccak256("TRANSFER_FEE");
+    /// @inheritdoc ITradeSettlement
+    uint256 public constant MAX_ALLOCATIONS_PER_MILESTONE = _MAX_ALLOCATIONS;
+    /// @inheritdoc ITradeSettlement
+    uint256 public constant MAX_MARKET_MILESTONES = _MAX_MARKET_MILESTONES;
+    /// @inheritdoc ITradeSettlement
+    uint256 public constant MAX_ADVANCE_BPS_LIMIT = _MAX_ADVANCE_BPS;
 
     // ─── Immutables ─────────────────────────────────────────────────────────────
     /// @inheritdoc ITradeSettlement
@@ -84,65 +97,8 @@ contract TradeSettlement is ITradeSettlement, PermanentAdmin, Pausable, Reentran
     address public immutable registry;
     /// @dev Fee code charged on every milestone release, read once from the fee router.
     bytes32 private immutable _feeCode;
-
-    // ─── State ──────────────────────────────────────────────────────────────────
     /// @inheritdoc ITradeSettlement
-    address public treasury;
-    /// @inheritdoc ITradeSettlement
-    address public burnReserve;
-    /// @inheritdoc ITradeSettlement
-    uint256 public receiptCount;
-    /// @inheritdoc ITradeSettlement
-    uint256 public orderCount;
-
-    /// @dev An order as stored (`getOrder` returns the public `Order`).
-    struct OrderData {
-        // slot 0
-        address supplier;
-        OrderStatus status;      // NONE ⇔ the order does not exist
-        uint16 milestoneCount;
-        uint16 openCount;        // milestones still PENDING
-        uint16 settledCount;     // milestones SETTLED
-        uint16 feeRateBps;          // fee terms, copied from the fee router by fundOrder and
-        uint16 feeCumulativeCapBps; // never written again (both zero until the order is funded)
-        // one slot each
-        bytes32 corridorId;
-        uint256 totalValue;
-        uint256 feesCharged;
-        bytes32 paymentRef;
-    }
-
-    /// @dev A milestone as stored (`getMilestone` returns the public `Milestone`). settledAt,
-    ///      treasuryAmount, recordId, receiptId and fee are written once, when the milestone settles.
-    struct MilestoneData {
-        // slot 0
-        uint16 weightBps;
-        MilestoneStatus status;  // NONE ⇔ the milestone does not exist
-        bool frozen;
-        uint64 settledAt;
-        uint160 treasuryAmount;  // treasury share of the fee; the burn-reserve share is fee - treasuryAmount.
-                                 // Fits: treasuryAmount <= fee <= amount <= order total <= type(uint160).max
-        // slot 1
-        uint160 amount;          // the tranche; fits: amount <= order total <= type(uint160).max
-        uint96 feeCap;           // per-tranche fee cap, copied from the fee router by fundOrder
-                                 // (zero until the order is funded)
-        // one slot each
-        bytes32 schemaId;
-        bytes32 recordId;
-        bytes32 receiptId;
-        uint256 fee;
-    }
-
-    /// @dev A receipt as stored: which milestone it belongs to. orderId is never zero.
-    struct ReceiptRef {
-        bytes32 orderId;
-        bytes32 milestoneId;
-    }
-
-    mapping(bytes32 orderId => OrderData) private _orders;
-    mapping(bytes32 orderId => bytes32[]) private _milestoneIds;
-    mapping(bytes32 orderId => mapping(bytes32 milestoneId => MilestoneData)) private _milestones;
-    mapping(bytes32 receiptId => ReceiptRef) private _receiptRefs;
+    address public immutable marketModule;
 
     /// @param gate_        PoV gate (must expose `registry()`)
     /// @param edsd_        EDSD token; this contract needs its CONTROLLER_ROLE
@@ -177,11 +133,12 @@ contract TradeSettlement is ITradeSettlement, PermanentAdmin, Pausable, Reentran
         appId = appId_;
         registry = registry_;
         _feeCode = IFeeRouter(feeRouter_).FEE_MILESTONE();
+        marketModule = address(new TradeSettlementMarket(edsd_, registry_, appId_));
 
         _checkFeeRecipient(treasury_, edsd_);
         _checkFeeRecipient(burnReserve_, edsd_);
-        treasury = treasury_;
-        burnReserve = burnReserve_;
+        _treasury = treasury_;
+        _burnReserve = burnReserve_;
         emit TreasurySet(treasury_);
         emit BurnReserveSet(burnReserve_);
     }
@@ -203,7 +160,7 @@ contract TradeSettlement is ITradeSettlement, PermanentAdmin, Pausable, Reentran
         if (supplier == address(0)) revert ZeroAddress();
         // A supplier that is also a fee recipient would "pay" fees to itself (EDSD refuses that
         // at release, so the order could never settle).
-        if (supplier == treasury || supplier == burnReserve) revert SupplierIsFeeRecipient(supplier);
+        if (supplier == _treasury || supplier == _burnReserve) revert SupplierIsFeeRecipient(supplier);
         // A system contract cannot be a supplier: released EDSD would sit in it for good (the
         // L2StandardBridge, for one, holds tokens only against its `deposits` accounting and has
         // no function that sends its own balance). EDSD itself refuses a lock for itself, and this
@@ -233,7 +190,7 @@ contract TradeSettlement is ITradeSettlement, PermanentAdmin, Pausable, Reentran
             sumBps += m.weightBps;
             // The last milestone takes the remainder, so the tranches sum to the total exactly.
             // (If the weights do not sum to 10000 the whole call reverts below.)
-            uint256 amount = i == n - 1 ? totalValue - allocated : (totalValue * m.weightBps) / BPS;
+            uint256 amount = i == n - 1 ? totalValue - allocated : (totalValue * m.weightBps) / _BPS;
             if (amount == 0) revert ZeroTranche(m.milestoneId);
             allocated += amount;
 
@@ -243,7 +200,7 @@ contract TradeSettlement is ITradeSettlement, PermanentAdmin, Pausable, Reentran
             ms.amount = uint160(amount); // amount <= totalValue <= type(uint160).max
             _milestoneIds[orderId].push(m.milestoneId);
         }
-        if (sumBps != BPS) revert WeightsNotHundredPercent(sumBps);
+        if (sumBps != _BPS) revert WeightsNotHundredPercent(sumBps);
 
         o.supplier = supplier;
         o.corridorId = corridorId;
@@ -251,7 +208,7 @@ contract TradeSettlement is ITradeSettlement, PermanentAdmin, Pausable, Reentran
         o.status = OrderStatus.CREATED;
         o.milestoneCount = uint16(n);
         o.openCount = uint16(n);
-        orderCount += 1;
+        _orderCount += 1;
 
         emit OrderCreated(orderId, supplier, corridorId, totalValue, uint16(n));
     }
@@ -264,12 +221,53 @@ contract TradeSettlement is ITradeSettlement, PermanentAdmin, Pausable, Reentran
         nonReentrant
     {
         OrderData storage o = _order(orderId);
+        if (o.market) revert UseFundMarketOrder(orderId);
+        _fund(o, orderId, paymentRef, false, 0, 0);
+    }
+
+    /// @inheritdoc ITradeSettlement
+    function fundMarketOrder(
+        bytes32 orderId,
+        bytes32 paymentRef,
+        uint16 expectedReleaseRateBps,
+        uint16 expectedTransferFeeBps
+    ) external onlyRole(OPERATOR_ROLE) whenNotPaused nonReentrant {
+        OrderData storage o = _order(orderId);
+        if (!o.market) revert NotMarketOrder(orderId);
+        _fund(o, orderId, paymentRef, true, expectedReleaseRateBps, expectedTransferFeeBps);
+    }
+
+    /// @dev `fundOrder` and `fundMarketOrder`. A market order reads its release fee under
+    ///      FEE_MARKET_RELEASE instead of the router's milestone fee code, and also fixes the
+    ///      transfer-fee terms; both rates must equal the expected ones.
+    function _fund(
+        OrderData storage o,
+        bytes32 orderId,
+        bytes32 paymentRef,
+        bool market,
+        uint16 expectedReleaseRateBps,
+        uint16 expectedTransferFeeBps
+    ) private {
         if (o.status != OrderStatus.CREATED) revert OrderNotCreated(orderId, o.status);
         if (paymentRef == bytes32(0)) revert ZeroReference();
 
         // The fee terms of this order, as of now and for good (the router reverts if the fee
         // code is not active).
-        (uint16 rateBps, uint16 cumulativeCapBps) = IFeeRouter(feeRouter).feeTerms(o.corridorId, _feeCode);
+        bytes32 corridorId = o.corridorId;
+        bytes32 feeCode = market ? FEE_MARKET_RELEASE : _feeCode;
+        (uint16 rateBps, uint16 cumulativeCapBps) = IFeeRouter(feeRouter).feeTerms(corridorId, feeCode);
+        uint16 transferFeeBps;
+        uint16 transferFeeCapBps;
+        if (market) {
+            if (rateBps != expectedReleaseRateBps) revert FeeTermsMismatch(feeCode, expectedReleaseRateBps, rateBps);
+            (transferFeeBps, transferFeeCapBps) = IFeeRouter(feeRouter).feeTerms(corridorId, FEE_TRANSFER);
+            if (transferFeeBps != expectedTransferFeeBps) {
+                revert FeeTermsMismatch(FEE_TRANSFER, expectedTransferFeeBps, transferFeeBps);
+            }
+            MarketOrderData storage mo = _marketOrders[orderId];
+            mo.transferFeeBps = transferFeeBps;
+            mo.transferFeeCapBps = transferFeeCapBps;
+        }
 
         o.status = OrderStatus.FUNDED;
         o.paymentRef = paymentRef;
@@ -291,6 +289,7 @@ contract TradeSettlement is ITradeSettlement, PermanentAdmin, Pausable, Reentran
 
         emit OrderFunded(orderId, o.totalValue, paymentRef);
         emit OrderFeeTermsFixed(orderId, rateBps, cumulativeCapBps);
+        if (market) emit TransferFeeTermsFixed(orderId, transferFeeBps, transferFeeCapBps);
     }
 
     /// @inheritdoc ITradeSettlement
@@ -374,20 +373,76 @@ contract TradeSettlement is ITradeSettlement, PermanentAdmin, Pausable, Reentran
         emit OrderCancelled(orderId, refundRef);
     }
 
+    // ─── Operator: market orders (code in marketModule) ───────────────────────
+
+    /// @inheritdoc ITradeSettlement
+    function createMarketOrder(
+        bytes32 orderId,
+        address supplier,
+        bytes32 corridorId,
+        uint256 totalValue,
+        bytes32 clientOrg,
+        bytes32 arbiterOrg,
+        bytes32 groupRef,
+        MarketMilestoneInput[] calldata milestones
+    ) external onlyRole(OPERATOR_ROLE) whenNotPaused {
+        _delegateToMarketModule();
+    }
+
+    /// @inheritdoc ITradeSettlement
+    function allocate(bytes32 orderId, bytes32 milestoneId, address subSupplier, uint256 amount, bool accepted, bytes32 ref)
+        external
+        onlyRole(OPERATOR_ROLE)
+        whenNotPaused
+        returns (uint8 index)
+    {
+        _delegateToMarketModule();
+    }
+
+    /// @inheritdoc ITradeSettlement
+    function acceptAllocation(bytes32 orderId, bytes32 milestoneId, uint8 index, bytes32 ref)
+        external
+        onlyRole(OPERATOR_ROLE)
+        whenNotPaused
+    {
+        _delegateToMarketModule();
+    }
+
+    /// @inheritdoc ITradeSettlement
+    /// @dev Available while paused.
+    function revokeAllocation(bytes32 orderId, bytes32 milestoneId, uint8 index, RevokeReason reason, bytes32 ref)
+        external
+        onlyRole(OPERATOR_ROLE)
+    {
+        _delegateToMarketModule();
+    }
+
     // ─── Admin ──────────────────────────────────────────────────────────────────
 
     /// @inheritdoc ITradeSettlement
     function setTreasury(address treasury_) external onlyRole(DEFAULT_ADMIN_ROLE) {
         _checkFeeRecipient(treasury_, edsd);
-        treasury = treasury_;
+        _treasury = treasury_;
         emit TreasurySet(treasury_);
     }
 
     /// @inheritdoc ITradeSettlement
     function setBurnReserve(address burnReserve_) external onlyRole(DEFAULT_ADMIN_ROLE) {
         _checkFeeRecipient(burnReserve_, edsd);
-        burnReserve = burnReserve_;
+        _burnReserve = burnReserve_;
         emit BurnReserveSet(burnReserve_);
+    }
+
+    /// @inheritdoc ITradeSettlement
+    /// @dev Code in marketModule.
+    function setMaxAdvanceBps(uint16 bps) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        _delegateToMarketModule();
+    }
+
+    /// @inheritdoc ITradeSettlement
+    /// @dev Code in marketModule.
+    function setArbitrationSchema(bytes32 schemaId) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        _delegateToMarketModule();
     }
 
     /// @inheritdoc ITradeSettlement
@@ -439,6 +494,20 @@ contract TradeSettlement is ITradeSettlement, PermanentAdmin, Pausable, Reentran
         if (IEDSD(edsd).getLock(address(this), subject).state == IEDSD.LockState.RECLAIMED) {
             emit SettlementRejected(orderId, milestoneId, PoVTypes.Outcome.FAIL_PENDING_FUNDS, "E_LOCK_RECLAIMED");
             return (false, PoVTypes.Outcome.FAIL_PENDING_FUNDS, bytes32(0));
+        }
+        // Market milestone: who approves and who is paid are checked here, before the gate, so a
+        // mismatch spends no fact and moves no attestor counter.
+        if (o.market) {
+            if (!_approversMatch(orderId, milestoneId, attestations)) {
+                emit SettlementRejected(orderId, milestoneId, PoVTypes.Outcome.FAIL_SIG, "E_APPROVER_MISMATCH");
+                return (false, PoVTypes.Outcome.FAIL_SIG, bytes32(0));
+            }
+            if (!_subSuppliersCanReceive(orderId, milestoneId)) {
+                emit SettlementRejected(
+                    orderId, milestoneId, PoVTypes.Outcome.FAIL_PENDING_FUNDS, "E_SUBSUPPLIER_NOT_PARTICIPANT"
+                );
+                return (false, PoVTypes.Outcome.FAIL_PENDING_FUNDS, bytes32(0));
+            }
         }
         PoVTypes.Result memory result = IPoVGate(gate).verify(
             PoVTypes.Claim({
@@ -540,7 +609,88 @@ contract TradeSettlement is ITradeSettlement, PermanentAdmin, Pausable, Reentran
         r.treasuryAmount = ms.treasuryAmount;
         r.burnReserveAmount = r.fee - r.treasuryAmount;
         r.netToSupplier = r.trancheGross - r.fee;
+        // Market milestone: what the main supplier kept; the paid allocations are in getAllocations.
+        if (o.market) r.netToSupplier -= _paidAllocations(orderId, milestoneId);
         r.settledAt = ms.settledAt;
+    }
+
+    /// @inheritdoc ITradeSettlement
+    function treasury() external view returns (address) {
+        return _treasury;
+    }
+
+    /// @inheritdoc ITradeSettlement
+    function burnReserve() external view returns (address) {
+        return _burnReserve;
+    }
+
+    /// @inheritdoc ITradeSettlement
+    function receiptCount() external view returns (uint256) {
+        return _receiptCount;
+    }
+
+    /// @inheritdoc ITradeSettlement
+    function orderCount() external view returns (uint256) {
+        return _orderCount;
+    }
+
+    /// @inheritdoc ITradeSettlement
+    function maxAdvanceBps() external view returns (uint16) {
+        return _maxAdvanceBps;
+    }
+
+    /// @inheritdoc ITradeSettlement
+    function arbitrationSchemaId() external view returns (bytes32) {
+        return _arbitrationSchemaId;
+    }
+
+    /// @inheritdoc ITradeSettlement
+    function isMarketOrder(bytes32 orderId) external view returns (bool) {
+        return _orders[orderId].market;
+    }
+
+    /// @inheritdoc ITradeSettlement
+    function getMarketOrder(bytes32 orderId) external view returns (MarketOrder memory) {
+        MarketOrderData storage mo = _marketOrders[orderId];
+        return MarketOrder({
+            clientOrg: mo.clientOrg,
+            arbiterOrg: mo.arbiterOrg,
+            maxAdvanceBps: mo.maxAdvanceBps,
+            transferFeeBps: mo.transferFeeBps,
+            transferFeeCapBps: mo.transferFeeCapBps,
+            transferFeesCharged: mo.transferFeesCharged
+        });
+    }
+
+    /// @inheritdoc ITradeSettlement
+    function getMarketMilestone(bytes32 orderId, bytes32 milestoneId) external view returns (MarketMilestone memory) {
+        MarketMilestoneData storage mm = _marketMilestones[orderId][milestoneId];
+        return MarketMilestone({
+            independentOrg: mm.independentOrg,
+            allocatedLive: mm.allocatedLive,
+            allocationCount: mm.allocationCount,
+            transferFee: mm.transferFee
+        });
+    }
+
+    /// @inheritdoc ITradeSettlement
+    function getAllocations(bytes32 orderId, bytes32 milestoneId) external view returns (Allocation[] memory list) {
+        uint256 count = _marketMilestones[orderId][milestoneId].allocationCount;
+        MilestoneStatus ms = _milestones[orderId][milestoneId].status;
+        AllocationData[16] storage stored = _allocations[orderId][milestoneId];
+        list = new Allocation[](count);
+        for (uint256 i = 0; i < count; ++i) {
+            AllocationData storage a = stored[i];
+            AllocationStatus status = a.status;
+            if (status == AllocationStatus.ACCEPTED || status == AllocationStatus.OFFERED) {
+                if (ms == MilestoneStatus.SETTLED) {
+                    status = status == AllocationStatus.ACCEPTED ? AllocationStatus.PAID : AllocationStatus.LAPSED;
+                } else if (ms == MilestoneStatus.CANCELLED || ms == MilestoneStatus.REPLACED) {
+                    status = AllocationStatus.VOID;
+                }
+            }
+            list[i] = Allocation({subSupplier: a.subSupplier, status: status, amount: a.amount});
+        }
     }
 
     // ─── Internal ───────────────────────────────────────────────────────────────
@@ -556,19 +706,35 @@ contract TradeSettlement is ITradeSettlement, PermanentAdmin, Pausable, Reentran
     ) private returns (bytes32 receiptId) {
         uint256 gross = ms.amount;
         uint256 feesCharged = o.feesCharged;
+        bool market = o.market;
 
-        // The terms stored at funding, through the router's pure arithmetic: the router's current
-        // configuration is not read.
-        (uint256 fee, uint256 treasuryAmount, uint256 burnReserveAmount) = IFeeRouter(feeRouter).computeFee(
-            gross, o.feeRateBps, ms.feeCap, o.feeCumulativeCapBps, o.totalValue, feesCharged
-        );
-        if (fee > gross || treasuryAmount + burnReserveAmount != fee) {
-            revert InvalidFeeQuote(fee, treasuryAmount, burnReserveAmount, gross);
+        uint256 fee;
+        uint256 treasuryAmount;
+        uint256 burnReserveAmount;
+        if (market) {
+            // Whole cents (M-12): CentMath on the terms fixed at funding, every cap rounded down
+            // to whole cents, split at cent granularity (odd cent to the treasury).
+            fee = CentMath.fee(gross, o.feeRateBps);
+            uint256 capped = CentMath.floorCent(_room(o.totalValue, o.feeCumulativeCapBps, feesCharged));
+            if (fee > capped) fee = capped;
+            capped = CentMath.floorCent(ms.feeCap);
+            if (fee > capped) fee = capped;
+            if (fee > gross) fee = gross;
+            (treasuryAmount, burnReserveAmount) = CentMath.split(fee);
+        } else {
+            // The terms stored at funding, through the router's pure arithmetic: the router's
+            // current configuration is not read.
+            (fee, treasuryAmount, burnReserveAmount) = IFeeRouter(feeRouter).computeFee(
+                gross, o.feeRateBps, ms.feeCap, o.feeCumulativeCapBps, o.totalValue, feesCharged
+            );
+            if (fee > gross || treasuryAmount + burnReserveAmount != fee) {
+                revert InvalidFeeQuote(fee, treasuryAmount, burnReserveAmount, gross);
+            }
         }
         uint256 net = gross - fee;
 
         // Effects.
-        receiptId = keccak256(abi.encode(block.chainid, address(this), orderId, milestoneId, ++receiptCount));
+        receiptId = keccak256(abi.encode(block.chainid, address(this), orderId, milestoneId, ++_receiptCount));
 
         ms.status = MilestoneStatus.SETTLED;
         ms.settledAt = uint64(block.timestamp);
@@ -588,11 +754,159 @@ contract TradeSettlement is ITradeSettlement, PermanentAdmin, Pausable, Reentran
         if (completed) o.status = OrderStatus.COMPLETED;
         address supplier = o.supplier;
 
-        // Interaction: the lock becomes free in the supplier's wallet, fees go to their recipients.
-        _payOut(subject, treasuryAmount, burnReserveAmount, net);
+        // Interaction: the lock becomes free in the supplier's wallet, fees go to their recipients
+        // (and, for a market milestone, each accepted allocation to its sub-supplier).
+        if (market) {
+            net = _payOutMarket(o, orderId, milestoneId, subject, treasuryAmount, burnReserveAmount, net);
+        } else {
+            _payOut(subject, treasuryAmount, burnReserveAmount, net);
+        }
 
         emit MilestoneSettled(orderId, milestoneId, receiptId, recordId, supplier, gross, fee, net);
         if (completed) emit OrderCompleted(orderId);
+    }
+
+    /// @dev Market milestone: one `release` paying the fee shares and every ACCEPTED allocation.
+    ///      Writes the transfer fees to storage before EDSD is called. Returns the main
+    ///      supplier's share: `netAfterReleaseFee` − Σ ACCEPTED allocations (≥ 0 by M-1).
+    function _payOutMarket(
+        OrderData storage o,
+        bytes32 orderId,
+        bytes32 milestoneId,
+        bytes32 lockId,
+        uint256 treasuryShare,
+        uint256 burnShare,
+        uint256 netAfterReleaseFee
+    ) private returns (uint256 mainNet) {
+        MarketMilestoneData storage mm = _marketMilestones[orderId][milestoneId];
+        MarketOrderData storage mo = _marketOrders[orderId];
+        AllocationData[16] storage list = _allocations[orderId][milestoneId];
+        uint256 count = mm.allocationCount;
+
+        address[] memory recipients = new address[](2 + count);
+        uint256[] memory amounts = new uint256[](2 + count);
+        recipients[0] = _treasury;
+        recipients[1] = _burnReserve;
+
+        uint256 transferFeeBps = mo.transferFeeBps;
+        uint256 charged = mo.transferFeesCharged;
+        uint256 room = _room(o.totalValue, mo.transferFeeCapBps, charged);
+        uint256 transferFees;
+        uint256 paid; // Σ gross of the ACCEPTED allocations
+        uint256 k = 2;
+        mainNet = netAfterReleaseFee;
+        for (uint256 i = 0; i < count; ++i) {
+            AllocationData storage a = list[i];
+            AllocationStatus status = a.status;
+            if (status == AllocationStatus.ACCEPTED) {
+                uint256 amount = a.amount;
+                uint256 tf = CentMath.fee(amount, transferFeeBps);
+                uint256 capped = CentMath.floorCent(room);
+                if (tf > capped) tf = capped;
+                if (tf > amount) tf = amount;
+                room -= tf;
+                (uint256 t, uint256 b) = CentMath.split(tf);
+                treasuryShare += t;
+                burnShare += b;
+                transferFees += tf;
+                paid += amount;
+                recipients[k] = a.subSupplier;
+                amounts[k] = amount - tf;
+                ++k;
+                emit AllocationPaid(orderId, milestoneId, uint8(i), a.subSupplier, amount, tf, amount - tf);
+            } else if (status == AllocationStatus.OFFERED) {
+                emit AllocationLapsed(orderId, milestoneId, uint8(i), a.subSupplier, a.amount);
+            }
+        }
+        amounts[0] = treasuryShare;
+        amounts[1] = burnShare;
+        // Only the paid allocations are recipients.
+        assembly ("memory-safe") {
+            mstore(recipients, k)
+            mstore(amounts, k)
+        }
+        // Allocations never exceed the tranche minus the release fee (allocate's capacity rule).
+        mainNet -= paid;
+
+        // Effects before the interaction.
+        if (transferFees != 0) {
+            mm.transferFee = uint96(transferFees); // ≤ Σ allocations ≤ 16 × type(uint88).max
+            mo.transferFeesCharged = uint160(charged + transferFees); // ≤ order total
+        }
+
+        uint256 released = IEDSD(edsd).release(lockId, recipients, amounts);
+        if (released != mainNet) revert ReleaseMismatch(mainNet, released);
+    }
+
+    /// @dev Σ amounts of the ACCEPTED allocations of a milestone (on a SETTLED milestone: the
+    ///      paid ones; an ACCEPTED allocation of a settled milestone is never written again).
+    function _paidAllocations(bytes32 orderId, bytes32 milestoneId) private view returns (uint256 paid) {
+        uint256 count = _marketMilestones[orderId][milestoneId].allocationCount;
+        AllocationData[16] storage list = _allocations[orderId][milestoneId];
+        for (uint256 i = 0; i < count; ++i) {
+            if (list[i].status == AllocationStatus.ACCEPTED) paid += list[i].amount;
+        }
+    }
+
+    /// @dev What a cumulative cap of `capBps` of `total` still allows after `charged`.
+    function _room(uint256 total, uint256 capBps, uint256 charged) private pure returns (uint256) {
+        uint256 max = (total * capBps) / _BPS;
+        return max > charged ? max - charged : 0;
+    }
+
+    /// @dev Approver binding of a market milestone (spec of market orders, M-8): the attestations
+    ///      come from exactly the order's client organisation and the milestone's independent
+    ///      organisation, one each (the two differ, createMarketOrder made sure), or from the
+    ///      client organisation alone for an advance milestone. Organisations are read from the
+    ///      registry; an unknown attestor has organisation 0, which matches neither.
+    function _approversMatch(bytes32 orderId, bytes32 milestoneId, PoVTypes.Attestation[] calldata attestations)
+        private
+        view
+        returns (bool)
+    {
+        bytes32 clientOrg = _marketOrders[orderId].clientOrg;
+        bytes32 independentOrg = _marketMilestones[orderId][milestoneId].independentOrg;
+        if (independentOrg == bytes32(0)) {
+            return attestations.length == 1 && _orgOf(attestations[0].attestor) == clientOrg;
+        }
+        if (attestations.length != 2) return false;
+        bytes32 first = _orgOf(attestations[0].attestor);
+        bytes32 second = _orgOf(attestations[1].attestor);
+        return (first == clientOrg && second == independentOrg) || (first == independentOrg && second == clientOrg);
+    }
+
+    function _orgOf(address attestor) private view returns (bytes32) {
+        return IPoVRegistry(registry).getAttestor(appId, attestor).orgId;
+    }
+
+    /// @dev Every ACCEPTED sub-supplier of the milestone can receive USDvf now (transfers open, or
+    ///      a participant). OFFERED ones lapse at settlement and are not paid, so not checked.
+    function _subSuppliersCanReceive(bytes32 orderId, bytes32 milestoneId) private view returns (bool) {
+        uint256 count = _marketMilestones[orderId][milestoneId].allocationCount;
+        if (count == 0) return true;
+        if (IEDSD(edsd).transfersOpen()) return true;
+        AllocationData[16] storage list = _allocations[orderId][milestoneId];
+        for (uint256 i = 0; i < count; ++i) {
+            AllocationData storage a = list[i];
+            if (a.status == AllocationStatus.ACCEPTED && !IEDSD(edsd).isParticipant(a.subSupplier)) return false;
+        }
+        return true;
+    }
+
+    /// @dev Run the calldata of this call in `marketModule` by DELEGATECALL and return or revert
+    ///      with its result. The module's functions have this contract's signatures.
+    function _delegateToMarketModule() private {
+        address module = marketModule;
+        // Memory-safe: it uses memory from the free memory pointer on as scratch space and ends
+        // the call (return or revert) right after.
+        assembly ("memory-safe") {
+            let ptr := mload(0x40)
+            calldatacopy(ptr, 0, calldatasize())
+            let ok := delegatecall(gas(), module, ptr, calldatasize(), 0, 0)
+            returndatacopy(ptr, 0, returndatasize())
+            if iszero(ok) { revert(ptr, returndatasize()) }
+            return(ptr, returndatasize())
+        }
     }
 
     /// @dev Burn the EDSD lock `lockId` of this contract, unless EDSD's admin already burned it
@@ -609,8 +923,8 @@ contract TradeSettlement is ITradeSettlement, PermanentAdmin, Pausable, Reentran
     function _payOut(bytes32 lockId, uint256 treasuryShare, uint256 burnShare, uint256 expectedNet) private {
         address[] memory recipients = new address[](2);
         uint256[] memory amounts = new uint256[](2);
-        recipients[0] = treasury;
-        recipients[1] = burnReserve;
+        recipients[0] = _treasury;
+        recipients[1] = _burnReserve;
         amounts[0] = treasuryShare;
         amounts[1] = burnShare;
         uint256 released = IEDSD(edsd).release(lockId, recipients, amounts);
@@ -637,14 +951,5 @@ contract TradeSettlement is ITradeSettlement, PermanentAdmin, Pausable, Reentran
     function _checkFeeRecipient(address account, address edsd_) private view {
         if (account == address(0)) revert ZeroAddress();
         if (_cannotUseEdsd(account, edsd_)) revert InvalidRecipient(account);
-    }
-
-    /// @dev True for an address that could never move EDSD it holds: an OP Stack predeploy
-    ///      (the L2StandardBridge, for one, holds tokens only against its `deposits` accounting
-    ///      and has no function that sends its own balance), the EDSD contract itself, or this
-    ///      contract, which has no function that moves EDSD.
-    function _cannotUseEdsd(address account, address edsd_) private view returns (bool) {
-        uint160 a = uint160(account);
-        return (a >= PREDEPLOY_FIRST && a <= PREDEPLOY_LAST) || account == edsd_ || account == address(this);
     }
 }

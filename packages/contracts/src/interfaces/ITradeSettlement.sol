@@ -37,16 +37,83 @@ import {PoVTypes} from "../libraries/PoVTypes.sol";
 ///                               (AccessControlDefaultAdminRules); it can NOT be renounced or
 ///                               handed to the zero address (`DefaultAdminRequired`).
 ///           OPERATOR_ROLE       `createOrder`, `fundOrder`, `setFrozen`, `cancelMilestone`,
-///                               `cancelOrder`. Cannot release a tranche.
+///                               `cancelOrder`; `createMarketOrder`, `fundMarketOrder`,
+///                               `allocate`, `acceptAllocation`, `revokeAllocation`.
+///                               Cannot release a tranche. (Default admin also:
+///                               `setMaxAdvanceBps`, `setArbitrationSchema`.)
 ///           PAUSER_ROLE         `pause` (not `unpause`).
 ///         `settle` needs no role.
 ///
 ///         Emergency pause (decision D-17). While paused `createOrder`, `fundOrder` and `settle` revert with
 ///         `EnforcedPause`; `cancelMilestone`, `cancelOrder` and `setFrozen` keep working so the
-///         operator can unwind during an incident.
+///         operator can unwind during an incident. Market orders: `createMarketOrder`,
+///         `fundMarketOrder`, `allocate` and `acceptAllocation` revert while paused;
+///         `revokeAllocation` keeps working (it reduces what will move).
+///
+///         Market orders (marketplace). Created with `createMarketOrder` (explicit whole-cent
+///         milestone amounts, a client organisation, an optional arbiter organisation, and per
+///         milestone the independent organisation that approves it with the client, or none for
+///         an advance milestone approved by the client alone) and funded with `fundMarketOrder`
+///         (release fee under FEE_MARKET_RELEASE, transfer fee under FEE_TRANSFER, both checked
+///         against the expected terms and fixed). The main supplier assigns parts of a
+///         milestone's tranche to sub-suppliers (`allocate`, `acceptAllocation`,
+///         `revokeAllocation`, operator-only, with a consent reference); nothing moves until
+///         `settle`, which releases the milestone's one lock with the fee shares going to the
+///         treasury and the burn reserve, each ACCEPTED allocation minus its transfer fee going
+///         to its sub-supplier, and the rest staying free with the main supplier. Before the gate
+///         is asked, `settle` of a market milestone checks that the attestations come from
+///         exactly the order's client organisation and the milestone's independent organisation
+///         (or the client alone for an advance milestone), and that every ACCEPTED sub-supplier
+///         can still receive USDvf; otherwise it returns a recorded rejection and no fact is spent.
 interface ITradeSettlement {
     enum OrderStatus { NONE, CREATED, FUNDED, COMPLETED, CANCELLED }
-    enum MilestoneStatus { NONE, PENDING, SETTLED, CANCELLED }
+    /// @dev REPLACED: reserved for milestones replaced by a term change of a market order; no
+    ///      function of this version sets it.
+    enum MilestoneStatus { NONE, PENDING, SETTLED, CANCELLED, REPLACED }
+
+    /// @notice Status of a sub-supplier allocation. Stored: OFFERED, ACCEPTED, REVOKED. Reported
+    ///         by `getAllocations`, never stored:
+    ///           PAID   = ACCEPTED on a SETTLED milestone
+    ///           LAPSED = OFFERED  on a SETTLED milestone (the amount stayed with the main supplier)
+    ///           VOID   = OFFERED or ACCEPTED on a CANCELLED or REPLACED milestone (refunded with it)
+    enum AllocationStatus { NONE, OFFERED, ACCEPTED, REVOKED, PAID, LAPSED, VOID }
+
+    /// @notice Why an allocation is revoked. An ACCEPTED allocation can be revoked only with
+    ///         SUB_SUPPLIER_CONSENT or DISPUTE_DECISION and a non-zero reference.
+    enum RevokeReason { OFFER_WITHDRAWN, SUB_SUPPLIER_CONSENT, DISPUTE_DECISION }
+
+    /// @notice One milestone of a market order.
+    struct MarketMilestoneInput {
+        bytes32 milestoneId;
+        uint256 amount;          // explicit, whole cents (multiple of 1e4 base units); Σ = totalValue
+        bytes32 schemaId;        // active global schema with 2 required roles (1 for an advance)
+        bytes32 independentOrg;  // PoV orgId of the independent party; 0 = advance (client only)
+    }
+
+    /// @notice The market part of an order (`getMarketOrder`).
+    struct MarketOrder {
+        bytes32 clientOrg;
+        bytes32 arbiterOrg;          // 0 = no arbiter
+        uint16 maxAdvanceBps;        // snapshot of maxAdvanceBps at creation
+        uint16 transferFeeBps;       // fixed at funding (FEE_TRANSFER); 0 until funded
+        uint16 transferFeeCapBps;    // fixed at funding; 0 until funded
+        uint256 transferFeesCharged; // transfer fees taken so far on this order
+    }
+
+    /// @notice The market part of a milestone (`getMarketMilestone`).
+    struct MarketMilestone {
+        bytes32 independentOrg;      // 0 = advance milestone (client only)
+        uint256 allocatedLive;       // Σ amounts of OFFERED and ACCEPTED allocations
+        uint8 allocationCount;       // allocations ever created on it, revoked ones included
+        uint256 transferFee;         // total transfer fee taken at its settlement
+    }
+
+    /// @notice One allocation, with its derived status (`getAllocations`).
+    struct Allocation {
+        address subSupplier;
+        AllocationStatus status;
+        uint256 amount;
+    }
 
     struct MilestoneInput {
         bytes32 milestoneId;
@@ -119,6 +186,23 @@ interface ITradeSettlement {
     event TreasurySet(address indexed treasury);
     event BurnReserveSet(address indexed burnReserve);
 
+    // ─── Market orders ──────────────────────────────────────────────────────────
+    event MarketOrderCreated(bytes32 indexed orderId, bytes32 indexed clientOrg, bytes32 arbiterOrg, bytes32 indexed groupRef, uint16 maxAdvanceBps);
+    event MarketMilestoneSet(bytes32 indexed orderId, bytes32 indexed milestoneId, uint256 amount, bytes32 schemaId, bytes32 independentOrg);
+    /// @notice Emitted by `fundMarketOrder` after OrderFeeTermsFixed: the transfer-fee terms
+    ///         every settlement of this order uses.
+    event TransferFeeTermsFixed(bytes32 indexed orderId, uint16 transferFeeBps, uint16 transferFeeCapBps);
+    event AllocationOffered(bytes32 indexed orderId, bytes32 indexed milestoneId, uint8 index, address indexed subSupplier, uint256 amount, bool accepted, bytes32 ref);
+    event AllocationAccepted(bytes32 indexed orderId, bytes32 indexed milestoneId, uint8 index, address indexed subSupplier, bytes32 ref);
+    event AllocationRevoked(bytes32 indexed orderId, bytes32 indexed milestoneId, uint8 index, address indexed subSupplier, uint256 amount, RevokeReason reason, bytes32 ref);
+    /// @notice Emitted by `settle` for each ACCEPTED allocation: `gross` = allocation amount,
+    ///         `fee` = transfer fee, `net` = what the sub-supplier received.
+    event AllocationPaid(bytes32 indexed orderId, bytes32 indexed milestoneId, uint8 index, address indexed subSupplier, uint256 gross, uint256 fee, uint256 net);
+    /// @notice Emitted by `settle` for each allocation still OFFERED: the amount stays with the main supplier.
+    event AllocationLapsed(bytes32 indexed orderId, bytes32 indexed milestoneId, uint8 index, address indexed subSupplier, uint256 amount);
+    event MaxAdvanceBpsSet(uint16 bps);
+    event ArbitrationSchemaSet(bytes32 schemaId);
+
     error ZeroAddress();
     error ZeroAppId();
     error ZeroOrderId();
@@ -160,6 +244,43 @@ interface ITradeSettlement {
     error ReleaseMismatch(uint256 expectedNet, uint256 actualNet);
     /// @dev Defensive: the gate returned PASS with a zero record id.
     error GatePassWithoutRecord();
+
+    // ─── Market orders ──────────────────────────────────────────────────────────
+    // (An amount that must be whole cents and is not reverts with CentMath's NotWholeCents(amount).)
+    /// @dev A market-order function was called for an ordinary order.
+    error NotMarketOrder(bytes32 orderId);
+    /// @dev `fundOrder` was called for a market order.
+    error UseFundMarketOrder(bytes32 orderId);
+    /// @dev `createMarketOrder`: the milestone amounts do not sum to the total (`sum` is the sum
+    ///      so far, or the single amount that already exceeds the total).
+    error AmountsNotTotal(uint256 sum, uint256 totalValue);
+    /// @dev `fundMarketOrder`: the fee router's rate under `feeCode` is not the expected one.
+    error FeeTermsMismatch(bytes32 feeCode, uint16 expectedRateBps, uint16 actualRateBps);
+    error ZeroOrg();
+    /// @dev The milestone's independent organisation equals the client or the arbiter organisation.
+    error ApproverOrgsNotDistinct(bytes32 milestoneId);
+    /// @dev The schema's required roles (and minimum attestations) are not 2 for a milestone with
+    ///      an independent organisation, or not 1 for an advance milestone.
+    error SchemaApproverMismatch(bytes32 milestoneId, bytes32 schemaId);
+    error AdvanceCapExceeded(uint256 advanceAmount, uint256 maxAmount);
+    error AdvanceLimitTooHigh(uint256 bps);
+    error InvalidArbitrationSchema(bytes32 schemaId);
+    error ZeroAmount();
+    /// @dev An allocation above type(uint88).max.
+    error AllocationTooLarge(uint256 amount);
+    error AllocationExceedsTranche(uint256 requested, uint256 available);
+    error AllocationLimitReached(bytes32 milestoneId);
+    /// @dev The sub-supplier is the zero address, the order's supplier, the treasury, the burn
+    ///      reserve, the EDSD contract, this contract or an OP Stack predeploy.
+    error SubSupplierNotAllowed(address account);
+    /// @dev The sub-supplier cannot receive USDvf (not a participant while transfers are closed).
+    error SubSupplierNotParticipant(address account);
+    /// @dev The sub-supplier already has a live (OFFERED or ACCEPTED) allocation on this milestone.
+    error DuplicateSubSupplier(address account);
+    error AllocationNotFound(bytes32 milestoneId, uint8 index);
+    error AllocationNotOffered(uint8 index, AllocationStatus status);
+    error AllocationNotLive(uint8 index, AllocationStatus status);
+    error RevokeReasonNotAllowed(uint8 index, RevokeReason reason);
 
     // ─── Operator ───────────────────────────────────────────────────────────────
     /// @notice Create an order with its full schedule. Reverts unless: orderId unused and non-zero,
@@ -206,6 +327,61 @@ interface ITradeSettlement {
     ///         CANCELLED without a second burn, as in `cancelMilestone`.
     function cancelOrder(bytes32 orderId, bytes32 refundRef) external;
 
+    // ─── Operator: market orders ────────────────────────────────────────────────
+    /// @notice Create a market order. Same checks as `createOrder` (orderId, supplier, total,
+    ///         global active schemas) except that amounts are explicit: totalValue and every
+    ///         amount whole cents (`NotWholeCents`), every amount > 0 (`ZeroTranche`), Σ amounts ==
+    ///         totalValue (`AmountsNotTotal`), 1..64 milestones (`InvalidMilestoneCount`). Plus:
+    ///         clientOrg ≠ 0 (`ZeroOrg`); every independentOrg ≠ clientOrg and, when non-zero,
+    ///         ≠ arbiterOrg (`ApproverOrgsNotDistinct`); the schema's required roles and minimum
+    ///         attestations are 2 when independentOrg ≠ 0 and 1 when it is 0
+    ///         (`SchemaApproverMismatch`); Σ amounts of advance milestones (independentOrg == 0)
+    ///         ≤ maxAdvanceBps × totalValue / 10000 (`AdvanceCapExceeded`; maxAdvanceBps is
+    ///         snapshotted into the order). The stored `weightBps` of each milestone is
+    ///         informational: ⌊amount × 10000 / totalValue⌋. `groupRef` links orders of one
+    ///         contract for display (emitted, not stored). Order CREATED. Operator; not while paused.
+    function createMarketOrder(
+        bytes32 orderId,
+        address supplier,
+        bytes32 corridorId,
+        uint256 totalValue,
+        bytes32 clientOrg,
+        bytes32 arbiterOrg,
+        bytes32 groupRef,
+        MarketMilestoneInput[] calldata milestones
+    ) external;
+
+    /// @notice Fund a market order (`fundOrder` reverts `UseFundMarketOrder` for one). Same effect
+    ///         as `fundOrder`, except that the release fee terms are read under FEE_MARKET_RELEASE,
+    ///         and the transfer-fee terms under FEE_TRANSFER are copied into the order
+    ///         (`TransferFeeTermsFixed`). Reverts `FeeTermsMismatch` unless the router's release
+    ///         rate equals `expectedReleaseRateBps` and its transfer rate equals
+    ///         `expectedTransferFeeBps`. Operator; not while paused.
+    function fundMarketOrder(bytes32 orderId, bytes32 paymentRef, uint16 expectedReleaseRateBps, uint16 expectedTransferFeeBps) external;
+
+    /// @notice Assign `amount` of a milestone's tranche to `subSupplier`. Market order FUNDED,
+    ///         milestone PENDING (frozen allowed). subSupplier not zero, the supplier, the treasury,
+    ///         the burn reserve, EDSD, this contract or an OP Stack predeploy
+    ///         (`SubSupplierNotAllowed`); a participant of EDSD unless transfers are open
+    ///         (`SubSupplierNotParticipant`); no other OFFERED or ACCEPTED allocation of it on this
+    ///         milestone (`DuplicateSubSupplier`). 0 < amount ≤ type(uint88).max, whole cents;
+    ///         allocatedLive + amount ≤ tranche − CentMath.fee(tranche, release rate)
+    ///         (`AllocationExceedsTranche`); fewer than 16 allocations so far
+    ///         (`AllocationLimitReached`). `accepted` creates it ACCEPTED and needs ref ≠ 0. No
+    ///         USDvf moves. Returns the allocation's index. Operator; not while paused.
+    function allocate(bytes32 orderId, bytes32 milestoneId, address subSupplier, uint256 amount, bool accepted, bytes32 ref)
+        external
+        returns (uint8 index);
+
+    /// @notice OFFERED → ACCEPTED, recording the sub-supplier's consent `ref` (≠ 0). Milestone
+    ///         PENDING. Operator; not while paused.
+    function acceptAllocation(bytes32 orderId, bytes32 milestoneId, uint8 index, bytes32 ref) external;
+
+    /// @notice OFFERED → REVOKED with any reason; ACCEPTED → REVOKED only with SUB_SUPPLIER_CONSENT
+    ///         or DISPUTE_DECISION and ref ≠ 0. Milestone PENDING (frozen allowed). The amount
+    ///         returns to the main supplier's share. Operator; available while paused.
+    function revokeAllocation(bytes32 orderId, bytes32 milestoneId, uint8 index, RevokeReason reason, bytes32 ref) external;
+
     // ─── Admin ──────────────────────────────────────────────────────────────────
     /// @notice Default admin: set the recipient of the treasury half of every fee. Reverts for
     ///         the zero address (ZeroAddress), and with InvalidRecipient for an address that could
@@ -220,6 +396,17 @@ interface ITradeSettlement {
 
     /// @notice Default admin: set the recipient of the burn half of every fee. Same rules as `setTreasury`.
     function setBurnReserve(address burnReserve) external;
+
+    /// @notice Default admin: the most a market order created from now on may put into advance
+    ///         milestones, in basis points of its total. ≤ MAX_ADVANCE_BPS_LIMIT
+    ///         (`AdvanceLimitTooHigh`); 0 refuses every advance milestone.
+    function setMaxAdvanceBps(uint16 bps) external;
+
+    /// @notice Default admin: the schema of arbiter decisions on frozen market milestones. Must
+    ///         be an active global schema of this application with exactly one required role
+    ///         (`InvalidArbitrationSchema`); 0 disables. Stored only: no settlement path of this
+    ///         version reads it.
+    function setArbitrationSchema(bytes32 schemaId) external;
 
     /// @notice Stop `createOrder`, `fundOrder` and `settle`. PAUSER_ROLE only.
     function pause() external;
@@ -240,6 +427,14 @@ interface ITradeSettlement {
     ///          `reclaimFor` while this contract had lost CONTROLLER_ROLE; the tranche no longer
     ///          exists)                          → FAIL_PENDING_FUNDS, "E_LOCK_RECLAIMED"
     ///          (the gate is not asked, no fact is spent; the operator then cancels the milestone)
+    ///        - market milestone: the attestations are not exactly one of the order's client
+    ///          organisation and one of the milestone's independent organisation (for an advance
+    ///          milestone: exactly one, of the client organisation), organisations read from the
+    ///          registry (`getAttestor(appId, attestor).orgId`)
+    ///                                           → FAIL_SIG, "E_APPROVER_MISMATCH"
+    ///        - market milestone: an ACCEPTED sub-supplier cannot receive USDvf (not a participant
+    ///          while transfers are closed)    → FAIL_PENDING_FUNDS, "E_SUBSUPPLIER_NOT_PARTICIPANT"
+    ///          (both before the gate: no fact is spent, no attestor counter moves)
     ///        - the gate does not return PASS    → the gate's outcome and reason
     ///      The pauses of the two contracts it calls act at different points:
     ///        - the PoV gate is asked only after the first three checks, so an unfunded order, a
@@ -261,6 +456,18 @@ interface ITradeSettlement {
     ///           treasury and the burn reserve; revert ReleaseMismatch if the net differs;
     ///        4. emit MilestoneSettled, and OrderCompleted if the order completed.
     ///      The call is atomic: a revert in step 3 undoes steps 1-2 and the gate's record.
+    ///      Market milestone: step 1 computes the release fee with CentMath from the rate fixed at
+    ///      funding (bounded by the per-tranche cap and the cumulative cap, both rounded down to
+    ///      whole cents) and split with CentMath.split; for each ACCEPTED allocation in index order
+    ///      the transfer fee is min(CentMath.fee(amount, transferFeeBps), what the order's
+    ///      cumulative transfer-fee cap still allows, rounded down to whole cents), split with
+    ///      CentMath.split. Step 3 is one `release` with recipients [treasury, burn reserve,
+    ///      each ACCEPTED sub-supplier]: treasury and burn reserve receive the release-fee share
+    ///      plus the transfer-fee shares, each sub-supplier its allocation minus its transfer fee;
+    ///      the main supplier keeps tranche − release fee − Σ ACCEPTED allocations. OFFERED
+    ///      allocations lapse (AllocationLapsed; their amount stays with the main supplier).
+    ///      MilestoneSettled.netToSupplier and the receipt's netToSupplier are the main
+    ///      supplier's share; their `fee` is the release fee.
     ///      No receipt is stored: `getReceipt` rebuilds it from the milestone, the order and the
     ///      gate's record, none of which can change after the settlement.
     function settle(
@@ -303,4 +510,29 @@ interface ITradeSettlement {
     function getReceipt(bytes32 receiptId) external view returns (Receipt memory);
     function receiptCount() external view returns (uint256);
     function orderCount() external view returns (uint256);
+
+    // ─── Views: market orders ───────────────────────────────────────────────────
+    /// @notice Fee code of the release fee of market orders: keccak256("MARKET_RELEASE_FEE").
+    function FEE_MARKET_RELEASE() external view returns (bytes32);
+    /// @notice Fee code of the transfer fee on allocations: keccak256("TRANSFER_FEE").
+    function FEE_TRANSFER() external view returns (bytes32);
+    /// @notice Most allocations per milestone, revoked ones included (16).
+    function MAX_ALLOCATIONS_PER_MILESTONE() external view returns (uint256);
+    /// @notice Most milestones of a market order (64).
+    function MAX_MARKET_MILESTONES() external view returns (uint256);
+    /// @notice Highest value `setMaxAdvanceBps` accepts (5000).
+    function MAX_ADVANCE_BPS_LIMIT() external view returns (uint256);
+    function maxAdvanceBps() external view returns (uint16);
+    function arbitrationSchemaId() external view returns (bytes32);
+    /// @notice The contract that holds the code of `createMarketOrder`, `allocate`,
+    ///         `acceptAllocation`, `revokeAllocation`, `setMaxAdvanceBps` and
+    ///         `setArbitrationSchema`, created by this contract's constructor
+    ///         and run only by DELEGATECALL from this contract (same storage, same address).
+    function marketModule() external view returns (address);
+    function isMarketOrder(bytes32 orderId) external view returns (bool);
+    /// @notice All zero for an order that is not a market order.
+    function getMarketOrder(bytes32 orderId) external view returns (MarketOrder memory);
+    function getMarketMilestone(bytes32 orderId, bytes32 milestoneId) external view returns (MarketMilestone memory);
+    /// @notice The allocations of a milestone in index order, with derived statuses (PAID, LAPSED, VOID).
+    function getAllocations(bytes32 orderId, bytes32 milestoneId) external view returns (Allocation[] memory);
 }
