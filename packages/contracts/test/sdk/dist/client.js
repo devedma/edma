@@ -8,8 +8,9 @@
 // thrown as an `EdmaRevertError` that names the custom error (`EnforcedPause`, `GatePaused`,
 // `MilestoneNotPending`, ...) and its arguments.
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.EdmaClient = exports.OP_STACK_PREDEPLOY_LAST = exports.OP_STACK_PREDEPLOY_FIRST = exports.FEE_ROUTER_ABI = exports.EDSD_ABI = exports.POV_GATE_ABI = exports.TRADE_SETTLEMENT_ABI = void 0;
+exports.EdmaClient = exports.MARKET_GAS_LIMIT_CAP = exports.OP_STACK_PREDEPLOY_LAST = exports.OP_STACK_PREDEPLOY_FIRST = exports.FEE_ROUTER_ABI = exports.EDSD_ABI = exports.POV_GATE_ABI = exports.TRADE_SETTLEMENT_ABI = void 0;
 exports.canBeParticipant = canBeParticipant;
+exports.marketGasLimit = marketGasLimit;
 const ethers_1 = require("ethers");
 const abis_1 = require("./abis");
 Object.defineProperty(exports, "EDSD_ABI", { enumerable: true, get: function () { return abis_1.EDSD_ABI; } });
@@ -43,6 +44,43 @@ function canBeParticipant(account, edsd) {
     if (edsd !== undefined && a === BigInt(ethers_1.ethers.getAddress(edsd)))
         return false;
     return !(a >= BigInt(exports.OP_STACK_PREDEPLOY_FIRST) && a <= BigInt(exports.OP_STACK_PREDEPLOY_LAST));
+}
+/**
+ * Most gas an SDK market-order transaction is sent with: below the 16,777,216 (2^24) gas cap per
+ * transaction that EIP-7825 nodes (and Hardhat) enforce.
+ */
+exports.MARKET_GAS_LIMIT_CAP = 16000000n;
+/**
+ * The explicit gas limit the SDK sends with the market-order transactions whose gas grows with
+ * the number of milestones. Node estimates of these calls overshoot by far (a 64-lot
+ * `createMarketOrder` uses about 8.0 M gas, `eth_estimateGas` answers about 24 M, above the cap),
+ * so the SDK does not ask the node. The formulas are linear in the counts, with margins of about
+ * 25–60 % over the gas measured in the Hardhat network (packages/contracts
+ * test/settlement/MarketplaceGas.test.js, Marketplace.amend.test.js), capped at
+ * `MARKET_GAS_LIMIT_CAP`:
+ *
+ *   create  600,000 + 160,000 × lots                  (measured ≈ 343,000 + 121,300 × (lots − 1))
+ *   fund    400,000 +  90,000 × lots                  (measured ≈ 237,000 +  61,800 × lots)
+ *   cancel  250,000 +  50,000 × entries               (measured ≈  35,000 per pending milestone;
+ *                                                      entries = getOrder().milestoneCount)
+ *   amend   400,000 +  60,000 × replaced + 230,000 × new + 50,000 × allocations
+ *
+ * `lots` is the number of milestones of the call; `replaced` the PENDING milestones an amendment
+ * replaces, `new` its entries and `allocations` the allocations they carry. A client made with
+ * `withTxOptions({ gasLimit })` sends its own limit instead.
+ */
+function marketGasLimit(kind, counts) {
+    const n = (v) => BigInt(Math.max(0, Math.floor(v ?? 0)));
+    let gas;
+    if (kind === "create")
+        gas = 600000n + 160000n * n(counts.lots);
+    else if (kind === "fund")
+        gas = 400000n + 90000n * n(counts.lots);
+    else if (kind === "cancel")
+        gas = 250000n + 50000n * n(counts.entries);
+    else
+        gas = 400000n + 60000n * n(counts.replaced) + 230000n * n(counts.newMilestones) + 50000n * n(counts.allocations);
+    return gas > exports.MARKET_GAS_LIMIT_CAP ? exports.MARKET_GAS_LIMIT_CAP : gas;
 }
 class EdmaClient {
     /**
@@ -611,10 +649,14 @@ class EdmaClient {
      *
      * `settle` itself returns only the outcome (the reason goes into events, which a simulation
      * does not have). The reason is derived, at the same block, the way the contract derives it:
-     *   - order not FUNDED → E_ORDER_NOT_FUNDED; milestone frozen → E_MILESTONE_FROZEN; the
-     *     milestone's USDvf lock RECLAIMED (`EDSD.reclaimFor`) → E_LOCK_RECLAIMED
-     *     (TradeSettlement answers these itself, before asking the gate);
-     *   - otherwise the claim TradeSettlement would build is sent to `PoVGate.verify` in an
+     *   - order not FUNDED → E_ORDER_NOT_FUNDED; milestone frozen (and, for a market order, not
+     *     on the arbiter path) → E_MILESTONE_FROZEN; the milestone's USDvf lock RECLAIMED
+     *     (`EDSD.reclaimFor`) → E_LOCK_RECLAIMED; market order: approvers not the order's client
+     *     and the milestone's independent organisation → E_APPROVER_MISMATCH, an ACCEPTED
+     *     sub-supplier that cannot receive → E_SUBSUPPLIER_NOT_PARTICIPANT (TradeSettlement
+     *     answers these itself, before asking the gate; organisations are read from the registry);
+     *   - otherwise the claim TradeSettlement would build (on the arbiter path: under
+     *     `arbitrationSchemaId`) is sent to `PoVGate.verify` in an
      *     `eth_call` made AS the TradeSettlement contract (`from` = its address), which returns
      *     the gate's full result including the reason.
      * Caller errors revert (an `EdmaRevertError`) exactly as `settle` would.
@@ -643,16 +685,26 @@ class EdmaClient {
         ]);
         let reason;
         let reasonFrom = "application";
+        const market = order.status === types_1.OrderStatus.FUNDED && (await this.read("isMarketOrder", orderId, at));
+        // A frozen market milestone: the arbiter path gives the claim's schema (zero when closed).
+        const arbiterSchema = market && milestone.frozen ? await this.arbiterPathSchema(orderId, attestations, appId, at) : ethers_1.ethers.ZeroHash;
         if (order.status !== types_1.OrderStatus.FUNDED)
             reason = "E_ORDER_NOT_FUNDED";
-        else if (milestone.frozen)
+        else if (milestone.frozen && arbiterSchema === ethers_1.ethers.ZeroHash)
             reason = "E_MILESTONE_FROZEN";
         else if (Number((await (0, base_1.callView)(this.edsd, "EDSD", "getLock", [this.addresses.settlement, (0, evidence_1.subjectOf)(orderId, milestoneId), at])).state) ===
             types_1.LockState.RECLAIMED) {
             reason = "E_LOCK_RECLAIMED";
         }
+        else if (market && !milestone.frozen && !(await this.approversMatch(orderId, milestoneId, attestations, appId, at))) {
+            reason = "E_APPROVER_MISMATCH";
+        }
+        else if (market && !(await this.subSuppliersCanReceive(orderId, milestoneId, at))) {
+            reason = "E_SUBSUPPLIER_NOT_PARTICIPANT";
+        }
         else {
-            const claim = { appId, subject: (0, evidence_1.subjectOf)(orderId, milestoneId), schemaId: milestone.schemaId, povHash, factHash };
+            const schemaId = milestone.frozen ? arbiterSchema : milestone.schemaId;
+            const claim = { appId, subject: (0, evidence_1.subjectOf)(orderId, milestoneId), schemaId, povHash, factHash };
             const verdict = await (0, gate_1.simulateVerifyAs)(this.gate, this.addresses.settlement, claim, attestations, blockNumber);
             if (verdict.outcome !== outcome) {
                 throw new Error(`simulateSettle: settle answered ${types_1.Outcome[outcome]} but the gate answered ${verdict.outcomeName} ` +
@@ -673,8 +725,16 @@ class EdmaClient {
     async cancelMilestone(orderId, milestoneId, refundRef) {
         return this.write("cancelMilestone", orderId, milestoneId, refundRef);
     }
-    /** Operator: cancel an order (every PENDING milestone of a FUNDED order is reclaimed). Works while paused. */
+    /**
+     * Operator: cancel an order (every PENDING milestone of a FUNDED order is reclaimed). Works while
+     * paused. A market order is sent with an explicit gas limit (`marketGasLimit("cancel", …)`,
+     * from its milestone entries); an ordinary order with the node's estimate.
+     */
     async cancelOrder(orderId, refundRef) {
+        if (await this.isMarketOrder(orderId)) {
+            const order = await this.getOrder(orderId);
+            return this.writeWithGas(marketGasLimit("cancel", { entries: order.milestoneCount }), "cancelOrder", orderId, refundRef);
+        }
         return this.write("cancelOrder", orderId, refundRef);
     }
     /** Operator: freeze or unfreeze a PENDING milestone. Works while paused. */
@@ -700,6 +760,129 @@ class EdmaClient {
     /** Default admin only: resume TradeSettlement. */
     async unpauseSettlement() {
         return this.write("unpause");
+    }
+    // ─── Market orders (SDK 0.8.0) ──────────────────────────────────────────────
+    async isMarketOrder(orderId) {
+        return this.read("isMarketOrder", orderId);
+    }
+    /** The market part of an order (all zero for an ordinary order). */
+    async getMarketOrder(orderId) {
+        return (0, convert_1.toMarketOrder)(await this.read("getMarketOrder", orderId));
+    }
+    async getMarketMilestone(orderId, milestoneId) {
+        return (0, convert_1.toMarketMilestone)(await this.read("getMarketMilestone", orderId, milestoneId));
+    }
+    /**
+     * The allocations of a milestone in index order, with their derived statuses: PAID / LAPSED on
+     * a SETTLED milestone, VOID on a CANCELLED or REPLACED one.
+     */
+    async getAllocations(orderId, milestoneId) {
+        const list = (await this.read("getAllocations", orderId, milestoneId));
+        return Array.from(list, (a, i) => (0, convert_1.toAllocation)(a, i));
+    }
+    /** The most a market order created now may put into advance milestones, in basis points of its total. */
+    async maxAdvanceBps() {
+        return Number(await this.read("maxAdvanceBps"));
+    }
+    /** The schema of arbiter decisions on frozen market milestones; zero hash = no arbiter path. */
+    async arbitrationSchemaId() {
+        return this.read("arbitrationSchemaId");
+    }
+    /** Address of TradeSettlement's market module (TradeSettlementMarket, run only by DELEGATECALL). */
+    async marketModule() {
+        return this.read("marketModule");
+    }
+    /** The fee codes of market orders: release fee and transfer fee on allocations. */
+    async marketFeeCodes() {
+        const [release, transfer] = await Promise.all([this.read("FEE_MARKET_RELEASE"), this.read("FEE_TRANSFER")]);
+        return { release, transfer };
+    }
+    async marketLimits() {
+        const [a, m, e, b] = await Promise.all(["MAX_ALLOCATIONS_PER_MILESTONE", "MAX_MARKET_MILESTONES", "MAX_MILESTONE_ENTRIES", "MAX_ADVANCE_BPS_LIMIT"].map((k) => this.read(k)));
+        return { maxAllocationsPerMilestone: Number(a), maxMarketMilestones: Number(m), maxMilestoneEntries: Number(e), maxAdvanceBpsLimit: Number(b) };
+    }
+    /**
+     * The claim of the ARBITER PATH of a frozen market milestone: like `claimFor`, but under
+     * `arbitrationSchemaId` instead of the milestone's schema. The arbiter signs this claim.
+     * Throws when no arbitration schema is set.
+     */
+    async arbiterClaimFor(orderId, milestoneId, povHash, factHash) {
+        const [claim, schemaId] = await Promise.all([this.claimFor(orderId, milestoneId, povHash, factHash), this.arbitrationSchemaId()]);
+        if (schemaId === ethers_1.ethers.ZeroHash)
+            throw new Error("no arbitration schema is set (TradeSettlement.arbitrationSchemaId is zero): there is no arbiter path");
+        return { ...claim, schemaId };
+    }
+    /**
+     * Operator: create a market order — explicit whole-cent milestone amounts summing to
+     * `totalValue`, the client organisation, the arbiter organisation (zero hash: no arbiter path;
+     * otherwise not the client's nor the supplier's organisation) and a group reference linking
+     * orders of one contract. Sent with an explicit gas limit (`marketGasLimit("create", …)`).
+     */
+    async createMarketOrder(orderId, supplier, corridorId, totalValue, clientOrg, arbiterOrg, groupRef, milestones) {
+        const gas = marketGasLimit("create", { lots: milestones.length });
+        return this.writeWithGas(gas, "createMarketOrder", orderId, supplier, corridorId, totalValue, clientOrg, arbiterOrg, groupRef, milestones);
+    }
+    /**
+     * Operator: fund a market order. Reverts `FeeTermsMismatch` unless the fee router's rates now
+     * equal the expected ones (release fee under FEE_MARKET_RELEASE, transfer fee under
+     * FEE_TRANSFER); both are then fixed for the order (`OrderFeeTermsFixed`,
+     * `TransferFeeTermsFixed`). Sent with an explicit gas limit computed from the order's
+     * milestone count (`marketGasLimit("fund", …)`).
+     */
+    async fundMarketOrder(orderId, paymentRef, expectedReleaseRateBps, expectedTransferFeeBps) {
+        const order = await this.getOrder(orderId);
+        const gas = marketGasLimit("fund", { lots: order.milestoneCount });
+        return this.writeWithGas(gas, "fundMarketOrder", orderId, paymentRef, expectedReleaseRateBps, expectedTransferFeeBps);
+    }
+    /**
+     * Operator: assign `amount` (whole cents) of a PENDING milestone's tranche to a sub-supplier,
+     * OFFERED, or ACCEPTED when `accepted` (then `ref`, the consent reference, must be non-zero).
+     * No USDvf moves. Returns the allocation's index (from `AllocationOffered`).
+     */
+    async allocate(orderId, milestoneId, subSupplier, amount, accepted, ref = ethers_1.ethers.ZeroHash) {
+        const tx = await this.write("allocate", orderId, milestoneId, subSupplier, amount, accepted, ref);
+        const event = (0, decode_1.findEvent)(tx.events, "AllocationOffered", "TradeSettlement");
+        if (!event)
+            throw new Error(`allocate: transaction ${tx.txHash} has no AllocationOffered event`);
+        return { ...tx, index: Number(event.args.index) };
+    }
+    /** Operator: OFFERED → ACCEPTED, recording the sub-supplier's consent `ref` (non-zero). */
+    async acceptAllocation(orderId, milestoneId, index, ref) {
+        return this.write("acceptAllocation", orderId, milestoneId, index, ref);
+    }
+    /**
+     * Operator: revoke an allocation. OFFERED: any reason. ACCEPTED: only SUB_SUPPLIER_CONSENT or
+     * DISPUTE_DECISION, with a non-zero `ref`. Works while TradeSettlement is paused.
+     */
+    async revokeAllocation(orderId, milestoneId, index, reason, ref) {
+        return this.write("revokeAllocation", orderId, milestoneId, index, reason, ref);
+    }
+    /**
+     * Operator: term change of a funded market order — every PENDING milestone becomes REPLACED
+     * (its lock reclaimed under `amendRef`, its allocations VOID) and `replacement` is created
+     * (locks minted under `amendRef`, allocations ACCEPTED). An increase of the remaining amount
+     * needs `topUpRef` (the client's top-up payment). Sent with an explicit gas limit
+     * (`marketGasLimit("amend", …)`, from the order's PENDING milestones and the replacement).
+     */
+    async amendMilestones(orderId, replacement, amendRef, topUpRef = ethers_1.ethers.ZeroHash) {
+        const order = await this.getOrder(orderId);
+        const gas = marketGasLimit("amend", {
+            replaced: order.openCount,
+            newMilestones: replacement.length,
+            allocations: replacement.reduce((n, m) => n + m.allocations.length, 0),
+        });
+        return this.writeWithGas(gas, "amendMilestones", orderId, replacement, amendRef, topUpRef);
+    }
+    /** Default admin: the advance limit for market orders created from now on (≤ MAX_ADVANCE_BPS_LIMIT; 0 refuses advances). */
+    async setMaxAdvanceBps(bps) {
+        return this.write("setMaxAdvanceBps", bps);
+    }
+    /**
+     * Default admin: the schema of arbiter decisions (active, global, one required role and one
+     * attestation); zero hash closes the arbiter path for every order.
+     */
+    async setArbitrationSchema(schemaId) {
+        return this.write("setArbitrationSchema", schemaId);
     }
     // ─── Writes: EDSD ───────────────────────────────────────────────────────────
     /** Holder: transfer free USDvf. */
@@ -856,6 +1039,44 @@ class EdmaClient {
             settledAt: block.timestamp,
         };
     }
+    /** Organisation of an attestor of the trade application (zero hash for an unknown key). */
+    async orgOf(appId, attestor, at) {
+        if (this.cachedRegistry === undefined) {
+            const registry = (await (0, base_1.callView)(this.gate, "PoVGate", "registry", []));
+            this.cachedRegistry = (0, base_1.contractOf)("PoVRegistry", registry, this.runner);
+        }
+        return (await (0, base_1.callView)(this.cachedRegistry, "PoVRegistry", "getAttestor", [appId, attestor, at])).orgId;
+    }
+    /** TradeSettlement._arbitrationSchemaFor, read at `at`. */
+    async arbiterPathSchema(orderId, attestations, appId, at) {
+        const [mo, schemaId] = await Promise.all([this.read("getMarketOrder", orderId, at), this.read("arbitrationSchemaId", at)]);
+        if (mo.arbiterOrg === ethers_1.ethers.ZeroHash || schemaId === ethers_1.ethers.ZeroHash || attestations.length !== 1)
+            return ethers_1.ethers.ZeroHash;
+        return (await this.orgOf(appId, attestations[0].attestor, at)) === mo.arbiterOrg ? schemaId : ethers_1.ethers.ZeroHash;
+    }
+    /** TradeSettlement._approversMatch, read at `at`. */
+    async approversMatch(orderId, milestoneId, attestations, appId, at) {
+        const [mo, mm] = await Promise.all([this.read("getMarketOrder", orderId, at), this.read("getMarketMilestone", orderId, milestoneId, at)]);
+        const orgs = await Promise.all(attestations.map((a) => this.orgOf(appId, a.attestor, at)));
+        if (mm.independentOrg === ethers_1.ethers.ZeroHash)
+            return orgs.length === 1 && orgs[0] === mo.clientOrg;
+        if (orgs.length !== 2)
+            return false;
+        return (orgs[0] === mo.clientOrg && orgs[1] === mm.independentOrg) || (orgs[0] === mm.independentOrg && orgs[1] === mo.clientOrg);
+    }
+    /** TradeSettlement._subSuppliersCanReceive, read at `at`. */
+    async subSuppliersCanReceive(orderId, milestoneId, at) {
+        const list = (await this.read("getAllocations", orderId, milestoneId, at));
+        const accepted = list.filter((a) => Number(a.status) === types_1.AllocationStatus.ACCEPTED);
+        if (accepted.length === 0)
+            return true;
+        if (await this.readEdsd("transfersOpen", at))
+            return true;
+        for (const a of accepted)
+            if (!(await this.readEdsd("isParticipant", a.subSupplier, at)))
+                return false;
+        return true;
+    }
     useFeeRouter(address) {
         const feeRouter = ethers_1.ethers.getAddress(address);
         this.addresses.feeRouter = feeRouter;
@@ -876,6 +1097,20 @@ class EdmaClient {
     }
     write(method, ...args) {
         return (0, base_1.sendTx)(this.settlement, "TradeSettlement", method, args, this.book, this.writeState);
+    }
+    /**
+     * `write` with an explicit gas limit, unless this client's write options carry one of their
+     * own (theirs wins). The nonce counter of a `withTxOptions` copy is kept.
+     */
+    async writeWithGas(gasLimit, method, ...args) {
+        const state = this.writeState;
+        if (state?.options.gasLimit !== undefined)
+            return this.write(method, ...args);
+        const temp = { options: { ...(state?.options ?? {}), gasLimit }, nextNonce: state?.nextNonce };
+        const result = await (0, base_1.sendTx)(this.settlement, "TradeSettlement", method, args, this.book, temp);
+        if (state && state.nextNonce !== undefined)
+            state.nextNonce = temp.nextNonce;
+        return result;
     }
     writeEdsd(method, ...args) {
         return (0, base_1.sendTx)(this.edsd, "EDSD", method, args, this.book, this.writeState);

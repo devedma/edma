@@ -1,18 +1,22 @@
 // Randomised stateful test of market orders (fixed seeds): every run interleaves create, fund,
 // allocate, accept, revoke, freeze, settle (with the right approvers and, sometimes, the wrong
-// ones), cancelMilestone, cancelOrder, removing and re-admitting sub-suppliers, pausing
-// TradeSettlement, and changes of the market fee codes in the fee router. The test keeps its own
+// ones; a frozen milestone, sometimes, by the order's arbiter or by another organisation),
+// amendMilestones (term changes: increase, decrease, frozen entries, allocations, over-allocation,
+// missing top-up reference), cancelMilestone, cancelOrder, removing and re-admitting
+// sub-suppliers, pausing TradeSettlement, and changes of the market fee codes in the fee router. The test keeps its own
 // model of every order, milestone and allocation and computes every payout itself (CentMath
 // re-implemented here). After EVERY step it checks against the chain:
 //   M-1  Σ live allocations == allocatedLive ≤ amount − CentMath.fee(amount, release rate) (PENDING)
 //   M-2  one lock per milestone of a funded order, of the milestone's amount; LOCKED iff PENDING,
-//        RELEASED iff SETTLED, RECLAIMED iff CANCELLED
+//        RELEASED iff SETTLED, RECLAIMED iff CANCELLED or REPLACED
 //   M-3/M-5  a sub-supplier's balance changes only in settle of a milestone, by exactly the nets of
 //        its ACCEPTED allocations there (never for PENDING or CANCELLED milestones)
 //   M-4  conservation of every settlement: amount = release fee + Σ transfer fees + Σ nets + main net
 //   M-6  allocation statuses (stored and derived) equal the model's (accepted leaves only by
 //        settle, consent/dispute revocation or cancellation)
-//   M-7  totalValue == Σ milestone amounts
+//   M-7  totalValue == Σ amounts of the milestones not REPLACED
+//   M-8  a frozen milestone settles only with one attestation of the order's arbiter organisation
+//   M-9  advance milestones not REPLACED ≤ 30% of the total (after every amendment too)
 //   M-10 fee terms of a funded order never change
 //   M-11 a settled milestone, its receipt and its PAID allocations never change
 //   M-12 every amount of a market order stored or moved is a multiple of 10^4 (and so is every
@@ -26,7 +30,7 @@ const m = require("../helpers/market");
 
 const {
   id, u, Outcome, OrderStatus, MilestoneStatus, LockState,
-  SCHEMA_MARKET, SCHEMA_ADVANCE, ORG_INSPECTOR, ORG_INSPECTOR2, ROLE_CLIENT, ROLE_INDEPENDENT,
+  SCHEMA_MARKET, SCHEMA_ADVANCE, SCHEMA_DISPUTE, ORG_INSPECTOR, ORG_INSPECTOR2, ORG_ARBITER, ROLE_CLIENT, ROLE_INDEPENDENT, ROLE_ARBITER,
   FEE_TRANSFER, FEE_MARKET_RELEASE, AllocationStatus: AS, RevokeReason: RR,
   marketFixture, marketEvidence, settleWith, subjectOf, centFee, centSplit, CENT,
 } = m;
@@ -51,6 +55,7 @@ describe("Marketplace / stateful: market orders under every interleaving (fixed 
   async function run(seed, steps) {
     const f = await loadFixture(marketFixture);
     const s = f.settlement;
+    await (await s.connect(f.admin).setArbitrationSchema(SCHEMA_DISPUTE)).wait();
     const edsd = f.edsd;
     const sAddr = await s.getAddress();
     const rnd = prng(seed);
@@ -92,7 +97,12 @@ describe("Marketplace / stateful: market orders under every interleaving (fixed 
       for (const o of orders) {
         const chain = await s.getOrder(o.id);
         expect(Number(chain.status), `${label}: order status`).to.equal(o.status);
-        expect(chain.totalValue, `${label}: M-7`).to.equal(o.ms.reduce((x, y) => x + y.amount, 0n));
+        const kept = o.ms.filter((x) => x.status !== MilestoneStatus.REPLACED);
+        expect(chain.totalValue, `${label}: M-7`).to.equal(kept.reduce((x, y) => x + y.amount, 0n));
+        expect(Number(chain.milestoneCount), `${label}: entries`).to.equal(o.ms.length);
+        // M-9
+        const advance = kept.filter((x) => x.indep === ethers.ZeroHash).reduce((x, y) => x + y.amount, 0n);
+        expect(advance <= (3000n * o.total) / 10_000n, `${label}: M-9`).to.equal(true);
         expect(chain.feesCharged % CENT).to.equal(0n);
         const mo = await s.getMarketOrder(o.id);
         if (o.status !== OrderStatus.CREATED && o.funded) {
@@ -110,7 +120,10 @@ describe("Marketplace / stateful: market orders under every interleaving (fixed 
           if (o.funded) {
             const lock = await edsd.getLock(sAddr, subjectOf(o.id, ms.id));
             expect(lock.amount, `${label}: M-2 amount`).to.equal(ms.amount);
-            const want = { [MilestoneStatus.PENDING]: LockState.LOCKED, [MilestoneStatus.SETTLED]: LockState.RELEASED, [MilestoneStatus.CANCELLED]: LockState.RECLAIMED }[ms.status];
+            const want = {
+              [MilestoneStatus.PENDING]: LockState.LOCKED, [MilestoneStatus.SETTLED]: LockState.RELEASED,
+              [MilestoneStatus.CANCELLED]: LockState.RECLAIMED, [MilestoneStatus.REPLACED]: LockState.RECLAIMED,
+            }[ms.status];
             expect(Number(lock.state), `${label}: M-2 state`).to.equal(want);
             if (ms.status === MilestoneStatus.PENDING) locked += ms.amount;
           }
@@ -123,7 +136,7 @@ describe("Marketplace / stateful: market orders under every interleaving (fixed 
             let want = a.status;
             if (want === AS.OFFERED || want === AS.ACCEPTED) {
               if (ms.status === MilestoneStatus.SETTLED) want = want === AS.ACCEPTED ? AS.PAID : AS.LAPSED;
-              if (ms.status === MilestoneStatus.CANCELLED) want = AS.VOID;
+              if (ms.status === MilestoneStatus.CANCELLED || ms.status === MilestoneStatus.REPLACED) want = AS.VOID;
               else if (ms.status === MilestoneStatus.PENDING) live += a.amount;
             }
             expect([list[i].subSupplier, Number(list[i].status), list[i].amount], `${label}: M-6 allocation ${i}`).to.deep.equal([a.sub, want, a.amount]);
@@ -170,10 +183,11 @@ describe("Marketplace / stateful: market orders under every interleaving (fixed 
         }
       }
       const input = ms.map((x) => ({ milestoneId: x.id, amount: x.amount, schemaId: x.indep === ethers.ZeroHash ? SCHEMA_ADVANCE : SCHEMA_MARKET, independentOrg: x.indep }));
-      const p = m.createMarket(f, oid, { milestones: input, totalValue: total });
+      const arbiter = rnd() < 0.8 ? ORG_ARBITER : ethers.ZeroHash; // some orders name no arbiter
+      const p = m.createMarket(f, oid, { milestones: input, totalValue: total, arbiterOrg: arbiter });
       if (paused) { await fails(p); return; }
       await ok(p);
-      orders.push({ id: oid, status: OrderStatus.CREATED, total, ms, funded: false, feesCharged: 0n, tCharged: 0n });
+      orders.push({ id: oid, status: OrderStatus.CREATED, total, ms, funded: false, feesCharged: 0n, tCharged: 0n, arbiter });
       bump("create");
     }
 
@@ -245,16 +259,23 @@ describe("Marketplace / stateful: market orders under every interleaving (fixed 
 
     async function settleStep(o, ms) {
       const wrongApprovers = rnd() < 0.15;
-      const signers = ms.indep === ethers.ZeroHash
+      // The arbiter path: tried mostly on frozen milestones, sometimes on others (refused), and
+      // sometimes by the client instead of the arbiter (refused).
+      const viaArbiter = rnd() < (ms.frozen ? 0.8 : 0.05);
+      // (the client in the arbiter's seat; only on frozen milestones, where the outcome is the frozen rejection)
+      const wrongArbiter = viaArbiter && ms.frozen && rnd() < 0.15;
+      let signers = ms.indep === ethers.ZeroHash
         ? (wrongApprovers ? [[f.keys.client2, ROLE_CLIENT]] : [[f.keys.client, ROLE_CLIENT]])
         : [[wrongApprovers ? f.keys.client2 : f.keys.client, ROLE_CLIENT], [ms.indep === ORG_INSPECTOR ? f.keys.inspector : f.keys.inspector2, ROLE_INDEPENDENT]];
+      if (viaArbiter) signers = [[wrongArbiter ? f.keys.client : f.keys.arbiter, wrongArbiter ? ROLE_CLIENT : ROLE_ARBITER]];
+      const evOpts = viaArbiter ? { signers, schemaId: SCHEMA_DISPUTE } : { signers };
       if (o.status === OrderStatus.CANCELLED || ms.status !== MilestoneStatus.PENDING || paused) {
         if (o.status === OrderStatus.NONE) return;
-        const ev = await marketEvidence(f, o.id, ms.id, { signers });
+        const ev = await marketEvidence(f, o.id, ms.id, evOpts);
         await fails(settleWith(f, o.id, ms.id, ev));
         return;
       }
-      const ev = await marketEvidence(f, o.id, ms.id, { signers });
+      const ev = await marketEvidence(f, o.id, ms.id, evOpts);
       const before = {};
       for (const h of holders()) before[h] = await edsd.balanceOf(h);
       const tx = await settleWith(f, o.id, ms.id, ev);
@@ -262,9 +283,10 @@ describe("Marketplace / stateful: market orders under every interleaving (fixed 
       const rejected = rc.logs.find((l) => l.fragment?.name === "SettlementRejected");
       const blocked = ms.allocs.some((a) => a.status === AS.ACCEPTED && removed.has(a.sub));
       let reason = null;
+      const arbiterPath = ms.frozen && viaArbiter && !wrongArbiter && o.arbiter !== ethers.ZeroHash;
       if (o.status !== OrderStatus.FUNDED) reason = "E_ORDER_NOT_FUNDED";
-      else if (ms.frozen) reason = "E_MILESTONE_FROZEN";
-      else if (wrongApprovers) reason = "E_APPROVER_MISMATCH";
+      else if (ms.frozen && !arbiterPath) reason = "E_MILESTONE_FROZEN";
+      else if (!ms.frozen && (viaArbiter || wrongApprovers)) reason = "E_APPROVER_MISMATCH";
       else if (blocked) reason = "E_SUBSUPPLIER_NOT_PARTICIPANT";
       if (reason) {
         expect(rejected?.args.reason, "rejection reason").to.equal(reason);
@@ -309,7 +331,53 @@ describe("Marketplace / stateful: market orders under every interleaving (fixed 
       expect(settled.args.netToSupplier, "main net").to.equal(mainNet);
       expect(settled.args.fee, "release fee").to.equal(fee);
       closeIfDone(o);
-      bump("settle");
+      bump(arbiterPath ? "settle:arbiter" : "settle");
+    }
+
+    async function amendStep(o) {
+      const k = 1 + int(3);
+      const pending = o.ms.filter((x) => x.status === MilestoneStatus.PENDING);
+      const oldRemaining = pending.reduce((x, y) => x + y.amount, 0n);
+      const entries = [];
+      let overAllocated = false;
+      for (let i = 0; i < k; i++) {
+        const amount = BigInt(1 + int(200_000)) * CENT * BigInt(1 + int(100));
+        const indep = rnd() < 0.15 ? ethers.ZeroHash : pick([ORG_INSPECTOR, ORG_INSPECTOR2]);
+        const frozen = rnd() < 0.25;
+        const allocs = [];
+        const capacity = amount - centFee(amount, o.rate ?? 0);
+        let used = 0n;
+        const pool = subs.filter((x) => !removed.has(x));
+        for (let j = 0; j < int(3) && pool.length; j++) {
+          const sub = pool.splice(int(pool.length), 1)[0];
+          let a = floorCent(((capacity - used) * BigInt(1 + int(50))) / 100n);
+          if (rnd() < 0.08) { a = capacity - used + CENT; overAllocated = true; }
+          if (a === 0n) continue;
+          used += a;
+          allocs.push({ sub, amount: a, status: AS.ACCEPTED });
+        }
+        entries.push({ id: id(`${o.id}:a${n++}`), amount, indep, status: MilestoneStatus.PENDING, frozen, allocs, cap: trancheCap(amount) });
+      }
+      const newRemaining = entries.reduce((x, y) => x + y.amount, 0n);
+      const giveTopUp = newRemaining > oldRemaining ? rnd() < 0.85 : rnd() < 0.2;
+      const input = entries.map((x) => ({
+        milestoneId: x.id, amount: x.amount, schemaId: x.indep === ethers.ZeroHash ? SCHEMA_ADVANCE : SCHEMA_MARKET, independentOrg: x.indep,
+        frozen: x.frozen, allocations: x.allocs.map((a) => ({ subSupplier: a.sub, amount: a.amount })),
+      }));
+      const amendRef = id(`amend:${n++}`);
+      const p = s.connect(f.operator).amendMilestones(o.id, input, amendRef, giveTopUp ? id(`topup:${n++}`) : ethers.ZeroHash);
+      const kept = o.ms.filter((x) => x.status === MilestoneStatus.SETTLED || x.status === MilestoneStatus.CANCELLED);
+      const total = o.total - oldRemaining + newRemaining;
+      const advance = [...kept, ...entries].filter((x) => x.indep === ethers.ZeroHash).reduce((x, y) => x + y.amount, 0n);
+      const can = !paused && o.status === OrderStatus.FUNDED && !overAllocated
+        && (newRemaining <= oldRemaining || giveTopUp) && advance <= (3000n * total) / 10_000n
+        && o.ms.length + k <= 128 && kept.length + k <= 64;
+      if (!can) { await fails(p); bump("amend:refused"); return; }
+      await ok(p);
+      for (const x of pending) { x.status = MilestoneStatus.REPLACED; credit(f.supplier.address, -x.amount); }
+      for (const x of entries) { o.ms.push(x); credit(f.supplier.address, x.amount); }
+      o.total = total;
+      bump("amend");
     }
 
     async function cancelMilestoneStep(o, ms) {
@@ -362,6 +430,8 @@ describe("Marketplace / stateful: market orders under every interleaving (fixed 
         bump("participant");
       } else if (r < 0.92) {
         if (!paused) { await ok(s.connect(f.guardian).pause()); paused = true; bump("pause"); }
+      } else if (r >= 0.955) {
+        await amendStep(o);
       } else {
         // fee admin: new terms reach only orders funded later
         if (rnd() < 0.5) await ok(f.feeRouter.connect(f.admin).setGlobalFee(FEE_TRANSFER, pick([0, 50, 100, 250]), pick([1, 100, 1000])));
@@ -383,6 +453,8 @@ describe("Marketplace / stateful: market orders under every interleaving (fixed 
       expect(counts.accept ?? 0).to.be.greaterThan(0);
       expect(counts.revoke ?? 0).to.be.greaterThan(0);
       expect(counts["rejected:E_APPROVER_MISMATCH"] ?? 0).to.be.greaterThan(0);
+      expect(counts.amend ?? 0, "amendments").to.be.greaterThan(0);
+      expect(counts["settle:arbiter"] ?? 0, "arbiter settlements").to.be.greaterThan(0);
     });
   }
 });

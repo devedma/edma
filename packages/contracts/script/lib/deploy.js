@@ -11,6 +11,8 @@ const {
   APP_NAME, APP_ID, FACT_TYPES, ROLES, PURPOSES, SCHEMA_IDS, SCHEMA_ROLES, MAX_AGE_SECONDS,
   ENERGY_APP_NAME, ENERGY_APP_ID, ENERGY_FACT_TYPES, ENERGY_PURPOSES, ENERGY_ROLES, ENERGY_SCHEMA_IDS, ENERGY_SCHEMAS,
   TRADE_FACT_PURPOSES, ENERGY_FACT_PURPOSES, ENERGY_REGISTRIES, ENERGY_PROGRAMME_TYPES,
+  MARKET_FACT_TYPES, MARKET_PURPOSES, MARKET_ROLES, MARKET_SCHEMA_IDS, MARKET_SCHEMAS, MARKET_MAX_AGE_SECONDS,
+  MARKET_MAX_ADVANCE_BPS, MARKET_FACT_PURPOSES, MARKET_DEMO_ATTESTORS,
   tradeFactTypesOfRole, energyFactTypesOfRole,
   devWallet, TRADE_DEMO_ATTESTORS, ENERGY_DEMO_ATTESTORS, LOCAL_CHAIN_IDS, L2_MESSENGER, id,
   EDSD_NAME, EDSD_SYMBOL, EDSD_DECIMALS,
@@ -76,6 +78,9 @@ function demoAttestors() {
   return {
     trade: TRADE_DEMO_ATTESTORS.map((a) => resolve(a, ROLES, tradeFactTypesOfRole)),
     energy: ENERGY_DEMO_ATTESTORS.map((a) => resolve(a, ENERGY_ROLES, energyFactTypesOfRole)),
+    // Market approvers (client, independent inspector, arbiter): in the trade application, on the
+    // shared fact type MARKET_MILESTONE.
+    market: MARKET_DEMO_ATTESTORS.map((a) => resolve(a, MARKET_ROLES, () => ["MARKET_MILESTONE"])),
   };
 }
 
@@ -175,6 +180,20 @@ function energySchema(name) {
     maxAgeSeconds: s.maxAgeSeconds,
     factType: ENERGY_FACT_TYPES[s.factType],
     purpose: ENERGY_PURPOSES[s.purpose],
+    globalFact: true,
+    active: true,
+  };
+}
+
+/// A market schema (MARKET_SCHEMAS): global, one attestation per required role, 7 days.
+function marketSchema(name) {
+  const s = MARKET_SCHEMAS[name];
+  return {
+    requiredRoles: s.roles.map((r) => MARKET_ROLES[r]),
+    minAttestations: s.roles.length,
+    maxAgeSeconds: MARKET_MAX_AGE_SECONDS,
+    factType: MARKET_FACT_TYPES.MARKET_MILESTONE,
+    purpose: MARKET_PURPOSES[s.purpose],
     globalFact: true,
     active: true,
   };
@@ -648,6 +667,27 @@ async function deployAll(hre, options = {}) {
     );
   }
 
+  // ── Market orders of the trade application ────────────────────────────────
+  step("Market orders: fact type MARKET_MILESTONE and its purposes (network), schemas, advance limit, arbitration schema");
+  await send("registerFactType(MARKET_MILESTONE)", registry.registerFactType(MARKET_FACT_TYPES.MARKET_MILESTONE, true));
+  for (const p of MARKET_FACT_PURPOSES) {
+    await send(`registerFactPurpose(${p.factTypeName}, ${p.purposeName})`, registry.registerFactPurpose(p.factType, p.purpose));
+  }
+  await send(
+    "setFactTypeApplication(MARKET_MILESTONE, trade app)",
+    registry.setFactTypeApplication(MARKET_FACT_TYPES.MARKET_MILESTONE, APP_ID, true)
+  );
+  for (const name of Object.keys(MARKET_SCHEMA_IDS)) {
+    await send(
+      `setSchema(MARKET_${name}_V1)  roles [${MARKET_SCHEMAS[name].roles.join(", ")}]`,
+      registry.setSchema(APP_ID, MARKET_SCHEMA_IDS[name], marketSchema(name))
+    );
+  }
+  await send(`TradeSettlement.setMaxAdvanceBps(${MARKET_MAX_ADVANCE_BPS})`, settlement.setMaxAdvanceBps(MARKET_MAX_ADVANCE_BPS));
+  await send("TradeSettlement.setArbitrationSchema(MARKET_DISPUTE_V1)", settlement.setArbitrationSchema(MARKET_SCHEMA_IDS.DISPUTE));
+  const marketModule = await settlement.marketModule();
+  log(`     · market module (TradeSettlementMarket, created by TradeSettlement, run by DELEGATECALL): ${marketModule}`);
+
   // ── Energy application ────────────────────────────────────────────────────
   step("Energy application: fact types and their purposes (network), application, fact-type permissions");
   for (const [name, factType] of Object.entries(ENERGY_FACT_TYPES)) {
@@ -695,11 +735,13 @@ async function deployAll(hre, options = {}) {
   await send("EnergyApplication.grantRole(PAUSER_ROLE, guardian)", energyApp.grantRole(await energyApp.PAUSER_ROLE(), guardian));
 
   // ── Demo attestors ────────────────────────────────────────────────────────
-  const attestors = withDemoAttestors ? demoAttestors() : { trade: [], energy: [] };
+  const attestors = withDemoAttestors ? demoAttestors() : { trade: [], energy: [], market: [] };
   if (withDemoAttestors) {
     step("Admit the demo attestors and approve them for their shared fact types (public development keys; local chains only)");
-    const factTypeIds = { ...FACT_TYPES, ...ENERGY_FACT_TYPES };
-    for (const [appName, appId, list] of [["trade", APP_ID, attestors.trade], ["energy", ENERGY_APP_ID, attestors.energy]]) {
+    const factTypeIds = { ...FACT_TYPES, ...ENERGY_FACT_TYPES, ...MARKET_FACT_TYPES };
+    for (const [appName, appId, list] of [
+      ["trade", APP_ID, attestors.trade], ["energy", ENERGY_APP_ID, attestors.energy], ["trade (market)", APP_ID, attestors.market],
+    ]) {
       for (const a of list) {
         await send(
           `admit ${a.who} ${a.address} as ${a.role} in the ${appName} application`,
@@ -887,6 +929,20 @@ async function deployAll(hre, options = {}) {
       treasury,
       burnReserve: burnReserveAddr,
       attestors: attestors.trade.map(publicAttestor),
+    },
+    // Market orders of the trade application (TradeSettlement's market module, fee codes,
+    // fact type, purposes, roles, schemas, advance limit, arbitration schema, demo approvers).
+    market: {
+      module: marketModule,
+      fees: { transfer: { ...MARKET_FEES.transfer }, marketRelease: { ...MARKET_FEES.marketRelease } },
+      factTypes: { ...MARKET_FACT_TYPES },
+      purposes: { ...MARKET_PURPOSES },
+      roles: { ...MARKET_ROLES },
+      schemas: { ...MARKET_SCHEMA_IDS },
+      factPurposes: MARKET_FACT_PURPOSES.map((p) => ({ ...p })),
+      maxAdvanceBps: MARKET_MAX_ADVANCE_BPS,
+      arbitrationSchemaId: MARKET_SCHEMA_IDS.DISPUTE,
+      attestors: attestors.market.map(publicAttestor),
     },
     energy: {
       appId: ENERGY_APP_ID,
@@ -1177,10 +1233,17 @@ async function verifyWiring(hre, deployment, options = {}) {
     }
   }
 
-  // Market orders: the two fee codes TradeSettlement reads for them, set by the deploy script.
+  // Market orders: the two fee codes TradeSettlement reads for them, set by the deploy script and
+  // recorded in market.fees. A file without a market section predates market orders: it fails.
+  const market = deployment.market || null;
+  const marketFees = (market && market.fees) || {};
+  const termsOk = (t) => Boolean(t) && Number.isInteger(t.rateBps) && Number.isInteger(t.cumulativeCapBps);
+  check("the deployment records the market fee terms (market.fees: transfer, marketRelease)",
+    termsOk(marketFees.transfer) && termsOk(marketFees.marketRelease),
+    "no valid market.fees entry: the file predates market orders — deploy again");
   for (const [name, getter, terms] of [
-    ["transfer fee (TRANSFER_FEE)", "FEE_TRANSFER", MARKET_FEES.transfer],
-    ["market release fee (MARKET_RELEASE_FEE)", "FEE_MARKET_RELEASE", MARKET_FEES.marketRelease],
+    ["transfer fee (TRANSFER_FEE)", "FEE_TRANSFER", termsOk(marketFees.transfer) ? marketFees.transfer : MARKET_FEES.transfer],
+    ["market release fee (MARKET_RELEASE_FEE)", "FEE_MARKET_RELEASE", termsOk(marketFees.marketRelease) ? marketFees.marketRelease : MARKET_FEES.marketRelease],
   ]) {
     let code = null;
     try { code = await settlement[getter](); } catch (_) { /* reported below */ }
@@ -1255,6 +1318,58 @@ async function verifyWiring(hre, deployment, options = {}) {
     await read(
       `schema TRADE_${name}_V1 active with roles [${SCHEMA_ROLES[name].join(", ")}]`,
       () => registry.getSchema(trade.appId, SCHEMA_IDS[name]), (s) => schemaOk(s, tradeSchema(name)), "the schema as deployed"
+    );
+  }
+
+  // Market orders of the trade application
+  check("the deployment has a market section (module, fees, fact type, schemas, advance limit, arbitration schema)", Boolean(market),
+    "no market section: the file predates market orders — deploy again");
+  if (market) {
+    await eq("TradeSettlement.marketModule == market.module", () => settlement.marketModule(), market.module);
+    await read("market module (TradeSettlementMarket) has code", () => ethers.provider.getCode(market.module || E.ZeroAddress), (code) => code !== "0x", "contract code");
+    await read(
+      "market module refuses a direct call (OnlyDelegateCall)",
+      async () => {
+        // A raw call (no ABI needed): setMaxAdvanceBps(0) sent to the module itself.
+        const data = E.id("setMaxAdvanceBps(uint16)").slice(0, 10) + "0".repeat(64);
+        try { await ethers.provider.call({ to: market.module, data }); return "no revert"; } catch (e) {
+          const revert = String(e?.data ?? e?.error?.data ?? e?.info?.error?.data ?? "");
+          return revert.startsWith(E.id("OnlyDelegateCall()").slice(0, 10)) ? "OnlyDelegateCall" : `reverted ${revert || String(e?.shortMessage || e?.message)}`;
+        }
+      },
+      (r) => String(r).includes("OnlyDelegateCall"), "OnlyDelegateCall"
+    );
+    for (const [name, factType] of Object.entries(market.factTypes || {})) {
+      await isTrue(`${name} is a registered fact type`, () => registry.isFactTypeRegistered(factType));
+      await isTrue(`isFactTypeAllowed(${name}, trade app)`, () => registry.isFactTypeAllowed(factType, trade.appId));
+    }
+    check("the deployment lists the market fact type MARKET_MILESTONE", same((market.factTypes || {}).MARKET_MILESTONE, MARKET_FACT_TYPES.MARKET_MILESTONE));
+    await factPurposes("market", market, Object.keys(MARKET_SCHEMA_IDS).map(marketSchema));
+    check("the deployment lists the three market schemas", Object.keys(MARKET_SCHEMA_IDS).every((n) => same((market.schemas || {})[n], MARKET_SCHEMA_IDS[n])));
+    for (const name of Object.keys(MARKET_SCHEMA_IDS)) {
+      await read(
+        `schema MARKET_${name}_V1 active with roles [${MARKET_SCHEMAS[name].roles.join(", ")}]`,
+        () => registry.getSchema(trade.appId, MARKET_SCHEMA_IDS[name]), (s) => schemaOk(s, marketSchema(name)), "the schema as deployed"
+      );
+    }
+    await read(`TradeSettlement.maxAdvanceBps == ${market.maxAdvanceBps}`, () => settlement.maxAdvanceBps(), (v) => Number(v) === Number(market.maxAdvanceBps), market.maxAdvanceBps);
+    await eq("TradeSettlement.arbitrationSchemaId == market.arbitrationSchemaId", () => settlement.arbitrationSchemaId(), market.arbitrationSchemaId || E.ZeroHash);
+    for (const a of market.attestors || []) {
+      await isTrue(`market attestor ${a.address} is active in the trade application`, () => registry.isAttestorActive(trade.appId, a.address));
+      await isTrue(`market attestor ${a.address} holds ${a.role}`, () => registry.hasRole(trade.appId, a.address, a.roleId));
+      await read(`market attestor ${a.address} organisation`, () => registry.getAttestor(trade.appId, a.address), (i) => same(i.orgId, a.orgId), a.orgId);
+      const approvedFor = Array.isArray(a.factTypes) ? a.factTypes : [];
+      check(`market attestor ${a.address}: the deployment lists its network approvals`, approvedFor.length > 0, "no factTypes listed");
+      for (const factTypeName of approvedFor) {
+        await isTrue(
+          `market attestor ${a.address} is network-approved for ${factTypeName}`,
+          () => registry.isFactTypeAttestor((market.factTypes || {})[factTypeName], a.address)
+        );
+      }
+    }
+    check(
+      "market demo attestors are admitted exactly when the deployment says so",
+      Boolean(deployment.config?.demoAttestors) === ((market.attestors || []).length > 0)
     );
   }
 
@@ -1456,7 +1571,7 @@ async function verifyWiring(hre, deployment, options = {}) {
 }
 
 module.exports = {
-  deployAll, verifyWiring, optionsFromEnv, publicNetworkRefusals, operatingKeyRefusals, demoAttestors, tradeSchema, energySchema,
+  deployAll, verifyWiring, optionsFromEnv, publicNetworkRefusals, operatingKeyRefusals, demoAttestors, tradeSchema, energySchema, marketSchema,
   edsdTransfersOption, EDSD_TRANSFERS_MODES, redemptionFeeOption, MAX_REDEMPTION_FEE_BPS,
   EDSD_NAME, EDSD_SYMBOL, EDSD_DECIMALS,
   DEFAULT_MAX_BUYBACK, DEFAULT_BUYBACK_WINDOW, DEFAULT_PERIOD_CAP, DEFAULT_PERIOD_LENGTH, LOCAL_MIN_EDM_PER_EDSD, MILESTONE_FEE,
