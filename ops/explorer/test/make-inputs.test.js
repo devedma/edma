@@ -2,7 +2,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { solidityName, importClosure, prunedInput } = require('../verify/make-inputs.js');
+const { solidityName, wantedContracts, importClosure, prunedInput } = require('../verify/make-inputs.js');
 
 const imp = p => ({ nodeType: 'ImportDirective', absolutePath: p });
 const ast = (...imports) => ({ ast: { nodeType: 'SourceUnit', nodes: [{ nodeType: 'PragmaDirective' }, ...imports] } });
@@ -59,4 +59,19 @@ test('EDM of a deployment maps to L2EDM when it is the bridge token, else MockBr
   assert.equal(solidityName('EDM', { contracts: { EDM: A }, bridge: { L2EDM: A.toUpperCase().replace('0X', '0x') } }), 'L2EDM');
   assert.equal(solidityName('EDM', { contracts: { EDM: A } }), 'MockBridgedEDM');
   assert.equal(solidityName('PoVGate', {}), 'PoVGate');
+});
+
+test('the contracts to verify: every listed contract, L2EDM once, and the market module of TradeSettlement', () => {
+  const A = '0x00000000000000000000000000000000000000aa';
+  const T = '0x00000000000000000000000000000000000000bb';
+  const M = '0x00000000000000000000000000000000000000cc';
+  const L = '0x00000000000000000000000000000000000000dd';
+  assert.deepEqual(wantedContracts({ contracts: { EDM: A, TradeSettlement: { address: T } }, bridge: { L2EDM: A }, market: { module: M } }),
+    [['EDM', A], ['TradeSettlement', T], ['TradeSettlementMarket', M]]);
+  assert.deepEqual(wantedContracts({ contracts: { TradeSettlement: T }, bridge: { L2EDM: L } }),
+    [['TradeSettlement', T], ['L2EDM', L]], 'no market section (a deployment before market orders): no module');
+  assert.deepEqual(wantedContracts({ contracts: { TradeSettlement: T }, market: { module: 'not an address' } }), [['TradeSettlement', T]]);
+  assert.deepEqual(wantedContracts({ contracts: { TradeSettlementMarket: M }, market: { module: M.toUpperCase().replace('0X', '0x') } }),
+    [['TradeSettlementMarket', M]], 'listed already: not twice');
+  assert.equal(solidityName('TradeSettlementMarket', {}), 'TradeSettlementMarket');
 });

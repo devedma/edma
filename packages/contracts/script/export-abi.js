@@ -7,7 +7,7 @@
 //     | sed -n '/^=====EDMA-ABI-BEGIN=====$/,/^=====EDMA-ABI-END=====$/p' | sed '1d;$d' \
 //     > ../edma-explorer/frontend/src/lib/abi.json
 //
-// Output: { contracts: { <Contract>: { layer, artifacts: [{ name, source }], predeploy? } },
+// Output: { contracts: { <Contract>: { layer, artifacts: [{ name, source }], predeploy?, delegatedBy? } },
 //           functions: { <4-byte selector>: { name, sig, contracts[], inputs[], outputs[], view } },
 //           events:    { <topic0>:          { name, sig, contracts[], inputs[] } },
 //           errors:    { <4-byte selector>: { name, sig, contracts[], inputs[] } },
@@ -21,6 +21,10 @@
 // type, e.g. "tuple(address,bytes32,uint64,uint64,bytes)[]"; `components` (same shape, recursive)
 // carries the field names of a tuple; `enum` is the Solidity enum name of a uint8 that is one.
 // `enums` lists the members of every enum the exported ABIs mention, read from the compiler's AST.
+// A module that another contract runs by DELEGATECALL (TradeSettlementMarket, `marketModule()` of
+// TradeSettlement) has `delegatedBy: <Contract>`: its events and custom errors are listed under
+// that contract too (named first), because they are emitted and reverted at its address.
+// test/explorer/ExportAbi.test.js checks the export against the compiled contracts.
 //
 // Besides the EDMA contracts the export carries the few members of three OP Stack predeploys the
 // explorer needs to show bridging (see OP_STACK below). They are not compiled here: each is given
@@ -59,6 +63,14 @@ const CONTRACTS = [
   { name: "L2EDM", layer: "bridge" },
   { name: "L1EDSD", layer: "bridge" },
   { name: "L1EDMBurnLedger", layer: "bridge" },
+  // TradeSettlement's market module, created by its constructor and run only by DELEGATECALL from
+  // it (`marketModule()`): what the module emits or reverts with appears at the TradeSettlement
+  // address. Its events and custom errors are therefore exported under TradeSettlement as well
+  // (`delegatedBy`), so the explorer decodes them there; the module's two own errors
+  // (NotWholeCents of CentMath, OnlyDelegateCall) are not in TradeSettlement's ABI. Listed last (as the SDK
+  // does, test/sdk/gen-abis.js), after TradeSettlement, so that what both declare keeps
+  // TradeSettlement first and the order of the other entries is unchanged.
+  { name: "TradeSettlementMarket", layer: "settlement", delegatedBy: "TradeSettlement" },
 ];
 
 // The members of the OP Stack predeploys the explorer decodes: what the L2StandardBridge emits
@@ -158,7 +170,12 @@ function collectEnums(inputs, into) {
   }
 }
 
-/** Every `enum` definition in a compiler AST: name → member names. */
+/**
+ * Every `enum` definition in a compiler AST: name → the distinct member lists declared under that
+ * name (JSON strings). Two enums of one name are only an error when an exported ABI uses the name
+ * (checked in buildAbiTables): the build also holds test mocks under src/settlement/test (two
+ * reentrancy mocks each declare their own `Mode`), which are not exported.
+ */
 function enumsOfAst(node, into) {
   if (!node || typeof node !== "object") return;
   if (Array.isArray(node)) {
@@ -166,20 +183,20 @@ function enumsOfAst(node, into) {
     return;
   }
   if (node.nodeType === "EnumDefinition") {
-    const members = node.members.map(m => m.name);
-    const known = into.get(node.name);
-    if (known && JSON.stringify(known) !== JSON.stringify(members)) {
-      throw new Error(`two enums are named ${node.name} and their members differ`);
-    }
-    into.set(node.name, members);
+    if (!into.has(node.name)) into.set(node.name, new Set());
+    into.get(node.name).add(JSON.stringify(node.members.map(m => m.name)));
     return;
   }
   if (Array.isArray(node.nodes)) enumsOfAst(node.nodes, into);
 }
 
-/** Add every function, event and error of a JSON ABI to the tables, under `contract`. */
-function addAbi(out, contract, abi) {
+/**
+ * Add every function, event and error of a JSON ABI to the tables, under `contract`.
+ * `kinds` limits it to some item types ("function", "event", "error"); default all three.
+ */
+function addAbi(out, contract, abi, kinds = ["function", "event", "error"]) {
   for (const item of abi) {
+    if (!kinds.includes(item.type)) continue;
     if (item.type === "function") {
       const f = hre.ethers.FunctionFragment.from(item);
       add(out.functions, f.selector, contract, {
@@ -207,12 +224,13 @@ function addAbi(out, contract, abi) {
   }
 }
 
-async function main() {
+/** The ABI tables of every contract in CONTRACTS and OP_STACK (the object written as abi.json). */
+async function buildAbiTables() {
   const out = { contracts: {}, functions: {}, events: {}, errors: {}, enums: {} };
   const declaredEnums = new Map();
   const seenBuildInfo = new Set();
-  for (const { name: contract, layer, artifacts, optional } of CONTRACTS) {
-    out.contracts[contract] = { layer, artifacts: [] };
+  for (const { name: contract, layer, artifacts, optional, delegatedBy } of CONTRACTS) {
+    out.contracts[contract] = delegatedBy ? { layer, delegatedBy, artifacts: [] } : { layer, artifacts: [] };
     for (const artifactName of artifacts || [contract]) {
       if (optional && !(await hre.artifacts.artifactExists(artifactName))) continue;
       const artifact = await hre.artifacts.readArtifact(artifactName);
@@ -221,6 +239,12 @@ async function main() {
       if (buildInfo && !seenBuildInfo.has(buildInfo.id)) {
         seenBuildInfo.add(buildInfo.id);
         for (const source of Object.values(buildInfo.output.sources)) enumsOfAst(source.ast, declaredEnums);
+      }
+      // A module run by DELEGATECALL emits and reverts at the address of the contract that runs it:
+      // its events and errors are added under that contract first, so it is named first in each.
+      if (delegatedBy) {
+        if (!out.contracts[delegatedBy]) throw new Error(`${contract}: delegatedBy ${delegatedBy} must be listed before it`);
+        addAbi(out, delegatedBy, artifact.abi, ["event", "error"]);
       }
       addAbi(out, contract, artifact.abi);
     }
@@ -245,15 +269,26 @@ async function main() {
   }
   for (const name of [...usedEnums].sort()) {
     if (!declaredEnums.has(name)) throw new Error(`enum ${name} is used in an ABI but its definition was not found`);
-    out.enums[name] = declaredEnums.get(name);
+    const variants = [...declaredEnums.get(name)];
+    if (variants.length > 1) throw new Error(`two enums are named ${name} and their members differ`);
+    out.enums[name] = JSON.parse(variants[0]);
   }
+  return out;
+}
 
+async function main() {
+  const out = await buildAbiTables();
   console.log(BEGIN);
   console.log(JSON.stringify(out));
   console.log(END);
 }
 
-main().catch(error => {
-  console.error(error);
-  process.exitCode = 1;
-});
+module.exports = { CONTRACTS, OP_STACK, buildAbiTables, BEGIN, END };
+
+// `hardhat run script/export-abi.js` runs this file as the main module; a test only requires it.
+if (require.main === module) {
+  main().catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}
