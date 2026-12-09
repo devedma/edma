@@ -2,21 +2,21 @@
   "chainId": 741,
   "network": "edma_devnet",
   "deployer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
-  "deployedAt": "2026-12-03T13:02:13.000Z",
-  "blockNumber": 160,
+  "deployedAt": "2026-12-09T02:13:39.000Z",
+  "blockNumber": 239903,
   "contracts": {
-    "PoVRegistry": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
-    "OneClaimLedger": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
-    "PoVGate": "0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0",
-    "EDSD": "0x0165878A594ca255338adfa4d48449f69242Eb8F",
-    "FeeRouter": "0xa513E6E4b8f2a923D98304ec87F64353C4D5C853",
-    "TradeSettlement": "0x68B1D87F95878fE05B998F19b66F4baba5De1aed",
-    "BurnReserve": "0x8A791620dd6260079BF849Dc5567aDC3F2FdC318",
-    "EDM": "0x2279B7A0a67DB372996a5FaB50D91eAA73d2eBe6",
-    "EnergyLedger": "0x70e0bA845a1A0F2DA3359C97E0285013525FFC49",
-    "EnergyCertificate": "0x4826533B4897376654Bb4d4AD88B7faFD0C98528",
-    "EnergyApplication": "0x99bbA657f2BbC93c02D617f8bA121cB8Fc104Acf",
-    "PoVExporter": "0x51A1ceB83B83F1985a81C295d1fF28Afef186E02"
+    "PoVRegistry": "0x40918Ba7f132E0aCba2CE4de4c4baF9BD2D7D849",
+    "OneClaimLedger": "0xF32D39ff9f6Aa7a7A64d7a4F00a54826Ef791a55",
+    "PoVGate": "0xd6e1afe5cA8D00A2EFC01B89997abE2De47fdfAf",
+    "EDSD": "0xB0f05d25e41FbC2b52013099ED9616f1206Ae21B",
+    "FeeRouter": "0x5FeaeBfB4439F3516c74939A9D04e95AFE82C4ae",
+    "TradeSettlement": "0xFD6F7A6a5c21A3f503EBaE7a473639974379c351",
+    "BurnReserve": "0x19cEcCd6942ad38562Ee10bAfd44776ceB67e923",
+    "EDM": "0x976fcd02f7C4773dd89C309fBF55D5923B4c98a1",
+    "EnergyLedger": "0x5133BBdfCCa3Eb4F739D599ee4eC45cBCD0E16c5",
+    "EnergyCertificate": "0x71089Ba41e478702e1904692385Be3972B2cBf9e",
+    "EnergyApplication": "0x8F4ec854Dd12F1fe79500a1f53D0cbB30f9b6134",
+    "PoVExporter": "0xD5724171C2b7f0AA717a324626050BD05767e2C6"
   },
   "accounts": {
     "admin": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
@@ -43,7 +43,7 @@
         "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
       ],
       "CONTROLLER_ROLE": [
-        "0x68B1D87F95878fE05B998F19b66F4baba5De1aed"
+        "0xFD6F7A6a5c21A3f503EBaE7a473639974379c351"
       ],
       "REDEEMER_ROLE": [
         "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
@@ -95,6 +95,10 @@
     "milestone": {
       "rateBps": 50,
       "cumulativeCapBps": 150
+    },
+    "redemption": {
+      "bps": 50,
+      "recipient": "0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc"
     }
   },
   "trade": {
@@ -147,7 +151,7 @@
       }
     ],
     "treasury": "0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc",
-    "burnReserve": "0x8A791620dd6260079BF849Dc5567aDC3F2FdC318",
+    "burnReserve": "0x19cEcCd6942ad38562Ee10bAfd44776ceB67e923",
     "attestors": [
       {
         "role": "TITLE",
@@ -187,6 +191,91 @@
         "orgId": "0x8ff30d51993fac5345a3aef3ab9e855ea69fb8353eab1b4fab6aeac4b647736c",
         "factTypes": [
           "BILL_OF_LADING"
+        ]
+      }
+    ]
+  },
+  "market": {
+    "module": "0xDda88b7dF7C04D319c41B53305Cd443B1f975e29",
+    "fees": {
+      "transfer": {
+        "rateBps": 100,
+        "cumulativeCapBps": 100
+      },
+      "marketRelease": {
+        "rateBps": 0,
+        "cumulativeCapBps": 1
+      }
+    },
+    "factTypes": {
+      "MARKET_MILESTONE": "0x6894ce91a03a9d5c86e48eaa6f347252430ffa6ddffc0eeb409bb195c68bd9ce"
+    },
+    "purposes": {
+      "MILESTONE_RELEASE": "0x7577f78d8e208da7a43c2a81b7847bfbfdf14e20d2638f521c7153c6c0b1fc87",
+      "ADVANCE": "0x3980422ccb7a854125a184201ee21b8d745407323ce31e515da7edeee0cdf478",
+      "DISPUTE_RELEASE": "0x324fb98dc8357fc43d7dc75f97e83ef82d67249cd8eec396bce3493461bc69a4"
+    },
+    "roles": {
+      "CLIENT": "0x43023f179164d629e1d761fb32e2db4dbd5ce417a23159d7da9cc7b562689285",
+      "INDEPENDENT": "0x00eb3ce7664d1e53856c215c3ed858b17c47bcbebb64fc694207723532d58839",
+      "ARBITER": "0x3b66fa69d5449cc9c6347ae0fdf5aeced2fda09de11c5ea65ee7ce7215d19b40"
+    },
+    "schemas": {
+      "MILESTONE": "0xf05766add1e23a3d9b9c3b2f33424810d66c559fa375e2c676675dc8a32de3ec",
+      "ADVANCE": "0x7906a1e8c11b83677b3d300168f603d103617c3e4b8e16efbb7f0f6abfb6820c",
+      "DISPUTE": "0xf91b43fce4b0c501b7b0d3500d04849e45e6f4ca781d3c13a896aafeabedb459"
+    },
+    "factPurposes": [
+      {
+        "factTypeName": "MARKET_MILESTONE",
+        "factType": "0x6894ce91a03a9d5c86e48eaa6f347252430ffa6ddffc0eeb409bb195c68bd9ce",
+        "purposeName": "MILESTONE_RELEASE",
+        "purpose": "0x7577f78d8e208da7a43c2a81b7847bfbfdf14e20d2638f521c7153c6c0b1fc87"
+      },
+      {
+        "factTypeName": "MARKET_MILESTONE",
+        "factType": "0x6894ce91a03a9d5c86e48eaa6f347252430ffa6ddffc0eeb409bb195c68bd9ce",
+        "purposeName": "ADVANCE",
+        "purpose": "0x3980422ccb7a854125a184201ee21b8d745407323ce31e515da7edeee0cdf478"
+      },
+      {
+        "factTypeName": "MARKET_MILESTONE",
+        "factType": "0x6894ce91a03a9d5c86e48eaa6f347252430ffa6ddffc0eeb409bb195c68bd9ce",
+        "purposeName": "DISPUTE_RELEASE",
+        "purpose": "0x324fb98dc8357fc43d7dc75f97e83ef82d67249cd8eec396bce3493461bc69a4"
+      }
+    ],
+    "maxAdvanceBps": 3000,
+    "arbitrationSchemaId": "0xf91b43fce4b0c501b7b0d3500d04849e45e6f4ca781d3c13a896aafeabedb459",
+    "attestors": [
+      {
+        "role": "CLIENT",
+        "roleId": "0x43023f179164d629e1d761fb32e2db4dbd5ce417a23159d7da9cc7b562689285",
+        "address": "0xC0543b0b980D8c834CBdF023b2d2A75b5f9D1909",
+        "organisation": "org:demo-market-client",
+        "orgId": "0xd9bde4b3b584c4eccfcd8cd6fffd4a811f50599038c3cabc4b4ec716775f39a6",
+        "factTypes": [
+          "MARKET_MILESTONE"
+        ]
+      },
+      {
+        "role": "INDEPENDENT",
+        "roleId": "0x00eb3ce7664d1e53856c215c3ed858b17c47bcbebb64fc694207723532d58839",
+        "address": "0x73B3074ac649A8dc31c2C90a124469456301a30F",
+        "organisation": "org:demo-market-inspector",
+        "orgId": "0x6ecc20c95ba8f15d64f581bc0430ad6dab201b17ce31e8c1552ddf30a1b5c23a",
+        "factTypes": [
+          "MARKET_MILESTONE"
+        ]
+      },
+      {
+        "role": "ARBITER",
+        "roleId": "0x3b66fa69d5449cc9c6347ae0fdf5aeced2fda09de11c5ea65ee7ce7215d19b40",
+        "address": "0x265188114EB5d5536BC8654d8e9710FE72C28c4d",
+        "organisation": "org:demo-market-arbiter",
+        "orgId": "0xfaf3e16a411afed81595136107e1668269905bfccee5163faac9fba30b882e20",
+        "factTypes": [
+          "MARKET_MILESTONE"
         ]
       }
     ]
@@ -276,10 +365,10 @@
     ]
   },
   "burn": {
-    "edm": "0x2279B7A0a67DB372996a5FaB50D91eAA73d2eBe6",
+    "edm": "0x976fcd02f7C4773dd89C309fBF55D5923B4c98a1",
     "edmIsMock": false,
     "edmKind": "L2EDM",
-    "sink": "0x8aCd85898458400f7Db866d53FCFF6f0D49741FF",
+    "sink": "0x788D6f942ef166BA83079C407c46EDa571bF6fb0",
     "maxBuybackAmount": "10000000000",
     "buybackWindow": 604800,
     "periodCap": "10000000000",
@@ -297,19 +386,19 @@
     "transfersOpen": false,
     "participants": [
       "0x9965507D1a55bcC2695C58ba16FB37d819B0A4dc",
-      "0x8A791620dd6260079BF849Dc5567aDC3F2FdC318"
+      "0x19cEcCd6942ad38562Ee10bAfd44776ceB67e923"
     ]
   },
   "export": {
-    "exporter": "0x51A1ceB83B83F1985a81C295d1fF28Afef186E02",
+    "exporter": "0xD5724171C2b7f0AA717a324626050BD05767e2C6",
     "l2Messenger": "0x4200000000000000000000000000000000000007",
-    "mirror": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
+    "mirror": "0x8A791620dd6260079BF849Dc5567aDC3F2FdC318",
     "l1": {
       "chainId": 900,
       "messenger": "0x93ACc49FB6ea5E81726c99Af6C05C58ACA48f309",
-      "PoVMirror": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
+      "PoVMirror": "0x8A791620dd6260079BF849Dc5567aDC3F2FdC318",
       "deployer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
-      "deployTx": "0xd721640244425f2fa389160a7331d4029a191ec3937586645054be2dc64dd510"
+      "deployTx": "0x7f255e19e59a81db80e227a2215a83cd34316849e72798846630026dc13ff9e9"
     }
   },
   "bridge": {
@@ -320,27 +409,27 @@
     "l1Messenger": "0x93ACc49FB6ea5E81726c99Af6C05C58ACA48f309",
     "l2Messenger": "0x4200000000000000000000000000000000000007",
     "L1EDSD": null,
-    "L1EDM": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
-    "L2EDM": "0x2279B7A0a67DB372996a5FaB50D91eAA73d2eBe6",
-    "L1EDMBurnLedger": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
+    "L1EDM": "0x0165878A594ca255338adfa4d48449f69242Eb8F",
+    "L2EDM": "0x976fcd02f7C4773dd89C309fBF55D5923B4c98a1",
+    "L1EDMBurnLedger": "0xa513E6E4b8f2a923D98304ec87F64353C4D5C853",
     "edsd": null,
     "edm": {
-      "l1Token": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+      "l1Token": "0x0165878A594ca255338adfa4d48449f69242Eb8F",
       "l1TokenIsStandIn": true,
       "l1TokenHasBurnSelector": false,
-      "l2Token": "0x2279B7A0a67DB372996a5FaB50D91eAA73d2eBe6",
+      "l2Token": "0x976fcd02f7C4773dd89C309fBF55D5923B4c98a1",
       "name": "EDMA (stand-in, test only)",
       "symbol": "EDM",
       "decimals": 18,
-      "ledger": "0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512",
+      "ledger": "0xa513E6E4b8f2a923D98304ec87F64353C4D5C853",
       "deployedHere": true,
       "l2Deployer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
       "l1Deployer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
-      "l2DeployTx": "0x2132cc80da5f9624bc4d22707432bc98f5b09699a394b50fbb97fbe200cb0b98",
-      "l2DeployBlock": 89,
-      "ledgerDeployTx": "0xd59b3d21f36d09c62c1d58af9dbf0d86f5f81582898499598476a7f785388f65",
-      "ledgerSetL2TokenTx": "0x75274fcee364db3e7732171010dbe6c92310ec505366d640692295a7394a9130",
-      "standInDeployTx": "0x38091cc8291267519525496267cd4de4722a2ec8ed82216586539135b7b323e8"
+      "l2DeployTx": "0xf33e0058f1d9142be0bde819928b919731e32e13197cb9969204c6b3a0628910",
+      "l2DeployBlock": 239798,
+      "ledgerDeployTx": "0x5b43abea4168da16d905cedd36eb93f036154dcc7a48fe66007e27df50e39d23",
+      "ledgerSetL2TokenTx": "0xeae7d9d39b932bc1e213ac8deb6d10d747afa9d5250435244248ebb33ca83639",
+      "standInDeployTx": "0x33fd40c0a2a0b8004a7f77b4df6009a295db420af52b5df170e26568cb3a5a1a"
     },
     "gasLimits": {
       "bridgeMessage": 450000,

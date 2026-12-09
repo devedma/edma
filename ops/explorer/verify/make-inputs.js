@@ -3,7 +3,8 @@
 //
 //   node make-inputs.js --build-info <artifacts/build-info dir> --deployments <deployments.json> --out <dir>
 //
-// For every contract of deployments.json on this chain (`contracts`, plus `bridge.L2EDM`) it finds
+// For every contract of deployments.json on this chain (`contracts`, plus `bridge.L2EDM` and the
+// market module `market.module`, TradeSettlementMarket) it finds
 // the Hardhat build-info whose output contains that contract, and writes <out>/<Name>.json:
 //   { name, address, contractName: "src/…/X.sol:X", compilerVersion: "v0.8.24+commit.…",
 //     input: <solc standard JSON input> }
@@ -36,6 +37,21 @@ function solidityName(name, deployments) {
     return 'MockBridgedEDM';
   }
   return name;
+}
+
+/**
+ * The contracts of a deployment file to verify, as [name, address]: every entry of `contracts`,
+ * `bridge.L2EDM` unless already listed, and TradeSettlement's market module (`market.module`,
+ * TradeSettlementMarket, created by TradeSettlement's constructor) unless already listed.
+ */
+function wantedContracts(deployments) {
+  const wanted = Object.entries(deployments?.contracts || {}).map(([name, v]) => [name, typeof v === 'string' ? v : v?.address]);
+  const listed = a => wanted.some(([, w]) => w && w.toLowerCase() === a.toLowerCase());
+  const l2Edm = deployments?.bridge?.L2EDM;
+  if (typeof l2Edm === 'string' && !listed(l2Edm)) wanted.push(['L2EDM', l2Edm]);
+  const module = deployments?.market?.module;
+  if (typeof module === 'string' && /^0x[0-9a-fA-F]{40}$/.test(module) && !listed(module)) wanted.push(['TradeSettlementMarket', module]);
+  return wanted;
 }
 
 /** Source names `source` imports, transitively (itself included), from the build output's ASTs. */
@@ -75,9 +91,7 @@ function main() {
   fs.mkdirSync(out, { recursive: true });
   const builds = fs.readdirSync(dir).filter(f => f.endsWith('.json')).map(f => JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')));
   if (!builds.length) throw new Error(`no build-info in ${dir}`);
-  const wanted = Object.entries(deployments.contracts || {}).map(([name, v]) => [name, typeof v === 'string' ? v : v?.address]);
-  const l2Edm = deployments?.bridge?.L2EDM;
-  if (l2Edm && !wanted.some(([, a]) => a && a.toLowerCase() === l2Edm.toLowerCase())) wanted.push(['L2EDM', l2Edm]);
+  const wanted = wantedContracts(deployments);
   const index = [];
   for (const [name, address] of wanted) {
     const contract = solidityName(name, deployments);
@@ -109,7 +123,7 @@ function main() {
   if (index.some(e => e.error)) process.exit(1);
 }
 
-module.exports = { solidityName, importClosure, prunedInput };
+module.exports = { solidityName, wantedContracts, importClosure, prunedInput };
 
 if (require.main === module) {
   try {
