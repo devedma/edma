@@ -1,0 +1,23 @@
+{
+  "edm": {
+    "l1ChainId": 7409,
+    "l2ChainId": 7410,
+    "l2Edm": {
+      "address": "0xEaF445F5557B9BbA79Fe45258Ae18C1065D477b4",
+      "decimals": 18
+    },
+    "ledger": {
+      "address": "0x1a2455A62cC101730a2A172CbDBFf813B35A5CCd"
+    },
+    "l1Edm": {
+      "address": "0xbF177091bCb7e300244928c2EC9dE3947e6dd24e"
+    }
+  },
+  "l1Edsd": {
+    "address": "0xBf155788448A2900283d302E44CCb3Bf1be4Ee1D",
+    "decimals": 6,
+    "l1Bridge": "0xa7109beCe7a0DA4f489EB21731896189f40CF5B1",
+    "l2Bridge": "0x4200000000000000000000000000000000000010",
+    "remoteToken": "0xE34f7b6c622A10Fa98f51f522071131645D7d036"
+  }
+}

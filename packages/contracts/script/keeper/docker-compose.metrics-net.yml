@@ -1,0 +1,19 @@
+# OPT-IN override: also attach the keeper to the shared operations network, so that Prometheus
+# (ops/monitoring, job `keeper`) scrapes keeper:9464. The network must exist (ops/monitoring
+# creates it, or: docker network create edma-ops). Without this file the keeper needs only the
+# devnet's network, as before.
+#
+#   cd packages/contracts/script/keeper
+#   docker compose -p edma-keeper -f docker-compose.keeper.yml -f docker-compose.metrics-net.yml up -d
+#
+# EDMA_OPS_NETWORK names another network (default edma-ops), as in ops/monitoring/compose.yaml.
+services:
+  keeper:
+    networks:
+      - devnet
+      - edma-ops
+
+networks:
+  edma-ops:
+    name: ${EDMA_OPS_NETWORK:-edma-ops}
+    external: true

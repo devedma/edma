@@ -1,0 +1,100 @@
+# L1 provider proxy — rendered by entrypoint.sh into /tmp/nginx.conf (inside the container only).
+# @…@ fields are filled from EDMA_HOME/l1.env; the rendered file holds the provider's key and
+# never leaves the container.
+load_module modules/ngx_http_js_module.so;
+
+worker_processes 1;
+# Level crit ONLY: nginx's error lines name the upstream URL, which carries the provider's API
+# key ("upstream: https://…/v2/<key>"). Upstream failures are visible in the access log instead
+# (status, upstream_status) and counted by bin/l1-requests.sh.
+error_log /dev/stderr crit;
+pid /tmp/nginx.pid;
+
+events {
+    worker_connections 512;
+}
+
+http {
+    server_tokens off;
+    # Docker's DNS (forwards to the host's resolver): provider names are re-resolved.
+    resolver 127.0.0.11 valid=60s ipv6=off;
+    resolver_timeout 5s;
+
+    # Method names of each JSON-RPC request (batches: every call), for the count. Only the
+    # names are logged, never parameters, never the body.
+    js_engine qjs;
+    js_path @JS_PATH@;
+    js_import l1 from l1count.js;
+    js_set $edma_methods l1.methods;
+
+    # Bodies stay in memory so that $request_body is available to the counter at log time.
+    # op-deployer's largest transaction is far below this.
+    client_max_body_size 16m;
+    client_body_buffer_size 16m;
+    client_body_in_single_buffer on;
+
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_connect_timeout 10s;
+    proxy_send_timeout 60s;
+    proxy_read_timeout 120s;
+    # TLS to the provider, verified against the image's CA bundle, with SNI.
+    proxy_ssl_server_name on;
+    proxy_ssl_verify on;
+    proxy_ssl_verify_depth 4;
+    proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+    proxy_ssl_session_reuse on;
+
+    # One JSON line per request. No URL of the provider, no body, no query: method names, the
+    # client's address on the Compose network (mapped to a service by bin/l1-requests.sh), the
+    # local path (beacon), status codes, timings and sizes.
+    log_format l1count escape=json
+        '{"t":"$time_iso8601","ep":"$edma_ep","c":"$remote_addr","m":"$edma_methods",'
+        '"p":"$uri","s":"$status","us":"$upstream_status","rt":"$request_time",'
+        '"in":"$request_length","out":"$bytes_sent"}';
+
+    upstream l1_exec {
+        zone l1_exec 64k;
+        server @EXEC_HOSTPORT@ resolve;
+        keepalive 8;
+    }
+    upstream l1_beacon {
+        zone l1_beacon 64k;
+        server @BEACON_HOSTPORT@ resolve;
+        keepalive 4;
+    }
+
+    # Execution JSON-RPC (http://l1:8545). The path of L1_RPC_URL replaces "/".
+    server {
+        listen 8545;
+        set $edma_ep exec;
+        access_log /dev/stdout l1count;
+        location / {
+            proxy_pass @EXEC_SCHEME@://l1_exec@EXEC_PATH@;
+            proxy_set_header Host @EXEC_HOST@;
+            proxy_ssl_name @EXEC_HOST@;
+            proxy_set_header X-Forwarded-For "";
+        }
+    }
+
+    # Beacon API (http://l1-bn:5052): the path of L1_BEACON_URL is prefixed to the request path.
+    server {
+        listen 5052;
+        set $edma_ep beacon;
+        access_log /dev/stdout l1count;
+        location / {
+            proxy_pass @BEACON_SCHEME@://l1_beacon@BEACON_PATH@/;
+            proxy_set_header Host @BEACON_HOST@;
+            proxy_ssl_name @BEACON_HOST@;
+            proxy_set_header X-Forwarded-For "";
+        }
+    }
+
+    # Liveness of the proxy itself (container healthcheck), not counted.
+    server {
+        listen 8080;
+        access_log off;
+        location = /healthz { default_type text/plain; return 200 "ok\n"; }
+        location / { return 404; }
+    }
+}

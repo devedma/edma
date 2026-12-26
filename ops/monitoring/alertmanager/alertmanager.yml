@@ -1,0 +1,71 @@
+# EDMA L2 testnet — Alertmanager. NO real receiver is configured here.
+# LAUNCH: create the files under secrets/ (git-ignored, see secrets/README.md) with the real
+# webhook URLs, or replace the webhook receivers with slack_configs / pagerduty_configs /
+# email_configs (each of those also takes its secret from a *_file field). Then
+# `amtool check-config alertmanager.yml` (ops/test.sh does it).
+global:
+  resolve_timeout: 5m
+
+templates:
+  - /etc/alertmanager/templates/*.tmpl
+
+route:
+  receiver: warning-chat
+  group_by: [alertname, component]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    # Critical: page. Repeat hourly until resolved.
+    - matchers: ['severity="critical"']
+      receiver: critical-pager
+      group_wait: 10s
+      repeat_interval: 1h
+      continue: true            # also post to the chat channel
+    - matchers: ['severity="critical"']
+      receiver: warning-chat
+    # Planned hand-overs raise EdmaAdminTransferPending on purpose: once a day is enough.
+    - matchers: ['alertname="EdmaAdminTransferPending"']
+      receiver: warning-chat
+      repeat_interval: 24h
+    - matchers: ['severity="warning"']
+      receiver: warning-chat
+
+inhibit_rules:
+  # A critical alert silences the warning of the same name/component.
+  - source_matchers: ['severity="critical"']
+    target_matchers: ['severity="warning"']
+    equal: [component]
+  # The sequencer being down explains every head and batch symptom.
+  - source_matchers: ['alertname="SequencerStopped"']
+    target_matchers: ['alertname=~"SafeHeadNotAdvancing|SafeHeadSequencingWindowRisk|FinalizedHeadNotAdvancing|BatcherBehind|ProposerBehind"']
+  # The L1 provider being down explains L1 errors, a stale L1 head and stalled safe/finalized heads.
+  - source_matchers: ['alertname="L1RpcDown"']
+    target_matchers: ['alertname=~"L1RpcErrors|L1HeadStale|SafeHeadNotAdvancing|FinalizedHeadNotAdvancing|BatcherBehind|ProposerBehind|KeeperDegraded"']
+  # Out of funds explains behind.
+  - source_matchers: ['alertname="BatcherOutOfFunds"']
+    target_matchers: ['alertname=~"BatcherBehind|SafeHeadNotAdvancing"']
+  - source_matchers: ['alertname="ProposerOutOfFunds"']
+    target_matchers: ['alertname="ProposerBehind"']
+
+receivers:
+  - name: critical-pager
+    webhook_configs:
+      # LAUNCH: pager / incident tool webhook (one line, the URL only).
+      - url_file: /etc/alertmanager/secrets/critical_webhook_url
+        send_resolved: true
+        max_alerts: 20
+  - name: warning-chat
+    webhook_configs:
+      # LAUNCH: team chat webhook (one line, the URL only).
+      - url_file: /etc/alertmanager/secrets/warning_webhook_url
+        send_resolved: true
+        max_alerts: 20
+  # Example of a chat receiver with the runbook link, to use instead of the generic webhook:
+  #  - name: warning-chat
+  #    slack_configs:
+  #      - api_url_file: /etc/alertmanager/secrets/slack_webhook_url
+  #        channel: '#edma-testnet-alerts'
+  #        title: '{{ template "edma.title" . }}'
+  #        text: '{{ template "edma.text" . }}'
+  #        send_resolved: true

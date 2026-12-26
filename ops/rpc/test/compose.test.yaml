@@ -1,0 +1,42 @@
+# Test harness of the RPC edge: the proxy (same nginx image and config files as production,
+# plain HTTP, stub upstreams) and two stub upstreams. Nothing is published on the host.
+# Run through ./run.sh (Compose project edma-ops-rpc-test; it removes everything afterwards).
+name: edma-ops-rpc-test
+
+x-node: &node
+  image: node:22@sha256:7c400d78797d8cbe3f6bb21d2227b86af4cd24b0014cc9f62ff989cc16de988e
+  volumes:
+    - ./:/test:ro
+
+services:
+  stub-replica:
+    <<: *node
+    command: ["node", "/test/stub.js"]
+    environment: { ROLE: replica }
+  stub-sequencer:
+    <<: *node
+    command: ["node", "/test/stub.js"]
+    environment: { ROLE: sequencer }
+  proxy:
+    image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    depends_on: [stub-replica, stub-sequencer]
+    volumes:
+      - ./nginx.test.conf:/etc/nginx/nginx.conf:ro
+      - ./upstreams.test.conf:/etc/nginx/test/upstreams.test.conf:ro
+      - ../nginx/edma:/etc/nginx/edma:ro
+  tester:
+    image: node:22@sha256:7c400d78797d8cbe3f6bb21d2227b86af4cd24b0014cc9f62ff989cc16de988e
+    depends_on: [proxy]
+    environment: { PROXY: "http://proxy:8080", CONF_DIR: /conf }
+    volumes:
+      - ./:/test:ro
+      - ../nginx/edma:/conf:ro
+    entrypoint: ["sh", "-c"]
+    command:
+      - >-
+        for i in $(seq 1 60); do
+          wget -q -O- http://stub-replica:9000/ready >/dev/null 2>&1 &&
+          wget -q -O- http://stub-sequencer:9000/ready >/dev/null 2>&1 &&
+          wget -q -O- --post-data='{}' http://proxy:8080/ >/dev/null 2>&1; [ $? -ne 4 ] && break; sleep 1;
+        done; sleep 2; exec node --test --test-concurrency=1 /test/proxy.test.js

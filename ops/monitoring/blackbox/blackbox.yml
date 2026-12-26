@@ -1,0 +1,27 @@
+# Blackbox exporter modules for the public endpoints.
+modules:
+  # JSON-RPC POST eth_chainId; passes only on HTTP 200 and the testnet's chain id 7410 = 0x1cf2.
+  # LAUNCH: if the chain id changes, change the regexp.
+  eth_rpc_chain:
+    prober: http
+    timeout: 5s
+    http:
+      method: POST
+      headers:
+        Content-Type: application/json
+      body: '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}'
+      valid_status_codes: [200]
+      fail_if_body_not_matches_regexp:
+        - '"result":"0x1cf2"'
+      preferred_ip_protocol: ip4
+      ip_protocol_fallback: true
+
+  http_2xx:
+    prober: http
+    timeout: 5s
+    http:
+      method: GET
+      valid_status_codes: []   # 2xx
+      follow_redirects: true
+      preferred_ip_protocol: ip4
+      ip_protocol_fallback: true

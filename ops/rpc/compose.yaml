@@ -1,0 +1,120 @@
+# EDMA L2 testnet — public RPC edge: a read replica (op-node + op-reth following the sequencer)
+# behind nginx (TLS via ACME, method allow-list, limits). Compose project `edma-ops-rpc`.
+#
+#   docker compose -p edma-ops-rpc --env-file ../../testnet/versions.env --env-file rpc.env up -d
+#
+# Images: OP_NODE_IMAGE / OP_RETH_IMAGE from testnet/versions.env (tag + digest, the same pins as
+# the sequencer). Only nginx publishes ports (80, 443); the replica is reachable on the internal
+# network only. The network `${EDMA_OPS_NETWORK}` must exist (created by the sequencer stack or
+# ops/monitoring) and holds the sequencer's op-reth and op-node.
+name: edma-ops-rpc
+
+services:
+  op-reth-replica:
+    image: ${OP_RETH_IMAGE:?OP_RETH_IMAGE from testnet/versions.env}
+    restart: unless-stopped
+    entrypoint: ["op-reth"]
+    command:
+      - node
+      - --chain=/config/genesis.json
+      - --datadir=/data
+      - --http
+      - --http.addr=0.0.0.0
+      - --http.port=8545
+      # Public namespaces only: this list is the allow-list for WebSocket clients too.
+      - --http.api=eth,net,web3
+      - --ws
+      - --ws.addr=0.0.0.0
+      - --ws.port=8546
+      - --ws.api=eth,net,web3
+      - --ws.origins=*
+      - --authrpc.addr=0.0.0.0
+      - --authrpc.port=8551
+      - --authrpc.jwtsecret=/secrets/jwt.hex
+      # eth_sendRawTransaction arriving over WebSocket is forwarded to the sequencer.
+      - --rollup.sequencer=${SEQUENCER_HTTP_URL:-http://op-reth:8545}
+      - --rollup.disable-tx-pool-gossip
+      - --disable-discovery
+      - --txpool.nolocals
+      # Bounds per request and connection (the proxy bounds the request body to 512 kB).
+      - --rpc.max-request-size=1
+      - --rpc.max-response-size=15
+      - --rpc.max-connections=500
+      - --rpc.max-subscriptions-per-connection=64
+      - --rpc.max-blocks-per-filter=10000
+      - --rpc.max-logs-per-response=20000
+      - --rpc.gascap=50000000
+      # eth_getProof for withdrawal proving from a bridge UI (100,000 blocks ≈ 2.3 days at 2 s).
+      - --rpc.eth-proof-window=100000
+      - --metrics=0.0.0.0:9001
+      - --log.stdout.format=terminal
+      - --color=never
+    volumes:
+      - ${CHAIN_CONFIG_DIR:?CHAIN_CONFIG_DIR}:/config:ro
+      - ${REPLICA_JWT_FILE:?REPLICA_JWT_FILE}:/secrets/jwt.hex:ro
+      - replica-reth-data:/data
+    networks: [ops]
+
+  op-node-replica:
+    image: ${OP_NODE_IMAGE:?OP_NODE_IMAGE from testnet/versions.env}
+    restart: unless-stopped
+    depends_on: [op-reth-replica]
+    entrypoint: ["op-node"]
+    command:
+      - --l1=${L1_RPC_URL:?L1_RPC_URL}
+      - --l1.beacon=${L1_BEACON_URL:?L1_BEACON_URL}
+      - --l1.rpckind=${L1_RPC_KIND:-standard}
+      - --l2=http://op-reth-replica:8551
+      - --l2.jwt-secret=/secrets/jwt.hex
+      - --l2.enginekind=reth
+      - --rollup.config=/config/rollup.json
+      - --verifier.l1-confs=${REPLICA_L1_CONFS:-10}
+      # Unsafe blocks by gossip from the sequencer's op-node only (no discovery).
+      - --p2p.static=${SEQUENCER_OP_NODE_P2P:?SEQUENCER_OP_NODE_P2P}
+      - --p2p.no-discovery
+      - --p2p.listen.tcp=9222
+      - --p2p.priv.path=/data/p2p_priv.txt
+      # RPC on the internal network only, no admin namespace.
+      - --rpc.addr=0.0.0.0
+      - --rpc.port=9545
+      - --metrics.enabled
+      - --metrics.addr=0.0.0.0
+      - --metrics.port=7300
+      - --log.format=terminal
+    volumes:
+      - ${CHAIN_CONFIG_DIR:?CHAIN_CONFIG_DIR}:/config:ro
+      - ${REPLICA_JWT_FILE:?REPLICA_JWT_FILE}:/secrets/jwt.hex:ro
+      - replica-node-data:/data
+    networks: [ops]
+
+  rpc-proxy:
+    image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+    restart: unless-stopped
+    depends_on: [op-reth-replica]
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/edma:/etc/nginx/edma:ro
+      - acme-state:/var/cache/nginx
+    # The only ports of the whole testnet published to the internet.
+    ports:
+      - "80:80"
+      - "443:443"
+    networks: [ops]
+    healthcheck:
+      # loopback listener of nginx.conf (port 8081, not published): replica fresh → 200
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+volumes:
+  replica-reth-data:
+  replica-node-data:
+  acme-state:
+
+networks:
+  ops:
+    name: ${EDMA_OPS_NETWORK:-edma-ops}
+    external: true

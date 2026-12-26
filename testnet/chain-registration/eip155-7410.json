@@ -1,0 +1,32 @@
+{
+  "name": "EDMA Testnet",
+  "chain": "ETH",
+  "rpc": [
+    "https://rpc.REPLACE-WITH-TESTNET-DOMAIN.invalid",
+    "wss://ws.REPLACE-WITH-TESTNET-DOMAIN.invalid"
+  ],
+  "faucets": [],
+  "nativeCurrency": {
+    "name": "Sepolia Ether",
+    "symbol": "ETH",
+    "decimals": 18
+  },
+  "features": [{ "name": "EIP155" }, { "name": "EIP1559" }],
+  "infoURL": "https://REPLACE-WITH-PROJECT-SITE.invalid",
+  "shortName": "edma-testnet",
+  "chainId": 7410,
+  "networkId": 7410,
+  "slip44": 1,
+  "explorers": [
+    {
+      "name": "EDMA Testnet Explorer",
+      "url": "https://explorer.REPLACE-WITH-TESTNET-DOMAIN.invalid",
+      "standard": "EIP3091"
+    }
+  ],
+  "parent": {
+    "type": "L2",
+    "chain": "eip155-11155111",
+    "bridges": [{ "url": "https://bridge.REPLACE-WITH-TESTNET-DOMAIN.invalid" }]
+  }
+}

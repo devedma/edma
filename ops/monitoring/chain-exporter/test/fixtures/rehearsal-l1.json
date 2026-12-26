@@ -1,0 +1,8 @@
+{
+  "OptimismPortalProxy": "0xa673b9b2f84a232c8fc8ee5f5a0fea1c3c105f21",
+  "SystemConfigProxy": "0x50c6db0e831c2f49308e92b80a113135d2d6b70f",
+  "DisputeGameFactoryProxy": "0x94ca86f6423d677afbec246525ca933eac2ed43b",
+  "AnchorStateRegistryProxy": "0x5422f908268f532a77d7e65b6b5e88aa8a62971a",
+  "L1StandardBridgeProxy": "0xa7109bece7a0da4f489eb21731896189f40cf5b1",
+  "L1CrossDomainMessengerProxy": "0x14bc0183b8525fc7b2a02afc863962b01c91b838"
+}

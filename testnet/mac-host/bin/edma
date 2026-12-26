@@ -1,0 +1,61 @@
+#!/bin/bash
+# The owner's one command for the testnet on this Mac (README, "Daily operation").
+#
+#   bin/edma up                  start everything of the active profiles (clears a 'stop')
+#   bin/edma start               same as up
+#   bin/edma stop                stop all containers in order (batcher first), keep all data;
+#                                the login autostart then leaves it stopped until 'start'
+#   bin/edma restart <service>   restart one service
+#   bin/edma status | health | preflight | requests [args] | backup [args]
+#   bin/edma enable|disable <profile>   edma | explorer | dashboards | alerts | verifier
+#   bin/edma profiles            show the active profiles
+#   bin/edma ps | logs [args]    docker compose ps / logs of the project
+# There is deliberately no 'down --volumes' here: removing the chain's volumes destroys the
+# sequencer's unsafe blocks. README, "Recovery" says when and how a chain is rebuilt.
+. "$(dirname "${BASH_SOURCE[0]}")/../lib/common.sh"
+B="$MAC_DIR/bin"
+cmd="${1:-status}"; shift || true
+
+stop_in_order() {
+  # Plan 5.2: batcher → proposer → op-node → op-reth (SIGTERM, grace periods in compose/rollup.yaml).
+  compose stop relayer keeper chain-exporter cloudflared tunnel-stub 2>/dev/null || true
+  compose stop op-batcher op-proposer || true
+  compose stop op-node || true
+  compose stop op-reth || true
+  compose stop || true
+}
+
+case "$cmd" in
+  up|start)
+    rm -f "$EDMA_STATE_DIR/stopped"
+    "$B/render-config.sh" >/dev/null
+    compose up -d "$@" ;;
+  stop)
+    mkdir -p "$EDMA_STATE_DIR"; echo "$(ts) by $(id -un)" > "$EDMA_STATE_DIR/stopped"
+    stop_in_order
+    echo "stopped; data kept. 'bin/edma start' resumes (the login autostart stays off until then)." ;;
+  restart) [ $# -ge 1 ] || die "restart which service?"; compose restart "$@" ;;
+  status) exec "$B/status.sh" "$@" ;;
+  health) exec "$B/health.sh" "$@" ;;
+  preflight) exec "$B/mac-preflight.sh" "$@" ;;
+  requests) exec "$B/l1-requests.sh" "$@" ;;
+  backup) exec "$B/backup.sh" "$@" ;;
+  enable|disable)
+    p="${1:-}"
+    case "$p" in edma|explorer|dashboards|alerts|verifier) ;; *) die "profiles: edma explorer dashboards alerts verifier" ;; esac
+    mkdir -p "$EDMA_STATE_DIR"; touch "$EDMA_STATE_DIR/profiles"
+    if [ "$cmd" = enable ]; then
+      [ "$p" = explorer ] && [ ! -f "$EDMA_STATE_DIR/explorer-runtime.env" ] && die "run bin/explorer-config.sh first"
+      grep -qx "$p" "$EDMA_STATE_DIR/profiles" || echo "$p" >> "$EDMA_STATE_DIR/profiles"
+    else
+      grep -vx "$p" "$EDMA_STATE_DIR/profiles" > "$EDMA_STATE_DIR/profiles.tmp" || true
+      mv "$EDMA_STATE_DIR/profiles.tmp" "$EDMA_STATE_DIR/profiles"
+      COMPOSE_PROFILES="$p" compose stop 2>/dev/null || true
+    fi
+    "$B/render-config.sh" >/dev/null
+    echo "profiles: $(active_profiles)  ('bin/edma up' applies them)" ;;
+  profiles) active_profiles ;;
+  ps) compose ps "$@" ;;
+  logs) compose logs "$@" ;;
+  *) die "unknown command '$cmd' (see the header of $0)" ;;
+esac

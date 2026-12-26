@@ -1,0 +1,163 @@
+# Mac-host override of testnet/compose.yaml (second file of the include in ../compose.yaml).
+# Same services and flags as the rehearsal, changed only where a real L1 and a laptop require it:
+#   l1           the rehearsal's anvil becomes the L1 PROVIDER PROXY (nginx): the provider URLs
+#                stay in EDMA_HOME/l1.env, every L1 request of the project is counted
+#   all          restart unless-stopped, memory limits, bounded logs, own container names
+#                (edma-tn-*, so the rehearsal can run beside it), secrets from EDMA_HOME
+#   op-node      Sepolia confirmations and polling, beacon API through the proxy, no trustrpc
+#   op-batcher   calldata, 150-block channels, 4 confirmations (testnet README 8.2, plan 5.2)
+#   op-proposer  one game an hour (plan 5.2)
+# Paths are absolute (exported by bin/compose.sh): nothing depends on how an include rebases them.
+x-logging: &logging
+  logging:
+    driver: json-file
+    options: { max-size: "20m", max-file: "5" }
+
+services:
+  # The L1 provider proxy. Listens on 8545 (execution JSON-RPC) and 5052 (beacon API, network
+  # alias l1-bn), forwards to L1_RPC_URL / L1_BEACON_URL of EDMA_HOME/l1.env over TLS, and logs
+  # one JSON line per request with the JSON-RPC method names only (bin/l1-requests.sh counts
+  # them). The URLs (they carry the provider's API key) never reach a log: l1-proxy/entrypoint.sh.
+  l1:
+    image: ${NGINX_IMAGE:?NGINX_IMAGE (config/versions.env)}
+    container_name: edma-tn-l1-proxy
+    restart: unless-stopped
+    <<: *logging
+    entrypoint: ["/bin/sh", "/edma/entrypoint.sh"]
+    command: ["serve"]
+    volumes:
+      - ${EDMA_MAC_DIR:?}/l1-proxy:/edma:ro
+      - ${EDMA_SECRETS_DIR:?}/l1.env:/run/edma/l1.env:ro
+    networks:
+      default:
+        aliases: [l1-bn]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits: { memory: "${EDMA_MEM_L1_PROXY:?}" }
+
+  op-reth:
+    container_name: edma-tn-op-reth
+    restart: unless-stopped
+    <<: *logging
+    stop_grace_period: 2m          # let the database flush (plan 5.2: stop with SIGINT/SIGTERM)
+    # The rehearsal's command plus --engine.persistence-threshold=0: write every block to disk as
+    # it is made. Measured 3 Dec 2026: with the default, a SIGKILL (= power loss) lost the newest
+    # 27 unsafe blocks (54 s) and the sequencer re-made them differently; a quiet chain affords the
+    # extra writes. Everything else is testnet/compose.yaml's list, unchanged.
+    command:
+      - node
+      - --chain=/config/genesis.json
+      - --datadir=/data
+      - --http
+      - --http.addr=0.0.0.0
+      - --http.port=8545
+      - --http.api=eth,net,web3,debug,txpool,miner,trace
+      - --ws
+      - --ws.addr=0.0.0.0
+      - --ws.port=8546
+      - --ws.api=eth,net,web3
+      - --authrpc.addr=0.0.0.0
+      - --authrpc.port=8551
+      - --authrpc.jwtsecret=/secrets/jwt.hex
+      - --rollup.disable-tx-pool-gossip
+      - --disable-discovery
+      - --txpool.nolocals
+      - --builder.deadline=2
+      - --builder.interval=100ms
+      - --rpc.eth-proof-window=100000
+      - --engine.persistence-threshold=0
+      - --metrics=0.0.0.0:9001
+      - --log.stdout.format=terminal
+      - --color=never
+    volumes:
+      - ${EDMA_RUN_DIR:?}/config:/config:ro
+      - ${EDMA_SECRETS_DIR:?}/jwt.hex:/secrets/jwt.hex:ro
+    deploy:
+      resources:
+        limits: { memory: "${EDMA_MEM_OP_RETH:?}" }
+
+  # op-node through op-node/entrypoint.sh, which adds two flags decided at start:
+  # --rollup.l1-chain-config only when /config/l1-chain-config.json exists (an L1 op-node does
+  # not know, i.e. the local rehearsal L1; 03-apply.sh removes the file for Sepolia), and
+  # --sequencer.stopped while bin/recover-from-l1.sh rebuilds the chain from L1.
+  op-node:
+    container_name: edma-tn-op-node
+    restart: unless-stopped
+    <<: *logging
+    stop_grace_period: 1m
+    entrypoint: ["/bin/sh", "/edma/entrypoint.sh"]
+    env_file: !override
+      - path: ${EDMA_SECRETS_DIR:?}/sequencer.env    # OP_NODE_P2P_SEQUENCER_KEY
+    environment:
+      EDMA_SEQUENCER_STOPPED: ${EDMA_SEQUENCER_STOPPED:-false}
+    command:
+      - --l1=http://l1:8545
+      - --l1.rpckind=${EDMA_OP_NODE_L1_RPC_KIND:?}
+      - --l1.beacon=http://l1-bn:5052
+      - --l1.http-poll-interval=${EDMA_OP_NODE_L1_POLL:?}
+      - --l1.epoch-poll-interval=${EDMA_OP_NODE_EPOCH_POLL:?}
+      - --l1.rpc-max-batch-size=${EDMA_OP_NODE_L1_MAX_BATCH:?}
+      - --l1.rpc-rate-limit=${EDMA_OP_NODE_L1_RATE_LIMIT:?}
+      - --l2=http://op-reth:8551
+      - --l2.jwt-secret=/secrets/jwt.hex
+      - --l2.enginekind=reth
+      - --rollup.config=/config/rollup.json
+      - --sequencer.enabled
+      - --sequencer.l1-confs=${EDMA_OP_NODE_L1_CONFS:?}
+      - --safedb.path=/safedb
+      - --p2p.no-discovery
+      - --p2p.listen.tcp=9222
+      - --p2p.priv.path=/safedb/p2p_priv.txt
+      - --rpc.addr=0.0.0.0
+      - --rpc.port=9545
+      - --rpc.enable-admin
+      - --log.format=terminal
+    volumes:
+      - ${EDMA_MAC_DIR:?}/op-node:/edma:ro
+      - ${EDMA_RUN_DIR:?}/config:/config:ro
+      - ${EDMA_SECRETS_DIR:?}/jwt.hex:/secrets/jwt.hex:ro
+    deploy:
+      resources:
+        limits: { memory: "${EDMA_MEM_OP_NODE:?}" }
+
+  op-batcher:
+    container_name: edma-tn-op-batcher
+    restart: unless-stopped
+    <<: *logging
+    env_file: !override
+      - path: ${EDMA_SECRETS_DIR:?}/batcher.env      # OP_BATCHER_PRIVATE_KEY
+    environment:
+      OP_BATCHER_DATA_AVAILABILITY_TYPE: ${EDMA_BATCHER_DA:?}
+      OP_BATCHER_MAX_CHANNEL_DURATION: ${EDMA_BATCHER_MAX_CHANNEL_DURATION:?}
+      OP_BATCHER_TARGET_NUM_FRAMES: "1"
+      OP_BATCHER_SUB_SAFETY_MARGIN: ${EDMA_BATCHER_SUB_SAFETY_MARGIN:?}
+      OP_BATCHER_NUM_CONFIRMATIONS: ${EDMA_BATCHER_NUM_CONFIRMATIONS:?}
+      OP_BATCHER_POLL_INTERVAL: ${EDMA_BATCHER_POLL_INTERVAL:?}
+      OP_BATCHER_RESUBMISSION_TIMEOUT: ${EDMA_BATCHER_RESUBMISSION_TIMEOUT:?}
+      OP_BATCHER_TXMGR_RECEIPT_QUERY_INTERVAL: ${EDMA_TXMGR_RECEIPT_QUERY_INTERVAL:?}
+      OP_BATCHER_CHECK_RECENT_TXS_DEPTH: "5"
+    deploy:
+      resources:
+        limits: { memory: "${EDMA_MEM_OP_BATCHER:?}" }
+
+  op-proposer:
+    container_name: edma-tn-op-proposer
+    restart: unless-stopped
+    <<: *logging
+    env_file: !override
+      - path: ${EDMA_SECRETS_DIR:?}/proposer.env     # OP_PROPOSER_PRIVATE_KEY
+      - path: ${EDMA_RUN_DIR:?}/proposer.env         # game factory, type, super-root RPC (03-apply.sh)
+        required: false
+    environment:
+      OP_PROPOSER_PROPOSAL_INTERVAL: ${EDMA_PROPOSAL_INTERVAL:?}
+      OP_PROPOSER_POLL_INTERVAL: ${EDMA_PROPOSER_POLL_INTERVAL:?}
+      OP_PROPOSER_NUM_CONFIRMATIONS: ${EDMA_PROPOSER_NUM_CONFIRMATIONS:?}
+      OP_PROPOSER_TXMGR_RECEIPT_QUERY_INTERVAL: ${EDMA_TXMGR_RECEIPT_QUERY_INTERVAL:?}
+    deploy:
+      resources:
+        limits: { memory: "${EDMA_MEM_OP_PROPOSER:?}" }

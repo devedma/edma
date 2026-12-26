@@ -1,0 +1,300 @@
+{
+  "ok": true,
+  "network": "edma_devnet",
+  "chainId": 741,
+  "ranAt": "2026-12-03T13:09:35.000Z",
+  "appId": "0x892b10d0973aab46acb59d8cd19cdc6dbc2d64f2e790e1e49db7a17b78112b4f",
+  "schemaId": "0xbc509bce070a503b619d64d0f10c41b69b1fc946d7edd93935d67fc5e56b16c0",
+  "consumer": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+  "recordId": "0xc04bcfa17a334163346d427aa53041dd1f431ef1f2e1fe341d5cf6e4c7dcfdfa",
+  "recordHash": "0x4e164105a9110d7a0e07f98b7c8eef9006c9d935cdb7164f7e8ea52998072ae8",
+  "subject": "0x1a68fce0a1bb4932fc5448101bef15fa7aa2d1495ee6126ea70badf4b30c6ff0",
+  "povHash": "0xe2bff36ae80d64567c42a4f8526b1b34481ff3006ab9e018387bbb402949a5ab",
+  "factHash": "0xa0a87a2581eb443b417499096d6315718e6a6530ab3e7af41d84228ce6067792",
+  "attestorCount": 16,
+  "attestors": [
+    {
+      "role": "DEMO_SIGNER_01",
+      "roleId": "0x9d2907cdf5b9bf3c44f01aaf67e182cd264bbb66db87c7f3d102d5bcfda99b27",
+      "address": "0x09DB0a93B389bEF724429898f539AEB7ac2Dd55f",
+      "organisation": "org:demo-sixteen-01",
+      "orgId": "0x58ec116f6de52c1c12acad238711007e659e517f0358a603a8e45ce9e32ce217"
+    },
+    {
+      "role": "DEMO_SIGNER_02",
+      "roleId": "0x27349d3e3a9dcb5165eb192d287705a630232c6c913ab87b0874f2f4ee6ea236",
+      "address": "0x02484cb50AAC86Eae85610D6f4Bf026f30f6627D",
+      "organisation": "org:demo-sixteen-02",
+      "orgId": "0xa28210ad89c9c34f33fe059434e19fc82796fac60274f98d0a7a61bc624b8b7f"
+    },
+    {
+      "role": "DEMO_SIGNER_03",
+      "roleId": "0x242e3ea80f25dc980b570d5db23dc678aa714dc36d428ad9eed1f93078f0c5c5",
+      "address": "0x08135Da0A343E492FA2d4282F2AE34c6c5CC1BbE",
+      "organisation": "org:demo-sixteen-03",
+      "orgId": "0x0b272779829f8cc5c632033ac9367f647122a2f82cceb94d63d20a1e5f1ff8de"
+    },
+    {
+      "role": "DEMO_SIGNER_04",
+      "roleId": "0x2fd57c40f5d02d7b027bdf8ac58eba661a35e101faf05c37cbca84bbd1a4165e",
+      "address": "0x5E661B79FE2D3F6cE70F5AAC07d8Cd9abb2743F1",
+      "organisation": "org:demo-sixteen-04",
+      "orgId": "0x289cb856e44664cedae90fac96a219281ddb6256017261933b9cd402422a9d14"
+    },
+    {
+      "role": "DEMO_SIGNER_05",
+      "roleId": "0x786fb1899ce480b553a224f0cfc20bd1e3f507cab512f3630839fc21106239f0",
+      "address": "0x61097BA76cD906d2ba4FD106E757f7Eb455fc295",
+      "organisation": "org:demo-sixteen-05",
+      "orgId": "0xef3c5f9f1ef283ec901aaced9f04f2ba0357e2ecabac378bda077c98c0df147b"
+    },
+    {
+      "role": "DEMO_SIGNER_06",
+      "roleId": "0x48f2aa62e54e79a37f8cf5f031de584970402c8a89b6e61b890f2d46abd77cb2",
+      "address": "0xDf37F81dAAD2b0327A0A50003740e1C935C70913",
+      "organisation": "org:demo-sixteen-06",
+      "orgId": "0xef2b56e81445da7d783ca83ae7c97022c5bf30ebc3599399fb93bc33f62caba6"
+    },
+    {
+      "role": "DEMO_SIGNER_07",
+      "roleId": "0xa9caca79740b97fc031b4a59ef38eb24fc7ef87cc85b66aa304d6c1ec82a0916",
+      "address": "0x553BC17A05702530097c3677091C5BB47a3a7931",
+      "organisation": "org:demo-sixteen-07",
+      "orgId": "0x55bb752ccb533f70ab010226e1b6d105cca4e79c26870a2e7023fdd0097cc359"
+    },
+    {
+      "role": "DEMO_SIGNER_08",
+      "roleId": "0x0c3f486a19868108267aeb3c0deb27b6d25beb83c13ca65fe4c132b2a1a302f5",
+      "address": "0x87BdCE72c06C21cd96219BD8521bDF1F42C78b5e",
+      "organisation": "org:demo-sixteen-08",
+      "orgId": "0x57861d29dbc63524639c6f5524cc6447b8cf3724156c2dfb0482c6bba6d2652d"
+    },
+    {
+      "role": "DEMO_SIGNER_09",
+      "roleId": "0x5ab646abc7b45c0845a7e234cbb5c23ba397715d0c38f2332b798ab4a884474f",
+      "address": "0x40Fc963A729c542424cD800349a7E4Ecc4896624",
+      "organisation": "org:demo-sixteen-09",
+      "orgId": "0x50193b973de08a3ec6e19677a27d278a00857c7b3a484fecfb287c7161dc17a4"
+    },
+    {
+      "role": "DEMO_SIGNER_10",
+      "roleId": "0x3b6bde88a7bc8d78b551330c9bd33e2ac59ebf32c1efa3753b8a2186a42ac893",
+      "address": "0x9DCCe783B6464611f38631e6C851bf441907c710",
+      "organisation": "org:demo-sixteen-10",
+      "orgId": "0x9485e744b58f2d7e71211c36f867a24013af81dacd89292e8cb39ed8e6fa3879"
+    },
+    {
+      "role": "DEMO_SIGNER_11",
+      "roleId": "0x2692ff0592409a99fc18e64c9fcfcdd8cc775cf7e4d7db52d66d77dd2040544d",
+      "address": "0x1BcB8e569EedAb4668e55145Cfeaf190902d3CF2",
+      "organisation": "org:demo-sixteen-11",
+      "orgId": "0x03ffd0dea5501695183f51a9dcde04c93c10ec4a66d2b83d8e50dbd977ae05de"
+    },
+    {
+      "role": "DEMO_SIGNER_12",
+      "roleId": "0x4cebcd9493a9453dafe6eb7175d78dcf6cbad5ee4191525402702ff43bb68d6f",
+      "address": "0x8263Fce86B1b78F95Ab4dae11907d8AF88f841e7",
+      "organisation": "org:demo-sixteen-12",
+      "orgId": "0x2d1fbc507d18a9d3ba98925019d87e040037cfa4d2fdc0fbfb14bfe43d7986e8"
+    },
+    {
+      "role": "DEMO_SIGNER_13",
+      "roleId": "0x429fd488d58af1a2146117b8761c8c72eeab09e97390bfb21798ff5f35fd7008",
+      "address": "0xcF2d5b3cBb4D7bF04e3F7bFa8e27081B52191f91",
+      "organisation": "org:demo-sixteen-13",
+      "orgId": "0xf4e34c2ed631f1912fef7aff29b0e2e9d61d216f06bbc957663635aecd731956"
+    },
+    {
+      "role": "DEMO_SIGNER_14",
+      "roleId": "0x5eee3bb1ce9d445e859f2fe1bd1845fe19f8945c3572c7df633f3f98c0767577",
+      "address": "0x86c53Eb85D0B7548fea5C4B4F82b4205C8f6Ac18",
+      "organisation": "org:demo-sixteen-14",
+      "orgId": "0x16f3d5e77a60b2de1e7ab57d316bdcb053e94522b7eb28ee56d302ed538b3cf3"
+    },
+    {
+      "role": "DEMO_SIGNER_15",
+      "roleId": "0xe01d3096a0f814806f2a9940b87b7180891ab0007b0bd86935dab56727226082",
+      "address": "0x1aac82773CB722166D7dA0d5b0FA35B0307dD99D",
+      "organisation": "org:demo-sixteen-15",
+      "orgId": "0xcc2cbf910d31b889bb63bb12c94747778d581ae5ca7bf8498795075cc159c3e9"
+    },
+    {
+      "role": "DEMO_SIGNER_16",
+      "roleId": "0xcf4d1f56829587e9417b6e620bf1d0534930c9d014e9f3cda6736382d0d15735",
+      "address": "0x2f4f06d218E426344CFE1A83D53dAd806994D325",
+      "organisation": "org:demo-sixteen-16",
+      "orgId": "0xacdc1fa5a220a31f2a53e9e91cf9c5b192100e32334207ae1e935e31fc649b93"
+    }
+  ],
+  "export": {
+    "mirror": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
+    "l2Messenger": "0x4200000000000000000000000000000000000007",
+    "nonce": "1",
+    "txHash": "0xd21bea4678ba4332282d33c10bb27b6fa3a4ee0134dab009c9384b6d251af995",
+    "attestorsTxHash": "0xe3066aeafa1a9616b4261fd84f86973de7b9e0091e9fb186ad7b095693e32dac",
+    "attestorsMinGasLimit": 5560000,
+    "mirroredOnL1": false
+  },
+  "gas": {
+    "verify": "1536864",
+    "exportRecord": "252695",
+    "exportAttestors": "232291"
+  },
+  "assertions": [
+    {
+      "label": "exactly one PoV record was added",
+      "ok": true
+    },
+    {
+      "label": "the record is VALID and carries 16 attestors, one per required role, in the order signed",
+      "ok": true
+    },
+    {
+      "label": "the 16 attestors belong to 16 distinct organisations",
+      "ok": true
+    },
+    {
+      "label": "the record's consumer is the deployer's account and its attestorsHash matches the list",
+      "ok": true
+    },
+    {
+      "label": "the record and its attestors were exported through the L2 messenger, counted once with status VALID",
+      "ok": true
+    }
+  ],
+  "failures": [],
+  "transactions": [
+    {
+      "label": "registerApplication(\"EDMA demo: sixteen signers\")",
+      "hash": "0xf148ceafcdd26e28a1fc312004501d684355dee5ba6a8732742447ba835021b3",
+      "block": 360,
+      "gasUsed": "52993"
+    },
+    {
+      "label": "setConsumer(sixteen-signers app, deployer)",
+      "hash": "0xb6e66765643b7eec6cbb403a983a0125784c8dde41105b81d0ca70cae18c65e3",
+      "block": 361,
+      "gasUsed": "48742"
+    },
+    {
+      "label": "setSchema(DEMO_SIXTEEN_SIGNERS_V1)  16 required roles, local fact",
+      "hash": "0x7015c715ea3e80e123bcfd93621b4b982e17b0061c55372bff8b1b4e25ff045c",
+      "block": 362,
+      "gasUsed": "574186"
+    },
+    {
+      "label": "admit signer DEMO_SIGNER_01 (dev account #20, 0x09DB0a93B389bEF724429898f539AEB7ac2Dd55f)",
+      "hash": "0xcc0a3161aeb87b3d002374d4608bfce418dfea80fd07604659391f5b427e7ff1",
+      "block": 363,
+      "gasUsed": "96575"
+    },
+    {
+      "label": "admit signer DEMO_SIGNER_02 (dev account #21, 0x02484cb50AAC86Eae85610D6f4Bf026f30f6627D)",
+      "hash": "0x7d85d813fb20e4d14f1375ba8cf52fdb3eb80981068f8146fc8b3398315aeb3d",
+      "block": 364,
+      "gasUsed": "96587"
+    },
+    {
+      "label": "admit signer DEMO_SIGNER_03 (dev account #22, 0x08135Da0A343E492FA2d4282F2AE34c6c5CC1BbE)",
+      "hash": "0x474d574310a1f2cbfc4d75b665f82e73b31f1a5eb7a5842d01408d0531073353",
+      "block": 365,
+      "gasUsed": "96587"
+    },
+    {
+      "label": "admit signer DEMO_SIGNER_04 (dev account #23, 0x5E661B79FE2D3F6cE70F5AAC07d8Cd9abb2743F1)",
+      "hash": "0x49a930855e9003eec76f38522d4430073fd258af29f13575ac2bfdaf5bf1c8b2",
+      "block": 366,
+      "gasUsed": "96587"
+    },
+    {
+      "label": "admit signer DEMO_SIGNER_05 (dev account #24, 0x61097BA76cD906d2ba4FD106E757f7Eb455fc295)",
+      "hash": "0x43ce9dbd0a162328cd5474cf9e6c575d0f0e02e00077bf5279fd0bcf8052b944",
+      "block": 367,
+      "gasUsed": "96587"
+    },
+    {
+      "label": "admit signer DEMO_SIGNER_06 (dev account #25, 0xDf37F81dAAD2b0327A0A50003740e1C935C70913)",
+      "hash": "0x60531d89d38b1a574c3248813f1b36db0f086acccef778234b1f37ac8621a28a",
+      "block": 368,
+      "gasUsed": "96575"
+    },
+    {
+      "label": "admit signer DEMO_SIGNER_07 (dev account #26, 0x553BC17A05702530097c3677091C5BB47a3a7931)",
+      "hash": "0xe47997360abccf6c47f59b558d440cb759df0d98439fcbbe0bc31df3a9084fae",
+      "block": 369,
+      "gasUsed": "96587"
+    },
+    {
+      "label": "admit signer DEMO_SIGNER_08 (dev account #27, 0x87BdCE72c06C21cd96219BD8521bDF1F42C78b5e)",
+      "hash": "0xec948245390d3a338d39768bc80c52d802c1702a3d7a4b0b52f80fe70c68fd05",
+      "block": 370,
+      "gasUsed": "96587"
+    },
+    {
+      "label": "admit signer DEMO_SIGNER_09 (dev account #28, 0x40Fc963A729c542424cD800349a7E4Ecc4896624)",
+      "hash": "0xb51c00c6495502fafdb307db1c479a9ea989648b54ddf5b8d0747f60dcc6b9ac",
+      "block": 371,
+      "gasUsed": "96575"
+    },
+    {
+      "label": "admit signer DEMO_SIGNER_10 (dev account #29, 0x9DCCe783B6464611f38631e6C851bf441907c710)",
+      "hash": "0x249133c9e0ce2e98dce76db910827df7d6d2dfc81e9d365dc962cdccba5fc1a9",
+      "block": 372,
+      "gasUsed": "96587"
+    },
+    {
+      "label": "admit signer DEMO_SIGNER_11 (dev account #30, 0x1BcB8e569EedAb4668e55145Cfeaf190902d3CF2)",
+      "hash": "0x67bb3df323a2c84b9c5948f16312219f4ef6ad7a2d398b74d8c5f3270010d6f0",
+      "block": 373,
+      "gasUsed": "96587"
+    },
+    {
+      "label": "admit signer DEMO_SIGNER_12 (dev account #31, 0x8263Fce86B1b78F95Ab4dae11907d8AF88f841e7)",
+      "hash": "0x2c87320a6f192530c925f3c2fcee46c7c72915faa5191eb063675842eb689e4e",
+      "block": 374,
+      "gasUsed": "96575"
+    },
+    {
+      "label": "admit signer DEMO_SIGNER_13 (dev account #32, 0xcF2d5b3cBb4D7bF04e3F7bFa8e27081B52191f91)",
+      "hash": "0x5a76975ec66e9c003d3b10e0eb5e273073ebe8383a7f581972e483791136b8f9",
+      "block": 375,
+      "gasUsed": "96587"
+    },
+    {
+      "label": "admit signer DEMO_SIGNER_14 (dev account #33, 0x86c53Eb85D0B7548fea5C4B4F82b4205C8f6Ac18)",
+      "hash": "0x65584f6614b15f3f3e75d40bf110894cd7f738fe1d44cfad0aee50ea083f79c6",
+      "block": 376,
+      "gasUsed": "96587"
+    },
+    {
+      "label": "admit signer DEMO_SIGNER_15 (dev account #34, 0x1aac82773CB722166D7dA0d5b0FA35B0307dD99D)",
+      "hash": "0xa22f778e5eda6175d445c1424e01576bb5e6254990460aec426cc2c785b38f7b",
+      "block": 377,
+      "gasUsed": "96575"
+    },
+    {
+      "label": "admit signer DEMO_SIGNER_16 (dev account #35, 0x2f4f06d218E426344CFE1A83D53dAd806994D325)",
+      "hash": "0x2f689ced9bee1ee75d08553087f0b6c7f9fb267bc0e758f16f801237bbc0142b",
+      "block": 378,
+      "gasUsed": "96587"
+    },
+    {
+      "label": "PoVGate.verify with 16 attestations",
+      "hash": "0x15f5b48ac24f7149d2a7b5496eb0ae5f299d73ecce7583d6021f0561cbcdcebd",
+      "block": 379,
+      "gasUsed": "1536864"
+    },
+    {
+      "label": "exportRecord 0xc04bcfa1…dcfdfa → mirror 0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9",
+      "hash": "0xd21bea4678ba4332282d33c10bb27b6fa3a4ee0134dab009c9384b6d251af995",
+      "block": 380,
+      "gasUsed": "252695"
+    },
+    {
+      "label": "exportAttestors (16 attestors, minGasLimit 5560000)",
+      "hash": "0xe3066aeafa1a9616b4261fd84f86973de7b9e0091e9fb186ad7b095693e32dac",
+      "block": 381,
+      "gasUsed": "232291"
+    }
+  ]
+}

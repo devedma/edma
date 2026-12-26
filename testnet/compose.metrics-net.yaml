@@ -1,0 +1,29 @@
+# OPT-IN override: attach the four OP Stack services to the shared operations network, so that
+# Prometheus (ops/monitoring), the public RPC replica (ops/rpc) and the keeper reach them by service
+# name (op-reth:9001, op-node:7300, op-batcher:7300, op-proposer:7300 for metrics; op-node:9545,
+# op-reth:8545 for RPC). The metrics servers themselves are enabled in compose.yaml; no metrics
+# port is published on the host.
+#
+# The network must exist first (ops/monitoring creates it, or: docker network create edma-ops).
+# Without this file the rehearsal needs no external network, so scripts/run-all.sh works as before.
+#
+#   docker compose -p edma-testnet-rehearsal --project-directory testnet \
+#     --env-file testnet/versions.env --env-file testnet/config/chain.env \
+#     -f testnet/compose.yaml -f testnet/compose.metrics-net.yaml up -d op-reth op-node op-batcher op-proposer
+#
+# (fork mode: add -f testnet/compose.fork.yaml before this file). EDMA_OPS_NETWORK names another
+# network (default edma-ops), as in ops/monitoring/compose.yaml.
+services:
+  op-reth:
+    networks: [default, edma-ops]
+  op-node:
+    networks: [default, edma-ops]
+  op-batcher:
+    networks: [default, edma-ops]
+  op-proposer:
+    networks: [default, edma-ops]
+
+networks:
+  edma-ops:
+    name: ${EDMA_OPS_NETWORK:-edma-ops}
+    external: true

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- EDMA testnet: keep the Mac awake while logged in. caffeinate -i prevents idle sleep, -s system
+     sleep while on AC power, -m disk idle sleep. The display may still sleep. Closing the lid still
+     sleeps the Mac (README, "Lid"). Installed only with: bin/launchagent.sh install --keep-awake -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.edma.testnet.keepawake</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/caffeinate</string>
+    <string>-i</string>
+    <string>-s</string>
+    <string>-m</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ProcessType</key>
+  <string>Background</string>
+</dict>
+</plist>

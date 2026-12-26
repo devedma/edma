@@ -1,0 +1,318 @@
+# EDMA public testnet (L2 chain 7410 on Sepolia) on the owner's MacBook — ONE Compose project.
+# Always run through bin/compose.sh (or bin/edma), which exports the pins and settings this file
+# interpolates and checks the secrets first. README.md is the runbook.
+#
+# What it composes (nothing is copied):
+#   testnet/compose.yaml       op-reth, op-node, op-batcher, op-proposer — and its `l1` service,
+#                              which compose/rollup.yaml turns into the L1 PROVIDER PROXY: every
+#                              `http://l1:8545` of the launch scripts, the rollup and the explorer
+#                              reaches the provider through it, and it counts the requests
+#   ops/rpc/nginx/edma         the public RPC edge's allow-list, limits and locations (rpc-edge)
+#   ops/explorer               Blockscout 9.0.2 + EDMA UI (compose.explorer.yaml, once configured)
+#   ops/monitoring             alert rules, blackbox modules, chain exporter, dashboards
+#   packages/contracts/script  the keeper and the relayer (mounted read-only, as their run.sh do)
+#
+# Network exposure: every published port is 127.0.0.1 only. The internet reaches the testnet only
+# through cloudflared's OUTBOUND tunnel (profile `tunnel`), which forwards three host names to
+# rpc-edge and the explorer edge. Nothing listens on a public interface.
+#
+# Profiles: (none) chain + RPC edge + monitoring core; tunnel | tunnel-stub; edma (keeper,
+# relayer, chain exporter: after the EDMA deployment); explorer; dashboards (Grafana); alerts
+# (Alertmanager); verifier (explorer's contract verifier, sessions only).
+name: edma-testnet
+
+include:
+  - path:
+      - ../compose.yaml
+      - ./compose/rollup.yaml
+    project_directory: ..
+    env_file:
+      - ../versions.env
+      - ../config/chain.env
+
+x-logging: &logging
+  logging:
+    driver: json-file
+    options: { max-size: "20m", max-file: "5" }
+
+services:
+  # ── public RPC edge: the allow-list of ops/rpc in front of the sequencer's op-reth ─────────
+  # No replica on a laptop (it would double op-reth and the L1 polling): reads and raw
+  # transactions go to the sequencer's op-reth through ops/rpc's allow-list, limits and njs.
+  # Port 8080: JSON-RPC + WebSocket (tunnel targets rpc-testnet and ws-testnet); 8081: status.
+  rpc-edge:
+    image: ${NGINX_IMAGE:?NGINX_IMAGE (config/versions.env)}
+    container_name: edma-tn-rpc-edge
+    restart: unless-stopped
+    <<: *logging
+    depends_on: [op-reth]
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    volumes:
+      - ${EDMA_MAC_DIR:?}/rpc-edge/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ${EDMA_MAC_DIR:?}/rpc-edge/upstreams.conf:/etc/nginx/mac/upstreams.conf:ro
+      - ${EDMA_REPO_DIR:?}/ops/rpc/nginx/edma:/etc/nginx/edma:ro
+      - ${EDMA_STATE_DIR:?}/public:/srv/status:ro
+    ports:
+      - "127.0.0.1:${RPC_EDGE_HOST_PORT:?}:8080"
+      - "127.0.0.1:${STATUS_HOST_PORT:?}:8081"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    deploy:
+      resources:
+        limits: { memory: "${EDMA_MEM_RPC_EDGE:?}" }
+
+  # ── Cloudflare tunnel (outbound only). The token is EDMA_HOME/tunnel.token (0600), mounted
+  # read-only and read with --token-file: it is not in the container's environment (so not in
+  # `docker inspect`), never interpolated, printed or written into the repository. The public host
+  # names and their targets are set in Cloudflare's dashboard (README, "Tunnel").
+  cloudflared:
+    profiles: [tunnel]
+    image: ${CLOUDFLARED_IMAGE:?CLOUDFLARED_IMAGE (config/versions.env)}
+    container_name: edma-tn-cloudflared
+    restart: unless-stopped
+    <<: *logging
+    depends_on: [rpc-edge]
+    command: ["tunnel", "--no-autoupdate", "--metrics", "0.0.0.0:2000", "run", "--token-file", "/run/edma/tunnel.token"]
+    volumes:
+      # bin/compose.sh refuses to start the profile `tunnel` unless this file is present and 0600
+      - ${EDMA_SECRETS_DIR:?}/tunnel.token:/run/edma/tunnel.token:ro
+    ports:
+      - "127.0.0.1:${TUNNEL_METRICS_HOST_PORT:?}:2000"
+    deploy:
+      resources:
+        limits: { memory: "${EDMA_MEM_CLOUDFLARED:?}" }
+
+  # Stand-in for cloudflared in tests (EDMA_TUNNEL=stub): answers /ready like cloudflared's
+  # metrics server and contacts nobody. Never used with a real token.
+  tunnel-stub:
+    profiles: [tunnel-stub]
+    image: ${NGINX_IMAGE:?}
+    container_name: edma-tn-tunnel-stub
+    restart: unless-stopped
+    <<: *logging
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    volumes:
+      - ${EDMA_MAC_DIR:?}/tunnel-stub/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "127.0.0.1:${TUNNEL_METRICS_HOST_PORT:?}:2000"
+    deploy:
+      resources:
+        limits: { memory: "${EDMA_MEM_TUNNEL_STUB:?}" }
+
+  # ── monitoring, sized for a laptop: Prometheus with ops/monitoring's rules, blackbox for the
+  # public URLs. Alertmanager and Grafana are opt-in profiles (README, "Memory budget").
+  prometheus:
+    image: ${PROMETHEUS_IMAGE:?}
+    container_name: edma-tn-prometheus
+    restart: unless-stopped
+    <<: *logging
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --storage.tsdb.retention.size=2GB
+      - --web.listen-address=0.0.0.0:9090
+    volumes:
+      # rendered by bin/render-config.sh (targets of this project, public URLs of host.env)
+      - ${EDMA_STATE_DIR:?}/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ${EDMA_REPO_DIR:?}/ops/monitoring/prometheus/rules:/etc/prometheus/rules:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:${PROMETHEUS_HOST_PORT:?}:9090"
+    deploy:
+      resources:
+        limits: { memory: "${EDMA_MEM_PROMETHEUS:?}" }
+
+  blackbox:
+    image: ${BLACKBOX_IMAGE:?}
+    container_name: edma-tn-blackbox
+    restart: unless-stopped
+    <<: *logging
+    command: ["--config.file=/etc/blackbox/blackbox.yml"]
+    volumes:
+      - ${EDMA_REPO_DIR:?}/ops/monitoring/blackbox/blackbox.yml:/etc/blackbox/blackbox.yml:ro
+    deploy:
+      resources:
+        limits: { memory: "${EDMA_MEM_BLACKBOX:?}" }
+
+  # EDMA's own exporter (head ages, balances, batches, contract state): the metrics the alert
+  # rules of ops/monitoring are written against. Built locally from its lockfile on the pinned
+  # node:22 base (ops/monitoring/chain-exporter/Dockerfile). Needs the EDMA deployment's files.
+  chain-exporter:
+    profiles: [edma]
+    build: ${EDMA_REPO_DIR:?}/ops/monitoring/chain-exporter
+    image: edma-chain-exporter:local
+    container_name: edma-tn-chain-exporter
+    restart: unless-stopped
+    <<: *logging
+    environment:
+      EDMA_EXPORTER_PORT: "9465"
+      EDMA_L1_RPC_URL: http://l1:8545          # the provider proxy: counted, no key here
+      EDMA_L2_RPC_URL: http://op-reth:8545
+      EDMA_ROLLUP_RPC_URL: http://op-node:9545
+      EDMA_DEPLOYMENT: /deployments/addresses.json
+      EDMA_BRIDGE_DEPLOYMENT: /deployments/bridge-addresses.json
+      EDMA_L1_DEPLOYMENT: /config/l1.json
+      EDMA_BATCHER_ADDRESS: ${BATCHER_ADDRESS:-}
+      EDMA_PROPOSER_ADDRESS: ${PROPOSER_ADDRESS:-}
+      EDMA_KEEPER_ADDRESS: ${KEEPER_ADDRESS:-}
+      EDMA_RELAYER_ADDRESS: ${RELAYER_ADDRESS:-}
+      EDMA_EXPORTER_POLL_SECONDS: ${EDMA_EXPORTER_POLL_SECONDS:?}
+    volumes:
+      - ${EDMA_RUN_DIR:?}/edma:/deployments:ro
+      - ${EDMA_RUN_DIR:?}/config:/config:ro
+    deploy:
+      resources:
+        limits: { memory: "${EDMA_MEM_CHAIN_EXPORTER:?}" }
+
+  # ── EDMA services (profile edma: started after the EDMA deployment, README step 8) ────────
+  # Revocation keeper, long-running (packages/contracts/script/keeper; its README is the reference).
+  keeper:
+    profiles: [edma]
+    image: ${NODE_IMAGE:?NODE_IMAGE (testnet/versions.env)}
+    container_name: edma-tn-keeper
+    restart: unless-stopped
+    <<: *logging
+    init: true
+    command: ["node", "/script/keeper/keeper.js"]
+    env_file:
+      - path: ${EDMA_SECRETS_DIR:?}/keeper.env   # EDMA_KEEPER_KEY
+        required: false
+    environment:
+      NODE_PATH: /deps/node_modules
+      EDMA_L1_RPC_URL: http://l1:8545
+      EDMA_L2_RPC_URL: http://op-reth:8545
+      EDMA_ADDRESSES: /deploy/addresses.json
+      EDMA_BRIDGE_ADDRESSES: /deploy/bridge-addresses.json
+      EDMA_KEEPER_STATE: /state/keeper-state.json
+      EDMA_KEEPER_HTTP_HOST: 0.0.0.0
+      EDMA_KEEPER_HTTP_PORT: "9464"
+      EDMA_KEEPER_SAFETY: safe
+      EDMA_KEEPER_REPORT_BURNS: "1"
+      EDMA_KEEPER_POLL_SECONDS: ${EDMA_KEEPER_POLL_SECONDS:?}
+      EDMA_KEEPER_MIN_L1_BALANCE_ETH: ${EDMA_KEEPER_MIN_L1_BALANCE_ETH:?}
+    volumes:
+      - edma-contracts-work:/deps:ro
+      - ${EDMA_REPO_DIR:?}/packages/contracts/script:/script:ro
+      - ${EDMA_RUN_DIR:?}/edma:/deploy:ro
+      - keeper-state:/state
+    ports:
+      - "127.0.0.1:${KEEPER_HOST_PORT:?}:9464"
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://127.0.0.1:9464/healthz', r => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    deploy:
+      resources:
+        limits: { memory: "${EDMA_MEM_KEEPER:?}" }
+
+  # L2→L1 relayer from a scheduler (script/relay README: "--all-pending --no-wait from a
+  # scheduler, hourly is plenty"): one pass, then sleep. All its state is on chain.
+  relayer:
+    profiles: [edma]
+    image: ${NODE_IMAGE:?}
+    container_name: edma-tn-relayer
+    restart: unless-stopped
+    <<: *logging
+    init: true
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        while :; do
+        node /script/relay/relay.js --all-pending --no-wait --sources "$${EDMA_RELAY_SOURCES}"
+        --deployment /deploy/addresses.json --bridge /deploy/bridge-addresses.json
+        --rollup-config /config/rollup.json;
+        echo "relay pass ended with exit code $$? (3 = something still waiting); next in $${EDMA_RELAY_INTERVAL_SECONDS} s";
+        sleep "$${EDMA_RELAY_INTERVAL_SECONDS}";
+        done
+    env_file:
+      - path: ${EDMA_SECRETS_DIR:?}/relayer.env  # EDMA_L1_RELAYER_KEY
+        required: false
+    environment:
+      NODE_PATH: /deps/node_modules
+      EDMA_L1_RPC_URL: http://l1:8545
+      EDMA_L2_RPC_URL: http://op-reth:8545
+      EDMA_RELAY_SOURCES: ${EDMA_RELAY_SOURCES:?}
+      EDMA_RELAY_INTERVAL_SECONDS: ${EDMA_RELAY_INTERVAL_SECONDS:?}
+    volumes:
+      - edma-contracts-work:/deps:ro
+      - ${EDMA_REPO_DIR:?}/packages/contracts/script:/script:ro
+      - ${EDMA_RUN_DIR:?}/edma:/deploy:ro
+      - ${EDMA_RUN_DIR:?}/config:/config:ro
+    deploy:
+      resources:
+        limits: { memory: "${EDMA_MEM_RELAYER:?}" }
+
+  # ── optional ─────────────────────────────────────────────────────────────────────────────
+  grafana:
+    profiles: [dashboards]
+    image: ${GRAFANA_IMAGE:?}
+    container_name: edma-tn-grafana
+    restart: unless-stopped
+    <<: *logging
+    env_file:
+      - path: ${EDMA_SECRETS_DIR:?}/grafana.env  # GF_SECURITY_ADMIN_PASSWORD (bin/secrets-init.sh)
+        required: false
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_SERVER_ROOT_URL: http://127.0.0.1:${GRAFANA_HOST_PORT:?}/
+    volumes:
+      # data source http://prometheus:9090 = this project's Prometheus (same service name)
+      - ${EDMA_REPO_DIR:?}/ops/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ${EDMA_REPO_DIR:?}/ops/monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:${GRAFANA_HOST_PORT:?}:3000"
+    deploy:
+      resources:
+        limits: { memory: "${EDMA_MEM_GRAFANA:?}" }
+
+  alertmanager:
+    profiles: [alerts]
+    image: ${ALERTMANAGER_IMAGE:?}
+    container_name: edma-tn-alertmanager
+    restart: unless-stopped
+    <<: *logging
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --cluster.listen-address=
+    volumes:
+      - ${EDMA_REPO_DIR:?}/ops/monitoring/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ${EDMA_REPO_DIR:?}/ops/monitoring/alertmanager/templates:/etc/alertmanager/templates:ro
+      # The two webhook URL files (ops/monitoring/alertmanager/secrets/README.md), owner-made.
+      - ${EDMA_SECRETS_DIR:?}/alertmanager:/etc/alertmanager/secrets:ro
+      - alertmanager-data:/alertmanager
+    ports:
+      - "127.0.0.1:${ALERTMANAGER_HOST_PORT:?}:9093"
+    deploy:
+      resources:
+        limits: { memory: "${EDMA_MEM_ALERTMANAGER:?}" }
+
+networks:
+  # Created by bin/compose.sh before the first `up`; external so that the explorer include, the
+  # rehearsal scripts (lib.sh: <project>_default) and one-off containers all join the same one.
+  default:
+    name: ${EDMA_DOCKER_NETWORK:?}
+    external: true
+
+volumes:
+  prometheus-data:
+  keeper-state:
+  grafana-data:
+  alertmanager-data:
+  # The repository's node_modules (devnet/devnet-reset.sh creates it; scripts/docker-hardhat.sh uses it).
+  edma-contracts-work:
+    external: true
