@@ -470,6 +470,7 @@ implementation, so its key moves.
 ```bash
 bash testnet/mac-host/test/validate.sh   # no Docker: static + functional guard tests + 50 mutations
 bash testnet/test/validate.sh            # the rehearsal's checks (38 mutations), unchanged by mode sepolia
+bash testnet/mac-host/test/launch-rehearsal.sh /new/empty/dir   # section 6 on a local L1, ~1.2 GB; then the same with --down
 bash ops/test.sh                         # ops/monitoring and ops/rpc
 ```
 
@@ -496,6 +497,19 @@ chain config (`EDMA_L1_CHAIN_CONFIG`):
 | autostart | `autostart.sh` run once: volume, Docker, data-folder and secrets checks passed, `up` idempotent |
 | preflight | `PREFLIGHT OK` (warnings: disk sleep 10 min on AC; uncommitted tree) |
 | owner-keygen | into a throw-away directory: key written 0600, only the address printed, refuses to overwrite. **Its first version printed the generated pair** (cast writes it to stderr when not on a terminal); fixed before any real use — that key was a test key, discarded |
+
+**Launch path without `keys.env` (29 Dec 2026, `test/launch-rehearsal.sh`, one run from start to end,
+60 minutes on a busy Mac).** Local anvil L1 (chain 7409), throw-away keys typed at the prompt as the owner will:
+
+| step | result |
+| --- | --- |
+| 01–04, `roles` | passed; 7-day and 3.5-day clocks read back from the contracts |
+| refusals | no dry run, a setting changed after the dry run, a key of another account, no `EDMA_ADMIN_SAFE_ADDRESS`: each stopped before sending |
+| `safe`, 05 | dry run, then `--send`; 12 contracts, ledger 12 checks, USDvf closed. Repeated dry run and `--send` of 05 deployed nothing twice |
+| 06 | two of three owners signed with plain L2 transactions; the Safe is admin and the deployer holds no admin role |
+
+Different from Sepolia: no real provider, fees or L1 finality; the owners on L1 were plain accounts; the
+admin delay was 120 s, not 2 days; the cost guard had limits relaxed for anvil. Step 07 was not run: it needs `keys.env`.
 
 **Outages (3 Dec 2026, same installation, launch settings):**
 
