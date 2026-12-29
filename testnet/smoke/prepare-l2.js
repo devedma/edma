@@ -31,6 +31,38 @@ async function depositArrival(c, me, sent) {
   return done;
 }
 
+/// Sign the deposit, record it, then send it. The record comes first and holds the signed
+/// transaction: whatever happens next, a later run can only send THIS one again (same nonce, same
+/// hash), so the money cannot be deposited twice.
+async function sendDeposit(c, me, signer, amount, before) {
+  const to = c.l1Addresses.L1StandardBridgeProxy;
+  const request = await signer.populateTransaction({ to, value: amount, gasLimit: await depositGasLimit(c, me, amount) });
+  const raw = await signer.signTransaction(request);
+  const sent = { l1Tx: ethers.keccak256(raw), nonce: request.nonce, raw, amountWei: amount.toString(), l2BalanceBefore: before.toString(), arrived: false };
+  writeJson(DEPOSIT, sent);
+  const receipt = await send(`send ${ethers.formatEther(amount)} ETH to L1StandardBridge ${to}`, c.l1.broadcastTransaction(raw));
+  return { sent, receipt };
+}
+
+/// The receipt of a deposit of an earlier run. An L1 that no longer knows the transaction gets it
+/// again. Returns null only when it can never be mined: its nonce is used in a FINALIZED block and
+/// there is still no receipt (the owner replaced it from a wallet).
+async function depositReceipt(c, me, sent) {
+  let receipt = null, told = false;
+  await waitFor("the deposit transaction on L1 (stuck? Send any transaction with the same nonce from the deployer's wallet; run this step again once that one is final)", async () => {
+    receipt = await c.l1.getTransactionReceipt(sent.l1Tx);
+    if (receipt) return true;
+    if ((await c.l1.getTransactionCount(me, "finalized")) > sent.nonce) { receipt = await c.l1.getTransactionReceipt(sent.l1Tx); return true; }
+    if (!(await c.l1.getTransaction(sent.l1Tx))) {
+      if (!told) console.log("     · the L1 does not know it (any more): sending the same signed transaction again");
+      told = true;
+      await c.l1.broadcastTransaction(sent.raw).catch((e) => console.log(`     · not taken: ${e.shortMessage || e.code}`));
+    }
+    return false;
+  }, { timeout: 1800, every: 5 });
+  return receipt;
+}
+
 async function main() {
   const c = await context();
   const deployerL1 = c.wallet("EDMA_DEPLOYER", c.l1);
@@ -45,16 +77,18 @@ async function main() {
   const pending = fs.existsSync(DEPOSIT) ? readJson(DEPOSIT) : null;
   if (pending && !pending.arrived) {
     console.log(`     · the deposit of an earlier run is on its way (L1 tx ${pending.l1Tx})`);
-    const r = await waitFor("the deposit transaction on L1", () => c.l1.getTransactionReceipt(pending.l1Tx), { timeout: 900, every: 5 });
-    if (r.status !== 1) { fs.unlinkSync(DEPOSIT); throw new Error(`the deposit ${pending.l1Tx} failed on L1: run this step again to send another`); }
+    if (process.env.EDMA_DRY_RUN) await c.l2.send("anvil_setBalance", [me, ethers.toQuantity(before + BigInt(pending.amountWei))]);
+    else {
+      const r = await depositReceipt(c, me, pending);
+      if (!r || r.status !== 1) {
+        fs.unlinkSync(DEPOSIT);
+        throw new Error(`the deposit ${pending.l1Tx} ${r ? "failed on L1" : "was replaced by another transaction and can never be mined"}: run this step again to send another`);
+      }
+    }
     out.deposit = await depositArrival(c, me, pending);
   } else if (before < amount / 5n) {
     // A plain ETH transfer from an EOA to the L1StandardBridge proxy bridges to the same address on L2.
-    const bridge = c.l1Addresses.L1StandardBridgeProxy;
-    const tx = await deployerL1.sendTransaction({ to: bridge, value: amount, gasLimit: await depositGasLimit(c, me, amount) });
-    const sent = { l1Tx: tx.hash, amountWei: amount.toString(), l2BalanceBefore: before.toString(), arrived: false };
-    writeJson(DEPOSIT, sent);
-    const r = await send(`send ${ethers.formatEther(amount)} ETH to L1StandardBridge ${bridge}`, Promise.resolve(tx));
+    const { sent, receipt: r } = await sendDeposit(c, me, deployerL1.signer, amount, before);
     // A dry run's L1 and L2 are two separate forks: nothing carries the deposit across.
     if (process.env.EDMA_DRY_RUN) await c.l2.send("anvil_setBalance", [me, ethers.toQuantity(before + amount)]);
     out.deposit = { ...(await depositArrival(c, me, sent)), l1Gas: r.gasUsed.toString() };

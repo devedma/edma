@@ -17,7 +17,6 @@ D="$RUN_DIR/dry-run/$(date -u +%Y%m%dT%H%M%SZ)-${script%.sh}"
 mkdir -p "$D/config" "$D/edma" "$D/roles"; chmod 700 "$D" "$D/roles"
 cp "$RUN_DIR/l1.env" "$D/"; cp "$RUN_DIR/config/l1.json" "$RUN_DIR/config/rollup.json" "$D/config/"
 cp "$RUN_DIR"/edma/*.json "$D/edma/" 2>/dev/null || true
-if [ -f "$D/edma/deposit.json" ] && [ "$(jq -r .arrived "$D/edma/deposit.json")" != true ]; then die "an L1→L2 deposit is on its way: finish that step first (--send)"; fi
 
 L1_PORT="${EDMA_DRY_L1_PORT:-28745}"; L2_PORT="${EDMA_DRY_L2_PORT:-29745}"
 cleanup() { docker rm -f "$PROJECT-dry-l1" "$PROJECT-dry-l2" >/dev/null 2>&1 || true; }

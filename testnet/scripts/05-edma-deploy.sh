@@ -78,7 +78,15 @@ step_end edma-prereq
 took "$T" "05a-edma-prereq"; T=$(t0)
 SAFE_ADDRESS="$(jq -r .safe "$RUN_DIR/edma/prereq.json")"
 
-code_at() { rpc "$1" eth_getCode "[\"$2\",\"latest\"]" | jq -r '.result // "0x"'; }
+# has_code <port> <address>: true or false as the chain says. No answer is not "no code": it stops.
+has_code() {
+  local code; code="$(rpc "$1" eth_getCode "[\"$2\",\"latest\"]" | jq -er '.result | select(type == "string" and startswith("0x"))')" \
+    || die "the chain on port $1 does not say whether $2 has code: nothing more was sent; run this step again"
+  [ "$code" != "0x" ]
+}
+# A recorded contract without code: another chain, or lost state. The launch never deploys over it.
+gone() { if launch_mode; then die "$1 is recorded in $RUN_DIR/edma but has no code on the chain: nothing was sent. Is this the run directory of this chain (README, \"Restore\")?"; fi; }
+recorded() { jq -r "$1 // empty" "$RUN_DIR/edma/$2" 2>/dev/null || true; }
 # The L1 EDM is deployed here, not by script/bridge: the launch's test EDM, or the stand-in on a
 # public chain id (fork mode), which script/bridge refuses there.
 own_l1_edm() { # <contract of src/bridge/test>: only that file is compiled (seconds, not minutes)
@@ -88,8 +96,17 @@ own_l1_edm() { # <contract of src/bridge/test>: only that file is compiled (seco
 }
 say "5b. EDM: the L1 EDM, then L2EDM + L1EDMBurnLedger (script/bridge/deploy-edm.js)"
 step_begin edma-edm
-L2_EDM="$(jq -r '.edm.l2Edm.address // empty' "$RUN_DIR/edma/bridge-addresses.json" 2>/dev/null || true)"
-if [ -n "$L2_EDM" ] && [ "$(code_at "$L2_HOST_PORT" "$L2_EDM")" != "0x" ] && [ "$(code_at "$L1_HOST_PORT" "$(jq -r .edm.ledger.address "$RUN_DIR/edma/bridge-addresses.json")")" != "0x" ]; then
+L2_EDM="$(recorded .edm.l2Edm.address bridge-addresses.json)"; LEDGER="$(recorded .edm.ledger.address bridge-addresses.json)"
+have_edm=0
+if [ -n "$L2_EDM" ] && [ -n "$LEDGER" ]; then
+  if ! has_code "$L2_HOST_PORT" "$L2_EDM"; then gone "L2EDM $L2_EDM"; elif ! has_code "$L1_HOST_PORT" "$LEDGER"; then gone "the burn ledger $LEDGER"; else have_edm=1; fi
+fi
+# BurnReserve keeps the EDM of its constructor: a second pair would never be the one in use.
+USED_EDM="$(recorded .burn.edm addresses.json)"
+if launch_mode && [ -n "$USED_EDM" ] && [ "$have_edm" = 0 ]; then
+  die "the EDMA contracts are deployed with L2EDM $USED_EDM, but $RUN_DIR/edma/bridge-addresses.json does not name it: restore that file from the backup; nothing was sent"
+fi
+if [ "$have_edm" = 1 ]; then
   echo "   · L2EDM already deployed: $L2_EDM"
 else
   clean_env
@@ -133,11 +150,12 @@ export OPERATOR_ADDRESS="$EDMA_OPERATOR_ADDRESS"     # not the deployer (rail)
 export REDEEMER_ADDRESS="$EDMA_REDEEMER_ADDRESS"     # not the deployer (rail)
 export EDM_ADDRESS="$L2_EDM"
 export BURN_MIN_EDM_PER_EDSD="$EDMA_BURN_MIN_EDM_PER_EDSD"
-if [ -f "$RUN_DIR/edma/addresses.json" ] && [ "$(jq -r .chainId "$RUN_DIR/edma/addresses.json")" = "$L2_CHAIN_ID" ] &&
-   [ "$(code_at "$L2_HOST_PORT" "$(jq -r .contracts.PoVGate "$RUN_DIR/edma/addresses.json")")" != "0x" ]; then
+GATE=""; if [ "$(recorded .chainId addresses.json)" = "$L2_CHAIN_ID" ]; then GATE="$(recorded .contracts.PoVGate addresses.json)"; fi
+if [ -n "$GATE" ] && ! has_code "$L2_HOST_PORT" "$GATE"; then gone "PoVGate $GATE"; GATE=""; fi
+if [ -n "$GATE" ]; then
   echo "   · already deployed on this chain (.run/edma/addresses.json): not deployed again"
 else
-  run_hh deploy script/Deploy.s.js
+  run_hh deploy script/Deploy.s.js --artifacts   # the ABIs explain the calls on the signing sheet (smoke/safe-sheet.js)
   grep -E "^\[|REFUSED|FAILED|✗|Deployment complete|final admin|admin delay|EDM token|L1 mirror|renounce|retire" "$RUN_DIR/edma/deploy.log" | cut -c1-220 | tail -30
 fi
 step_end edma-deploy

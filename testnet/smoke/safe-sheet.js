@@ -12,6 +12,21 @@ const fs = require("fs");
 const { ethers, context, SAFE, SAFE_ABI, SAFE_TX_TYPES, safeTransaction, execArgs, readJson, writeJson, txbuilder, waitFor, L2_CHAIN_ID } = require("./lib");
 
 const lower = (a) => a.toLowerCase();
+/// Each call of the batch in words, from the ABIs that step 05 kept (run/edma/artifacts) and the
+/// names of addresses.json; what they do not explain is said to be unknown.
+function explain(calls) {
+  let abis = {}, names = {};
+  try {
+    const { loadAbis } = require("/contracts/script/ops/lib/core.js");
+    abis = loadAbis({ abiDir: "/run/edma/artifacts" });
+    names = Object.fromEntries(Object.entries(readJson("/run/edma/addresses.json").contracts).map(([n, a]) => [lower(a), n === "EDM" ? "L2EDM" : n]));
+  } catch (e) { console.error(`     ! the calls are shown undecoded: ${e.message}`); }
+  const { decodeSafeBatch } = require("/contracts/script/ops/lib/calls.js");
+  return calls.map((c) => {
+    try { const [d] = decodeSafeBatch({ transactions: [c] }, abis, names); return `${d.contract} ${d.to}  ${d.fn}(${d.args.map((a) => JSON.stringify(a)).join(", ")})`; }
+    catch (_) { return `NOT KNOWN ${c.to}  data ${c.data}  — do not sign before you know what it does`; }
+  });
+}
 /// Safe's signature of an owner who approved on-chain or is the sender: r = owner, s = 0, v = 1;
 /// ordered by owner address.
 const preApproved = (owners) => ethers.concat([...owners].sort((a, b) => (lower(a) < lower(b) ? -1 : 1))
@@ -42,12 +57,13 @@ async function sheetOf(c, file, safeAddr) {
     ...waiting.slice(0, Math.max(0, missing - 1)).map((o) => step(o, "approveHash", "approveHash", [hash])),
     step(executor, "execTransaction", "execTransaction", execArgs(tx, preApproved(taking))),
   ];
-  return { batch: file, checksum, safe: safeAddr, chainId: L2_CHAIN_ID, nonce: nonce.toString(), safeTxHash: hash, threshold, owners, approved, calls, transactions };
+  return { batch: file, checksum, safe: safeAddr, chainId: L2_CHAIN_ID, nonce: nonce.toString(), safeTxHash: hash, threshold, owners, approved, calls, explained: explain(calls), transactions };
 }
 
 function print(s) {
   console.log(`   Safe ${s.safe}, chain ${s.chainId}, nonce ${s.nonce}, ${s.threshold}-of-${s.owners.length}; safeTxHash ${s.safeTxHash}`);
   console.log(`   ${s.calls.length} call(s) of ${s.batch.replace("/run/", "run/")}, already approved by: ${s.approved.join(", ") || "nobody"}`);
+  s.explained.forEach((x, i) => console.log(`      ${i + 1}) ${x}`));
   s.transactions.forEach((t, i) => {
     console.log(`\n   ${i + 1}. ${t.what}: FROM the wallet ${t.from} on chain ${t.chainId}\n      to     ${t.to}\n      value  0\n      data   ${t.data}`);
   });
