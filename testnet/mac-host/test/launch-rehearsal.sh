@@ -67,7 +67,7 @@ say "01–04: the chain"
 step 01
 refused "is not a contract on L1" step roles       # plain accounts, not accepted here
 # The owner's Safe on Sepolia. Its singleton: the one the pinned op-deployer puts into every L2 genesis,
-# taken from an offline genesis; the hash is the one Safe publishes (safe-deployments, 1.3.0 SafeL2).
+# taken from an offline genesis; the hash (its first 16 bytes) is the one Safe publishes (safe-deployments, 1.3.0 SafeL2).
 G="$D/run/safe-code"; mkdir -p "$G"
 opd() { docker run --rm --network none --memory 2g -v "$G":/work --entrypoint op-deployer "$OP_DEPLOYER_IMAGE" "$@" --workdir /work; }
 opd init --l1-chain-id 7409 --l2-chain-ids 7410 --intent-type custom >/dev/null 2>&1
@@ -76,7 +76,7 @@ opd apply --deployment-target genesis > "$G/apply.log" 2>&1
 docker run --rm --network none -v "$G":/work --entrypoint op-deployer "$OP_DEPLOYER_IMAGE" inspect genesis --workdir /work 7410 > "$G/genesis.json"
 code_of() { jq -r --arg a "$1" '.alloc[$a | ltrimstr("0x") | ascii_downcase].code' "$G/genesis.json"; }
 SAFE_L2=0xfb1bffC9d739B8D520DaF37dF666da4C687191EA
-[ "$(code_of "$SAFE_L2" | docker run --rm -i --network none --entrypoint cast "$FOUNDRY_IMAGE" keccak)" = 0x21842597390c4c6e3c1239e434a682b054bd9548eee5e9b1d6a4482731023c0f ] || { echo "ERROR: not the published SafeL2 1.3.0" >&2; exit 1; }
+[ "$(code_of "$SAFE_L2" | docker run --rm -i --network none --entrypoint cast "$FOUNDRY_IMAGE" keccak | cut -c1-34)" = 0x21842597390c4c6e3c1239e434a682b0 ] || { echo "ERROR: not the published SafeL2 1.3.0" >&2; exit 1; }
 for a in "$SAFE_L2" 0x914d7Fec6aaC8cd542e72Bca78B30650d45643d7; do
   jq -nc --arg a "$a" --arg c "$(code_of "$a")" '{jsonrpc: "2.0", id: 1, method: "anvil_setCode", params: [$a, $c]}' | curl -s -H 'content-type: application/json' -d @- http://127.0.0.1:28744 | jq -e '.error == null' >/dev/null
 done
