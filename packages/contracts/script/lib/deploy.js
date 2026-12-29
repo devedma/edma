@@ -308,7 +308,8 @@ function optionsFromEnv(hre, env = process.env) {
       }
       key = accounts[0];
     }
-    const provider = new ethers.JsonRpcProvider(env.EDMA_L1_RPC_URL);
+    // No answer cache: script/bridge/lib.js, same reason.
+    const provider = new ethers.JsonRpcProvider(env.EDMA_L1_RPC_URL, undefined, { cacheTimeout: -1 });
     options.l1 = {
       signer: new ethers.Wallet(key, provider),
       messenger: addressOption(env.EDMA_L1_MESSENGER, "EDMA_L1_MESSENGER"),

@@ -81,8 +81,8 @@ SAFE_ADDRESS="$(jq -r .safe "$RUN_DIR/edma/prereq.json")"
 code_at() { rpc "$1" eth_getCode "[\"$2\",\"latest\"]" | jq -r '.result // "0x"'; }
 # The L1 EDM is deployed here, not by script/bridge: the launch's test EDM, or the stand-in on a
 # public chain id (fork mode), which script/bridge refuses there.
-own_l1_edm() {
-  "$HH" --only "src" --out "$RUN_DIR/hh" --artifacts -- compile > "$RUN_DIR/edma/compile.log" 2>&1 || die "compile failed (.run/edma/compile.log)"
+own_l1_edm() { # <contract of src/bridge/test>: only that file is compiled (seconds, not minutes)
+  "$HH" --only "src/bridge/test/$1.sol" --out "$RUN_DIR/hh" --artifacts -- compile > "$RUN_DIR/edma/compile.log" 2>&1 || die "compile failed (.run/edma/compile.log)"
   node_net -- smoke/l1-edm.js
   export L1_EDM_ADDRESS; L1_EDM_ADDRESS="$(jq -r .address "$RUN_DIR/edma/l1-edm.json")"
 }
@@ -98,12 +98,12 @@ else
   if launch_mode; then export L2_EDM_NAME="${EDMA_LAUNCH_L2_EDM_NAME:?}" L2_EDM_SYMBOL="${EDMA_LAUNCH_L2_EDM_SYMBOL:?}"; fi
   export EDMA_L1_DEPLOYER_KEY="$DEPLOYER_PRIVATE_KEY" BRIDGE_L2_DEPLOYER_KEY="$DEPLOYER_PRIVATE_KEY"
   case "$(launch_mode && echo launch || echo "$L1_CHAIN_ID")" in
-    launch) own_l1_edm; run_hh deploy-edm script/bridge/deploy-edm.js ;;
+    launch) own_l1_edm SepoliaTestEDM; run_hh deploy-edm script/bridge/deploy-edm.js ;;
     1|11155111|17000|560048)
       # Fork mode: the L1 has a public chain id, so script/bridge refuses a stand-in there even
       # with ALLOW_STANDIN_L1_EDM=1 (as it must on the real Sepolia). The rehearsal deploys the
       # same contract itself (smoke/l1-edm.js) and hands it over as L1_EDM_ADDRESS.
-      own_l1_edm
+      own_l1_edm StandInL1EDM
       run_hh deploy-edm script/bridge/deploy-edm.js
       ;;
     *)

@@ -19,7 +19,7 @@ const OUT = "/run/edma/l1-edm.json";
 
 async function main() {
   const c = await context();
-  if (!fs.existsSync(ARTIFACT)) throw new Error(`no artifact ${ARTIFACT}: run scripts/docker-hardhat.sh --only src --out .run/hh --artifacts -- compile`);
+  if (!fs.existsSync(ARTIFACT)) throw new Error(`no artifact ${ARTIFACT}: run scripts/docker-hardhat.sh --only src/bridge/test/${NAME}.sol --out .run/hh --artifacts -- compile`);
   const a = readJson(ARTIFACT);
   const holder = c.address(LAUNCH ? "L1_PROXY_ADMIN_OWNER" : "EDMA_DEPLOYER");
   const supply = ethers.parseUnits("500000000", 18);

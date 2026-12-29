@@ -464,7 +464,8 @@ async function optionsFromEnv(hre, env = process.env) {
     if (env.L1_EDM_ADDRESS) throw new Error("ALLOW_STANDIN_L1_EDM=1 and L1_EDM_ADDRESS exclude each other: the stand-in is deployed only when no L1 EDM is given");
     allowStandInL1Edm = true;
   }
-  const l1Provider = new ethers.JsonRpcProvider(env.EDMA_L1_RPC_URL);
+  // No answer cache (250 ms by default): a nonce read again within it is stale once a transaction is mined.
+  const l1Provider = new ethers.JsonRpcProvider(env.EDMA_L1_RPC_URL, undefined, { cacheTimeout: -1 });
   const l2Provider = ethers.provider;
   const [l1ChainId, l2ChainId] = [Number((await l1Provider.getNetwork()).chainId), Number((await l2Provider.getNetwork()).chainId)];
   const local = isLocalPair(l1ChainId, l2ChainId);

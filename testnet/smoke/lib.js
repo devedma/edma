@@ -12,7 +12,8 @@ const L2_CHAIN_ID = Number(process.env.L2_CHAIN_ID || 7410);
 
 // A static network avoids a chain-id lookup before every call; polling fits 2-3 s blocks.
 const provider = (url, chainId) => {
-  const p = new ethers.JsonRpcProvider(url, chainId, { staticNetwork: true, batchMaxCount: 1 });
+  // No answer cache (250 ms by default): on the forks of a dry run a transaction is mined within it.
+  const p = new ethers.JsonRpcProvider(url, chainId, { staticNetwork: true, batchMaxCount: 1, cacheTimeout: -1 });
   p.pollingInterval = 500;
   return p;
 };
