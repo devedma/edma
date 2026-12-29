@@ -333,6 +333,9 @@ STUB
   : > "$t/volumes"
   # a chain that is deployed already
   echo '{}' > "$L/run/config/rollup.json"; : > "$t/docker.args"; says "$(step02 02-bootstrap.sh)" "deployed already" && ! grep -q "bootstrap" "$t/docker.args" && ok "refused: step 02 after step 03" || no "step 02 runs again under a deployed chain"
+  rm "$L/run/config/rollup.json"; mkdir -p "$L/run/deployer"; echo '{"create2Salt":"0x1"}' > "$L/run/deployer/state.json"; echo x > "$L/run/apply.log"; echo '{}' > "$L/run/implementations.json"
+  says "$(step02 03-apply.sh)" "an earlier apply did not finish" && [ ! -e "$L/run/deployer/state.json" ] && ls "$L"/run/deployer/state.unfinished-*.json >/dev/null 2>&1 && ok "step 03 after a cut-off apply starts with a new salt" || no "step 03 repeats a cut-off apply with the same salt"
+  rm "$L"/run/deployer/state.*
   # step 05: an L1 or L2 that does not answer
   step05() { ( export EDMA_SECRETS_DIR="$L" EDMA_RUN_DIR="$L/run" EDMA_COMPOSE_PROJECT=edma-testnet EDMA_LAUNCH_L2_EDM_NAME=n EDMA_LAUNCH_L2_EDM_SYMBOL=s PATH="$t/dstub:$PATH"
       bash -c '. "$0/scripts/lib.sh"; launch_fingerprint > "$RUN_DIR/edma/dry-run-05-edma-deploy.sh.ok"' "$testnet"
@@ -458,6 +461,7 @@ if [ "${1:-}" != "--no-selftest" ]; then
   mutate "a second EDM pair"                    "sed -i.bak -E 's/^if launch_mode && \[ -n \"\\\$USED_EDM\" \]/if false/' ../scripts/05-edma-deploy.sh"
   mutate "steps without the record of 01"       "sed -i.bak -E 's/^if \[ \"\\\$step\" != 01 \]; then/if false; then/' bin/launch-step.sh"
   mutate "step 02 under a deployed chain"       "sed -i.bak -E '/this chain is deployed already/d' ../scripts/02-bootstrap.sh"
+  mutate "a cut-off apply repeated"              "sed -i.bak -E '/^  mv .*state.json/d' ../scripts/03-apply.sh"
   mutate "a weak admin accepted"                "sed -i.bak -E '/EDMA_ACCEPT_WEAK_ADMIN:-0/d' bin/launch-step.sh"
   mutate "changed settings not confirmed"       "sed -i.bak -E '/not confirmed; nothing was sent/d' bin/launch-step.sh"
   mutate "the chain not read back"              "sed -i.bak -E '/^  chain_check/d' ../scripts/04-up.sh"

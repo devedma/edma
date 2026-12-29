@@ -44,8 +44,10 @@ EDMA_SECRETS_DIR="$D/test-keys" EDMA_RUN_DIR="$D/test-keys/run" bash "$TESTNET/s
 for f in sequencer batcher proposer; do install -m 600 "$D/test-keys/$f.env" "$D/$f.env"; done
 install -m 600 "$D/test-keys/jwt.hex" "$D/jwt.hex"
 printf 'L1_RPC_URL=http://host.docker.internal:28744\nL1_BEACON_URL=http://host.docker.internal:28751\n' > "$D/l1.env"
-cp "$D/test-keys/roles.env" "$D/roles.env"
-chmod 600 "$D/l1.env" "$D/roles.env"
+printf 'EDMA_L1_RELAYER_KEY=%s\n' "$(key RELAYER)" > "$D/relayer.env"; printf 'EDMA_KEEPER_KEY=%s\n' "$(key KEEPER)" > "$D/keeper.env"
+# roles.env as the owner makes it: the template, its zero addresses replaced, its optional lines left.
+awk -F= 'NR == FNR { a[$1] = $2; next } /^[A-Z0-9_]+_ADDRESS=/ { $0 = $1 "=" a[$1] } { print }' "$D/test-keys/roles.env" "$TESTNET/.env.example" > "$D/roles.env"
+chmod 600 "$D"/*.env
 
 # (The cost guard estimates a creation of 40,000 bytes, which Sepolia allows since Amsterdam.)
 docker run -d --name "$P-l1" --memory 768m -p 127.0.0.1:28744:8545 --entrypoint anvil "$FOUNDRY_IMAGE" --host 0.0.0.0 --chain-id 7409 --block-time 3 \
@@ -62,7 +64,22 @@ fund EDMA_DEPLOYER 0x6f05b59d3b20000              # 0.5 ETH, the owner's budget 
 
 say "01–04: the chain"
 step 01; step roles
-typed L1_DEPLOYER 02; typed L1_DEPLOYER 03; step 04
+docker volume create "${P}_safedb" >/dev/null             # as an earlier installation would leave it
+refused "${P}_safedb" typed L1_DEPLOYER 02
+docker volume rm "${P}_safedb" >/dev/null
+# The ceiling is crossed on purpose: the watchdog must stop op-deployer, and the next run resume.
+( export EDMA_LAUNCH_MAX_ETH=0.3 EDMA_LAUNCH_GAS=1000000; refused "the spend watchdog stopped op-deployer" typed L1_DEPLOYER 02 )
+[ -z "$(docker ps -q --filter "label=edma.op-deployer=$P")" ] || { echo "ERROR: op-deployer still runs after the watchdog's stop" >&2; exit 1; }
+typed L1_DEPLOYER 02
+# 03 cut off at its worst moment, the transaction mined and nothing written down yet: run again, it must recover.
+l1_nonce() { curl -s -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"eth_getTransactionCount","params":["'"$(sed -n 's/^L1_DEPLOYER_ADDRESS=//p' "$D/roles.env")"'","latest"]}' http://127.0.0.1:28744 | jq -r .result; }
+before="$(l1_nonce)"
+( for i in $(seq 1500); do [ "$(l1_nonce)" = "$before" ] || break; sleep 0.2; done; docker kill "$(docker ps -q --filter "label=edma.op-deployer=$P")" >/dev/null ) &
+if typed L1_DEPLOYER 03 > "$D/cut-off.log" 2>&1; then echo "ERROR: step 03 was not cut off" >&2; exit 1; fi; wait
+[ "$(l1_nonce)" != "$before" ] || { echo "ERROR: step 03 failed before its transaction: $(tail -3 "$D/cut-off.log")" >&2; exit 1; }
+echo "   ✓ step 03 cut off after its transaction was mined"
+typed L1_DEPLOYER 03; ls "$D"/run/deployer/state.unfinished-*.json; refused "deployed already" typed L1_DEPLOYER 02
+step 04; step 04                                   # again: on its own volumes
 
 say "The owner's Safe on L2"
 refused "no successful dry run" typed EDMA_DEPLOYER safe --send

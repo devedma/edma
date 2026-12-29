@@ -2,8 +2,8 @@
 
 The public testnet (**L2 chain id 7410, settling to Sepolia**) runs from a Mac of the owner (Apple
 Silicon, 16 GB RAM or more) in Docker Desktop, Docker memory **12 GB**, Docker starting at login.
-Decided on 29 Dec 2026: a **new Mac** (section 2). Everything below was proved on the first one, a
-MacBook Pro M1 with Docker's disk image on an external SSD, "Vio HDD". Traffic
+Which Mac is not decided: section 2 covers both the Mac this was proved on (a MacBook Pro M1, 16 GB,
+Docker's disk image on an external SSD, "Vio HDD") and another one. Traffic
 is very low: the testnet shows the system works and lets a marketplace application send live test
 transactions. The public reaches it through a **Cloudflare Tunnel** on `edmascan.com`:
 
@@ -67,20 +67,35 @@ never stopped or wiped from there).
 
 ## 2. Prerequisites
 
-**A new Mac.** The kit comes from the public repository; four things do not. In this order:
+**On either Mac** the testnet runs from its own clone (row 2). The Mac of the rehearsals has rows 1, 4
+and 5 already, needs no line for row 3 while Docker's data stays on "Vio HDD", and must first get rid
+of the **volumes of an earlier test** (below). **Another Mac** gets the kit from the public repository;
+four things are not in it. In this order:
 
 | # | what | how |
 | --- | --- | --- |
 | 1 | Docker Desktop (Settings → General, Resources) | **Memory 12 GB**, **disk usage limit ≥ 200 GB**, **Start at sign-in** on; Docker Compose ≥ 2.24.4 (`include`, `!override`). Disk image location: leave the default (internal disk), or a folder on an external APFS SSD |
-| 2 | **the kit** | `git clone https://github.com/devedma/edma.git ~/edma-testnet-host` — a plain clone, no account needed. All commands of this file run from there |
+| 2 | **the kit** | `git clone https://github.com/devedma/edma.git ~/edma-testnet-host`, then `git -C ~/edma-testnet-host checkout testnet/launch-sepolia` (after the merge into `main`: `checkout main`). `git -C ~/edma-testnet-host rev-parse HEAD` must print the commit you were told to launch, and `git -C ~/edma-testnet-host status --short` nothing. No account needed. All commands of this file run from there |
 | 3 | where Docker's data is | internal disk: the line `EDMA_EXTERNAL_VOLUME=none` in `~/.edma-testnet/host.local.env` (after O1 of section 3). External SSD: `EDMA_EXTERNAL_VOLUME=/Volumes/<name>`. Without a line the kit expects the first Mac's "Vio HDD". The preflight and the health check measure the free space of that disk (≥ 50 GB); the autostart refuses when Docker's data folder is elsewhere |
-| 4 | Docker volume `edma-contracts-work` (`node_modules`: compiles and deploys the contracts, runs keeper and relayer) | old Mac: `bin/deps-volume.sh pack ~/edma-deps.tgz`; copy the file (AirDrop, USB); new Mac: `bin/deps-volume.sh unpack ~/edma-deps.tgz`. Without the old Mac: `bin/deps-volume.sh install`. Both end with `check`: the OpenZeppelin, Hardhat and ethers versions the contracts were tested with |
+| 4 | Docker volume `edma-contracts-work` (`node_modules`: compiles and deploys the contracts, runs keeper and relayer) | old Mac: `bin/deps-volume.sh pack ~/edma-deps.tgz`; copy the file (AirDrop, USB); new Mac: `bin/deps-volume.sh unpack ~/edma-deps.tgz`. Both print the SHA-256 of the file: **it must be the same**. Without the old Mac: `bin/deps-volume.sh install`. Both end with `check`: the OpenZeppelin, Hardhat and ethers versions the contracts were tested with. Interrupted? The half-filled volume is refused the next time: `docker volume rm edma-contracts-work` (only on the Mac where you were unpacking), then again |
 | 5 | Docker image `edma-explorer:local` (the explorer's UI; its repository is private) | old Mac: `docker save edma-explorer:local -o ~/edma-explorer.tar`; copy; new Mac: `docker load -i ~/edma-explorer.tar`. Or build it from a clone of `edma-explorer`: `frontend/scripts/docker.sh build-image --tag edma-explorer:local` |
 
 Made on the spot, nothing to copy: `edma-chain-exporter:local` (built by `bin/edma up`), all other
 images (pulled by digest), the Solidity compiler (downloaded by Hardhat into the volume
 `edma-hardhat-cache` at the first compile), the Docker network. **Do not copy** `~/.edma-testnet`
 or test keys from another Mac: the keys are made on the Mac that runs the testnet (section 3).
+
+**Volumes of an earlier test.** Docker volumes named `edma-testnet_…` are the chain, explorer and
+keeper data of an earlier installation. Steps 02 and 04 refuse to start while one exists that this
+launch did not make, and name it: op-reth would go on with the old chain. Only the Mac of the
+rehearsals has them (made on 3 Dec 2026, a throw-away test chain). Look, then remove exactly the
+names the step printed; **this deletes their data for good**, so never do it once the testnet is live:
+
+```bash
+docker volume ls -q | grep '^edma-testnet_'
+docker volume rm edma-testnet_reth_data edma-testnet_safedb edma-testnet_db-data edma-testnet_backend-dets \
+  edma-testnet_acme-state edma-testnet_keeper-state edma-testnet_prometheus-data edma-testnet_deployer_cache
+```
 
 - `bash`, `jq` (`/usr/bin/jq`), `curl`, `git` (Command Line Tools) — **nothing else runs on the
   host**: no Go, Node, Foundry or downloaded binary; never remove a quarantine attribute.
@@ -100,10 +115,10 @@ Agents never see a key, a provider URL with its key, or the tunnel token. They r
 | --- | --- | --- | --- |
 | O1 | Create `EDMA_HOME` | `bash testnet/mac-host/bin/secrets-init.sh --templates` (0700 dir, generated `jwt.hex`, `explorer.env`, `grafana.env`; templates to fill) | — |
 | O2 | **Generate the operational keys** on this Mac | `bash testnet/mac-host/bin/owner-keygen.sh sequencer` — and `batcher`, `proposer`, `relayer`, `keeper`. Each key goes straight into its 0600 file (made by `cast wallet new` in the pinned Foundry image, `--network none`); only the address is printed and appended to `roles.env`. The challenger key is not used by any running service: generate it elsewhere, keep it offline, put only its address in `roles.env` | the five addresses |
-| O3 | The **accounts kept in wallets**: two deployers and the roles of 3.1 | new accounts in the owner's wallet app. The keys of the two deployers are typed at a silent prompt when a step asks for them; no file ever holds them | their addresses |
+| O3 | The **accounts kept in wallets**: two deployers and the roles of 3.1 | new accounts in the owner's wallet app. The keys of the two deployers are typed (pasted) at a silent prompt when a step asks for them. The kit writes them to no file and no command line, but while a step runs they are in the environment of its containers, which Docker keeps in its own data until the container is removed (at the end of each command). So: **new accounts, used for nothing else, never again after the launch**; clear the clipboard after pasting (`pbcopy < /dev/null`); after 05 send what is left on them back to your own wallet | their addresses |
 | O4 | **Safes** (3.2): one on Sepolia before the launch, one on L2 between steps 04 and 05 | Sepolia: [app.safe.global](https://app.safe.global), network Sepolia. L2: `bin/launch-step.sh safe`, no app needed | the two Safe addresses |
 | O5 | **L1 provider account** (plan D11/H3): Sepolia execution RPC **and** beacon API, with `eth_estimateGas` above 60 M gas (testnet README 6.9) and `/eth/v1/beacon/blobs` | write `EDMA_HOME/l1.env` from `secrets.example/l1.env.example` (path-style URLs, key in the path; `chmod 600`) | provider name, plan limits |
-| O6 | **Cloudflare**: account, move `edmascan.com`'s DNS to Cloudflare (bought 3 Dec 2026; DNS not yet there), create a Zero Trust **tunnel** (Networks → Tunnels → Create, connector "Docker"), add the public hostnames of section 9 | put the token (the long string after `--token`) alone in `EDMA_HOME/tunnel.token`, `chmod 600` | tunnel name, the hostnames |
+| O6 | **Cloudflare** — `tunnel.token` is needed from **step 01** on (nothing starts without it; to begin before the tunnel exists: `EDMA_TUNNEL=off` in `host.local.env`, removed later): account, move `edmascan.com`'s DNS to Cloudflare (bought 3 Dec 2026; DNS not yet there), create a Zero Trust **tunnel** (Networks → Tunnels → Create, connector "Docker"), add the public hostnames of section 9 | put the token (the long string after `--token`) alone in `EDMA_HOME/tunnel.token`, `chmod 600` | tunnel name, the hostnames |
 | O7 | **Sepolia ETH**: 7.5 ETH as in 3.3 | from the owner's funded wallet to the addresses of `roles.env` | funding tx hashes |
 | O8 | **Sign**: the hand-over (step 06), later attestor admissions (H16) and USDvf participants (D-30) | L2 transactions from the owners' wallets, printed by `bin/launch-step.sh 06` / `sheet` (3.4) | executed tx hashes |
 | O9 | System settings: power (section 7), LaunchAgents (`bin/launchagent.sh --install`), Time Machine exclusion | the commands the preflight and `bin/launchagent.sh` print | — |
@@ -112,12 +127,15 @@ Agents never see a key, a provider URL with its key, or the tunnel token. They r
 
 `bin/launch-step.sh roles` checks the file against Sepolia before anything is deployed: nothing
 missing or zero, the working keys all different, no Safe of Sepolia in a role used on L2, the right
-L2 ProxyAdmin owner. Most of these addresses are written into contracts and cannot be corrected later.
+L2 ProxyAdmin owner, and each of the five key files really the key of its address (computed in a
+container without network). **Most of these addresses are written into contracts and cannot be
+corrected later.** What no script can check: that an address is one *you* hold the key of. Before 02
+send a small amount to each wallet account and see it arrive in that wallet.
 
 | line in `roles.env` | what to put there | what it can do |
 | --- | --- | --- |
 | `SEQUENCER_`, `BATCHER_`, `PROPOSER_`, `RELAYER_`, `KEEPER_ADDRESS` | written by `owner-keygen.sh` (O2) | run the chain; their keys are on this Mac |
-| `CHALLENGER_ADDRESS` | a wallet account, kept offline | may dispute a game; no service uses it |
+| `CHALLENGER_ADDRESS` | a wallet account, kept offline | nothing at launch: the game type in use (5) has no challenger. Asked for by op-deployer, for a later game type |
 | `L1_DEPLOYER_ADDRESS` | a new wallet account, only for this | pays steps 02 and 03; no power afterwards |
 | `EDMA_DEPLOYER_ADDRESS` | another new wallet account | pays `safe` and 05. **Admin of the EDMA contracts until step 06 is complete** (at least 2 days): keep its key as carefully as an owner's |
 | `L1_PROXY_ADMIN_OWNER_`, `SYSTEM_CONFIG_OWNER_`, `L1_GUARDIAN_ADDRESS` | the **Safe on Sepolia** (the same one three times is accepted) | upgrades the L1 contracts, changes chain settings, pauses withdrawals; the first also owns the test EDM and its 500 M supply |
@@ -132,8 +150,8 @@ L2 ProxyAdmin owner. Most of these addresses are written into contracts and cann
 
 - **On Sepolia, before step 02.** In the Safe app choose the network Sepolia, *Create account*, the three
   owner accounts, 2 signatures. It costs a normal transaction from one owner's account. Without a
-  Safe, `EDMA_LAUNCH_ALLOW_EOA_OWNERS=1` accepts a plain account: one lost or stolen key then
-  decides everything on L1.
+  Safe, `EDMA_LAUNCH_ALLOW_EOA_OWNERS=1` accepts a plain account: whoever has that one key can then
+  replace every L1 contract and take all the bridge holds, and if it is lost nothing can be repaired.
 - **On L2, between 04 and 05.** The Safe app does not list chain 7410 and adding the RPC to it is not
   enough: it needs a transaction service of Safe for each chain
   ([Safe docs](https://docs.safe.global/core-api/safe-installation-overview)). So
@@ -161,7 +179,8 @@ Add the network to the wallets: chain id 7410, currency ETH, RPC `https://rpc-te
 (or `http://127.0.0.1:29545` on this Mac). `06` and `sheet` print numbered transactions, each with
 *from*, *to*, *value 0* and *data*. The owner named under *from* sends exactly that from their
 wallet: *Send*, to the address, amount 0, and the data in the **hex data** field (MetaMask:
-Settings → Advanced → Show hex data). The first owners send `approveHash`, the last one
+Settings → Advanced → Show hex data). The sheet also names, for every call inside, the contract, the
+function and its arguments: read them, and do not sign one marked `NOT KNOWN`. The first owners send `approveHash`, the last one
 `execTransaction`. No signature and no key comes back to this Mac. The same transactions have
 already succeeded on a fork of the live chain when they are printed. After any other transaction of
 the Safe the sheet is out of date (the nonce moved): print it again.
@@ -240,17 +259,28 @@ All commands from `~/edma-testnet-host`, the host's own clone. `bin/` = `testnet
 2. **Clocks: nothing to do.** Decided on 29 Dec 2026 (D5): the standard clocks, 7 days per L2→L1
    message. `config/host.env` sets `EDMA_STANDARD_CLOCKS=1`; step 02 refuses anything else on
    Sepolia and reads the clocks back from the deployed contracts (604,800 s and 302,400 s).
-3. `bin/launch-step.sh 01` — starts the L1 proxy (and the project network), checks chain id
+   On the real Sepolia every sending step lists the `EDMA_LAUNCH_*` settings that differ from
+   `config/host.env` and asks for a typed `yes`. An admin delay under 2 days or a Safe with one
+   signature is refused.
+3. `bin/launch-step.sh 01` (needs `tunnel.token`, O6) — starts the L1 proxy (and the project network), checks chain id
    11155111, prints the balances. Then `bin/l1-requests.sh --window 300` shows the first requests.
    `bin/launch-step.sh roles` — every address of `roles.env` checked (3.1); 02 and 03 repeat it.
+   Every later step refuses without the record of 01 (`run/l1.env`).
 4. `bin/launch-cost.sh` — today's fees, the estimated op-deployer cost, the deployer balance and the
    provider's estimate cap (section 11). `LAUNCH COST OK` is required.
-5. `bin/launch-step.sh 02` — op-deployer `bootstrap superchain` + `bootstrap implementations`. Type
+5. `bin/launch-step.sh 02` — **permanent: the clocks, the L1 owner and guardian.** op-deployer `bootstrap superchain` + `bootstrap implementations`. Type
    the deployer key at the silent prompt. The guard runs first; the **spend watchdog** stops
    op-deployer if the deployer spends more than `EDMA_LAUNCH_MAX_ETH` (default 2.0); the step
-   resumes when run again (CREATE2).
-6. `bin/launch-step.sh 03` — `apply`, genesis, `rollup.json` (watched the same way). Run it soon
-   after 02.
+   resumes when run again (CREATE2). It refuses once 03 has deployed the chain.
+6. `bin/launch-step.sh 03` — **permanent: chain id, proposer, all L1 and L2 owners, the
+   fee recipient.** `apply`, genesis, `rollup.json` (watched the same way). Run it soon after 02. It ends by
+   reading clocks, owners and keys back from the deployed proxies; with one ✗ do not go on (04 refuses too).
+   Cut off in the middle, run it again: if `apply` was already mined, a second set of contracts is
+   deployed (one more transaction, 8,962,960 gas on the local L1) and the first stays unused.
+
+   **If the terminal was closed or the Mac slept during 02 or 03**, op-deployer may still be working,
+   and nobody watches the spend: `docker ps --filter label=edma.op-deployer`. Listed: `docker stop <id>`
+   (or wait until it is gone). Not listed: run the same step again. The steps refuse while one runs.
 7. `bin/launch-step.sh 04` — op-reth, op-node, batcher, proposer; waits for the first unsafe, safe
    and finalized blocks and the first dispute game (on Sepolia: safe ≈ one channel, up to 30 min;
    finalized ≈ 15 min later; the first game up to about 2 h). It may be interrupted and run again.
@@ -261,9 +291,9 @@ All commands from `~/edma-testnet-host`, the host's own clone. `bin/` = `testnet
    | command | what it does | who acts |
    | --- | --- | --- |
    | `bin/launch-step.sh safe` | dry run on forks of the live chains, nothing sent | — |
-   | `bin/launch-step.sh safe --send` | deposits 0.25 ETH to L2 (a few minutes), creates the admin Safe | key typed; then the owner adds `EDMA_ADMIN_SAFE_ADDRESS` |
+   | `bin/launch-step.sh safe --send` | **permanent: the Safe's three owners at its creation.** Deposits 0.25 ETH to L2 (a few minutes; an interrupted run sends the same signed deposit again, never a second one), creates the admin Safe | key typed; then the owner adds `EDMA_ADMIN_SAFE_ADDRESS` |
    | `bin/launch-step.sh 05` | checks the Safe, dry run of the whole deployment | — |
-   | `bin/launch-step.sh 05 --send` | test EDM and burn ledger on L1, `L2EDM`, the EDMA contracts (USDvf **closed**), `PoVMirror` | key typed |
+   | `bin/launch-step.sh 05 --send` | **permanent: name and symbol of EDM on L2; the admin delay (a later change waits for it too).** Test EDM and burn ledger on L1, `L2EDM`, the EDMA contracts (USDvf **closed**), `PoVMirror` | key typed |
    | `bin/launch-step.sh 06` | writes the hand-over batch, checks it, proves it on a fork, prints what to sign and from when | first owner: any time; last owner: **2 days after 05** (`EDMA_LAUNCH_ADMIN_DELAY`) |
    | `bin/launch-step.sh 06` again | reads everything back, records `run/edma/handover.json` | — |
 
@@ -429,8 +459,10 @@ What op-deployer will spend (`bin/launch-cost.sh`, read-only through the proxy):
   the deployer's balance, or when the provider cannot estimate ≈ 62 M gas (a 40,000-byte creation,
   `0x62009c406000f3`; `apply` needs 55.5 M and a 50 M cap makes it fail).
 - **Watchdog** (`launch-step.sh 02|03`): every 15 s compares the deployer's spend since the first
-  watched step with `EDMA_LAUNCH_MAX_ETH`; above it, it stops the op-deployer container and records
-  `state/launch-spend.stopped`. Run the step again after deciding (raise the ceiling or wait).
+  watched step (or since money was added) with `EDMA_LAUNCH_MAX_ETH`; above it twice in a row, it stops
+  the op-deployer container and records `state/launch-spend.stopped`. It says "stopped" only when it did
+  stop one, else `NOT STOPPED`, and keeps trying. Between two readings op-deployer can still spend: the
+  ceiling is not exact. Run the step again after deciding (raise the ceiling or wait).
 
 ## 12. Backup, restore, recovery, moving to a server
 

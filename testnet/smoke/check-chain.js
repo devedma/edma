@@ -1,12 +1,12 @@
 // Launch — the chain that step 03 deployed, read back before anything is built on it (read-only; no
 // key). Through the PROXIES of config/l1.json, that is what users and the services will meet:
 //   · the withdrawal clocks (standard clocks, decision D5);
-//   · who owns and guards the L1 contracts, who may sequence, batch, propose and challenge;
+//   · who owns and guards the L1 contracts, who may sequence, batch and propose;
 //   · in the L2 genesis: the owner of the L2 ProxyAdmin (config/genesis.json; no L2 runs yet).
 // None of it can be corrected by the deployer afterwards. Exit 1 = do not go on.
 const { ethers, readEnvFile, readJson } = require("./lib");
 
-const STANDARD = { "proof maturity": 604800n, "finality delay": 302400n, "game clock": 302400n, "clock extension": 10800n, "withdrawal delay": 302400n };
+const STANDARD = { "proof maturity": 604800n, "finality delay": 302400n, "later game: clock": 302400n, "later game: extension": 10800n, "withdrawal delay": 302400n };
 const lower = (x) => String(x).toLowerCase();
 
 async function main() {
@@ -29,14 +29,18 @@ async function main() {
   check("L1 chain in rollup.json", rollup.l1_chain_id, process.env.L1_CHAIN_ID);
   check("L2 chain in rollup.json", rollup.l2_chain_id, process.env.L2_CHAIN_ID);
 
+  // The game in use from the start is type 5 (SUPER_PERMISSIONED): it has no clock and names no
+  // challenger. The two game clocks are those of the implementation a later game type would use.
   const factory = l1.DisputeGameFactoryProxy;
   const type = await read(l1.AnchorStateRegistryProxy, "respectedGameType() view returns (uint32)");
-  const game = await read(factory, "gameImpls(uint32) view returns (address)", type);
+  check("game type in use", type, 5);
+  check("its implementation", await read(factory, "gameImpls(uint32) view returns (address)", type), l1.SuperPermissionedDisputeGameImpl);
+  const laterGame = l1.SuperFaultDisputeGameImpl;
   const clocks = {
     "proof maturity": await read(l1.OptimismPortalProxy, "proofMaturityDelaySeconds() view returns (uint256)"),
     "finality delay": await read(l1.AnchorStateRegistryProxy, "disputeGameFinalityDelaySeconds() view returns (uint256)"),
-    "game clock": await read(game, "maxClockDuration() view returns (uint64)"),
-    "clock extension": await read(game, "clockExtension() view returns (uint64)"),
+    "later game: clock": await read(laterGame, "maxClockDuration() view returns (uint64)"),
+    "later game: extension": await read(laterGame, "clockExtension() view returns (uint64)"),
     "withdrawal delay": await read(l1.DelayedWethPermissionedGameProxy, "delay() view returns (uint256)"),
   };
   for (const [what, got] of Object.entries(clocks)) {
@@ -52,9 +56,8 @@ async function main() {
   check("guardian", await read(l1.OptimismPortalProxy, "guardian() view returns (address)"), role("L1_GUARDIAN"));
   check("block signer", await read(l1.SystemConfigProxy, "unsafeBlockSigner() view returns (address)"), role("SEQUENCER"));
   check("batcher", ethers.dataSlice(await read(l1.SystemConfigProxy, "batcherHash() view returns (bytes32)"), 12), role("BATCHER"));
-  // The permissioned game takes proposer and challenger from the factory's arguments (packed bytes).
-  const args = lower(await read(factory, "gameArgs(uint32) view returns (bytes)", type));
-  for (const r of ["PROPOSER", "CHALLENGER"]) check(`${r.toLowerCase()} in game type ${type}`, args.includes(lower(role(r)).slice(2)) ? role(r) : "not found", role(r));
+  // The game's arguments in the factory, packed: AnchorStateRegistry (20 bytes), proposer (20 bytes).
+  check("proposer", ethers.dataSlice(await read(factory, "gameArgs(uint32) view returns (bytes)", type), 20), role("PROPOSER"));
 
   const admin = Object.entries(genesis.alloc).find(([a]) => lower(a).replace(/^0x/, "") === "4200000000000000000000000000000000000018");
   const slot0 = Object.entries((admin && admin[1].storage) || {}).find(([k]) => BigInt(k) === 0n);

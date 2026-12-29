@@ -8,6 +8,15 @@ load_deployer_key
 T=$(t0)
 WORK="$RUN_DIR/deployer"; mkdir -p "$WORK" "$RUN_DIR/config"
 
+# An apply that was cut off after its transaction was mined, but before op-deployer wrote it down,
+# can never be repeated: the contracts exist already at the addresses its salt gives, and every new
+# try reverts (seen on the local L1, 29 Dec 2026). So an unfinished state is set aside, and a new one
+# with a new salt deploys a second, complete set; the first is used by nobody. Cost: one more transaction (9 M gas).
+if [ -f "$WORK/state.json" ] && [ -f "$RUN_DIR/apply.log" ] && ! jq -e '.appliedIntent and .opChainDeployments' "$WORK/state.json" >/dev/null 2>&1; then
+  old="state.unfinished-$(date -u +%Y%m%dT%H%M%SZ).json"
+  mv "$WORK/state.json" "$WORK/$old"
+  echo "   ! an earlier apply did not finish: its state is kept as deployer/$old, a new one is made"
+fi
 if [ ! -f "$WORK/state.json" ]; then
   say "op-deployer init (state file)"
   # `init --intent-type standard-overrides` refuses an L1 it has no standard OPCM for
