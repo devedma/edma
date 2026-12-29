@@ -233,7 +233,7 @@ the chain (archive; mmap'd database pages count against the limit and are reclai
 
 ## 6. Launch, step by step
 
-All commands from `edma-contracts/` of the host's own checkout. `bin/` = `testnet/mac-host/bin/`.
+All commands from `~/edma-testnet-host`, the host's own clone. `bin/` = `testnet/mac-host/bin/`.
 
 1. **Preflight and secrets.** `bin/secrets-init.sh --templates`, the owner's files (section 3),
    `bin/mac-preflight.sh` → `PREFLIGHT OK`.
