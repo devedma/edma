@@ -23,8 +23,12 @@ if [ "${ver%%.*}" -ge 14 ] 2>/dev/null; then ok "macOS $ver"; else soft "macOS $
 mem_gb=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1073741824 ))
 [ "$mem_gb" -ge 16 ] && ok "RAM ${mem_gb} GB" || soft "RAM ${mem_gb} GB (the budget assumes 16 GB with 12 GB for Docker)"
 
-say "External volume $EDMA_EXTERNAL_VOLUME"
-if volume_mounted "$EDMA_EXTERNAL_VOLUME"; then
+space_check() { local gb; gb="$(free_gb "$(data_disk)")"; ge "$gb" "$HEALTH_MIN_DISK_GB" && ok "${gb} GB free" || bad "only ${gb} GB free (minimum $HEALTH_MIN_DISK_GB)"; }
+say "Disk for Docker's data (EDMA_EXTERNAL_VOLUME: $EDMA_EXTERNAL_VOLUME)"
+if ! external_volume; then
+  ok "internal disk, no external volume to wait for"
+  space_check
+elif volume_mounted "$EDMA_EXTERNAL_VOLUME"; then
   ok "mounted"
   t="$(diskutil info "$EDMA_EXTERNAL_VOLUME" 2>/dev/null || true)"
   probs="$(volume_problems "$t")"
@@ -32,18 +36,18 @@ if volume_mounted "$EDMA_EXTERNAL_VOLUME"; then
   while IFS= read -r p; do
     case "$p" in FAIL*) bad "${p#FAIL }" ;; WARN*) soft "${p#WARN }" ;; esac
   done <<< "$probs"
-  free_gb=$(( $(df -Pk "$EDMA_EXTERNAL_VOLUME" | awk 'NR==2 {print $4}') / 1048576 ))
-  ge "$free_gb" "$HEALTH_MIN_DISK_GB" && ok "${free_gb} GB free" || bad "only ${free_gb} GB free (minimum $HEALTH_MIN_DISK_GB)"
+  space_check
 else
-  bad "not mounted: plug the SSD in (Docker's disk image lives on it)"
+  bad "not mounted: plug the SSD in (Docker's disk image lives on it), or EDMA_EXTERNAL_VOLUME=none in $EDMA_HOME/host.local.env if this Mac has none"
 fi
 
 say "Docker Desktop settings"
 if sf="$(docker_settings_file)"; then
   js="$(cat "$sf")"
   data="$(docker_setting "$js" DataFolder)"
-  if [ -n "$data" ] && data_on_volume "$data" "$EDMA_EXTERNAL_VOLUME"; then ok "disk image folder on the external volume ($data)"
-  else bad "disk image folder is '${data:-default (internal disk)}', not on $EDMA_EXTERNAL_VOLUME"; cmd "Docker Desktop → Settings → Resources → Advanced → Disk image location: a folder on $EDMA_EXTERNAL_VOLUME"; fi
+  p="$(data_folder_problem "$data")"
+  if [ -z "$p" ]; then ok "disk image folder: ${data:-default (internal disk)}"
+  else bad "$p"; cmd "Docker Desktop → Settings → Resources → Advanced → Disk image location"; fi
   m="$(docker_setting "$js" MemoryMiB)"
   if [ -n "$m" ] && [ "$m" -ge 12288 ] 2>/dev/null; then ok "memory ${m} MiB"; else bad "memory ${m:-?} MiB: 12288 (12 GB) planned"; cmd "Docker Desktop → Settings → Resources → Memory limit: 12 GB"; fi
   d="$(docker_setting "$js" DiskSizeMiB)"
@@ -72,8 +76,10 @@ if $DOCKER; then
     vm_t="$(docker run --rm --network none --entrypoint date "$NGINX_IMAGE" +%s 2>/dev/null || echo 0)"
     skew=$(( vm_t - $(date +%s) )); skew=${skew#-}
     [ "$skew" -le 2 ] && ok "Docker VM clock within ${skew} s of the Mac" || bad "Docker VM clock is ${skew} s off the Mac's (after sleep?): restart Docker Desktop"
-    docker volume inspect edma-contracts-work >/dev/null 2>&1 && ok "volume edma-contracts-work (node_modules for keeper/relayer) present" \
-      || soft "volume edma-contracts-work missing: the keeper and relayer need it (devnet/devnet-reset.sh creates it)"
+    if r="$(bash "$MAC_DIR/bin/deps-volume.sh" check 2>&1)"; then ok "volume edma-contracts-work: $r"
+    else bad "volume edma-contracts-work: ${r#ERROR: }"; cmd "bin/deps-volume.sh unpack <file> (README, \"A new Mac\")"; fi
+    docker image inspect edma-explorer:local >/dev/null 2>&1 && ok "image edma-explorer:local present" \
+      || soft "image edma-explorer:local missing: the explorer needs it (README, \"A new Mac\")"
   else
     bad "Docker engine not reachable: start Docker Desktop"
   fi
@@ -86,7 +92,7 @@ s="$(pmset_ac_value "$pc" sleep)"; ds="$(pmset_ac_value "$pc" disksleep)"
 if [ "$s" = 0 ]; then ok "system sleep on AC: never"
 elif keep_awake_loaded; then ok "system sleep on AC: ${s:-?} min, but the keep-awake agent holds the Mac awake"
 else bad "system sleep on AC after ${s:-?} min: the chain stops while asleep"; cmd "sudo pmset -c sleep 0      (or: bin/launchagent.sh --install --keep-awake)"; fi
-[ "$ds" = 0 ] && ok "disk sleep on AC: never" || { soft "disk sleep on AC after ${ds:-?} min (the SSD may spin down/park)"; cmd "sudo pmset -c disksleep 0"; }
+[ "$ds" = 0 ] && ok "disk sleep on AC: never" || { soft "disk sleep on AC after ${ds:-?} min (the disk may spin down/park)"; cmd "sudo pmset -c disksleep 0"; }
 [ "$(pmset -g 2>/dev/null | awk '$1 == "SleepDisabled" {print $2}')" = 1 ] && soft "SleepDisabled 1: the Mac stays awake with the lid closed — watch its temperature (README, \"Lid\")" \
   || info "closing the lid will sleep the Mac (README, \"Lid\"): keep it open, or clamshell with an external display and power"
 

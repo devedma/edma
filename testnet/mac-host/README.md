@@ -1,8 +1,9 @@
 # EDMA public testnet on the owner's MacBook — runbook
 
-The public testnet (**L2 chain id 7410, settling to Sepolia**) runs from the owner's MacBook Pro
-(Apple M1, 16 GB RAM) in Docker Desktop, with Docker's disk image on the external SSD
-**"Vio HDD"** (APFS, USB, 1.5 TB free), Docker memory **12 GB**, Docker starting at login. Traffic
+The public testnet (**L2 chain id 7410, settling to Sepolia**) runs from a Mac of the owner (Apple
+Silicon, 16 GB RAM or more) in Docker Desktop, Docker memory **12 GB**, Docker starting at login.
+Decided on 29 Dec 2026: a **new Mac** (section 2). Everything below was proved on the first one, a
+MacBook Pro M1 with Docker's disk image on an external SSD, "Vio HDD". Traffic
 is very low: the testnet shows the system works and lets a marketplace application send live test
 transactions. The public reaches it through a **Cloudflare Tunnel** on `edmascan.com`:
 
@@ -48,13 +49,14 @@ rehearsed one (`testnet/README.md` §4, §7; plan §9.7), run in a new L1 mode `
 | `bin/edma` | the owner's command: `up`, `stop`, `start`, `status`, `health`, `requests`, `backup`, `enable/disable <profile>`, `ps`, `logs` |
 | `bin/compose.sh` | `docker compose` for this project (exports pins, checks secrets before starting anything) |
 | `bin/mac-preflight.sh` | is the Mac ready (read-only) |
+| `bin/deps-volume.sh` | the contracts' installed dependencies: check the versions, take them to another Mac |
 | `bin/secrets-init.sh`, `bin/owner-keygen.sh` | the secrets layout; a key straight into its file (owner only) |
 | `bin/launch-step.sh`, `bin/launch-cost.sh` | the launch steps in mode `sepolia`; the cost guard and spend watchdog |
 | `bin/health.sh`, `bin/status.sh`, `bin/l1-requests.sh` | health line + exit code; the overview; the L1 request count |
 | `bin/launchagent.sh`, `bin/autostart.sh` | LaunchAgents (print by default, `--install` by the owner); what runs at login |
 | `bin/backup.sh`, `bin/restore.sh`, `bin/recover-from-l1.sh` | state backup (never keys), restore, rebuild of the chain from L1 |
 | `bin/explorer-config.sh`, `bin/render-config.sh` | generated, non-secret configuration in `EDMA_HOME/state` |
-| `test/validate.sh` | static checks + functional guard tests + 34 mutations, no Docker |
+| `test/validate.sh` | static checks + functional guard tests + 38 mutations, no Docker |
 
 Edits outside this directory (all small, all for mode `sepolia`): `testnet/scripts/lib.sh` (its
 `compose()` hands over to `bin/compose.sh`), `01-l1-up.sh` (mode `sepolia`: start the proxy, check
@@ -64,21 +66,30 @@ never stopped or wiped from there).
 
 ## 2. Prerequisites
 
-- MacBook (Apple Silicon), Docker Desktop with **Disk image location** on the SSD (here
-  `/Volumes/Vio HDD/Docker/DockerDesktop`), **Memory 12 GB**, **Start at sign-in** on, and a
-  **disk usage limit ≥ 200 GB** (Settings → Resources → Advanced). Docker Compose ≥ 2.24.4
-  (`include`, `!override`; this Mac: v5.6.1).
-- `bash`, `jq` (`/usr/bin/jq`), `curl` — all in macOS. **Nothing else runs on the host**: no Go,
-  Node, Foundry or downloaded binary; never remove a quarantine attribute.
-- The Docker volume `edma-contracts-work` (the repository's `node_modules`, made by
-  `devnet/devnet-reset.sh`): the keeper and relayer run from it.
+**A new Mac.** The kit comes from the public repository; four things do not. In this order:
+
+| # | what | how |
+| --- | --- | --- |
+| 1 | Docker Desktop (Settings → General, Resources) | **Memory 12 GB**, **disk usage limit ≥ 200 GB**, **Start at sign-in** on; Docker Compose ≥ 2.24.4 (`include`, `!override`). Disk image location: leave the default (internal disk), or a folder on an external APFS SSD |
+| 2 | **the kit** | `git clone https://github.com/devedma/edma.git ~/edma-testnet-host` — a plain clone, no account needed. All commands of this file run from there |
+| 3 | where Docker's data is | internal disk: the line `EDMA_EXTERNAL_VOLUME=none` in `~/.edma-testnet/host.local.env` (after O1 of section 3). External SSD: `EDMA_EXTERNAL_VOLUME=/Volumes/<name>`. Without a line the kit expects the first Mac's "Vio HDD". The preflight and the health check measure the free space of that disk (≥ 50 GB); the autostart refuses when Docker's data folder is elsewhere |
+| 4 | Docker volume `edma-contracts-work` (`node_modules`: compiles and deploys the contracts, runs keeper and relayer) | old Mac: `bin/deps-volume.sh pack ~/edma-deps.tgz`; copy the file (AirDrop, USB); new Mac: `bin/deps-volume.sh unpack ~/edma-deps.tgz`. Without the old Mac: `bin/deps-volume.sh install`. Both end with `check`: the OpenZeppelin, Hardhat and ethers versions the contracts were tested with |
+| 5 | Docker image `edma-explorer:local` (the explorer's UI; its repository is private) | old Mac: `docker save edma-explorer:local -o ~/edma-explorer.tar`; copy; new Mac: `docker load -i ~/edma-explorer.tar`. Or build it from a clone of `edma-explorer`: `frontend/scripts/docker.sh build-image --tag edma-explorer:local` |
+
+Made on the spot, nothing to copy: `edma-chain-exporter:local` (built by `bin/edma up`), all other
+images (pulled by digest), the Solidity compiler (downloaded by Hardhat into the volume
+`edma-hardhat-cache` at the first compile), the Docker network. **Do not copy** `~/.edma-testnet`
+or test keys from another Mac: the keys are made on the Mac that runs the testnet (section 3).
+
+- `bash`, `jq` (`/usr/bin/jq`), `curl`, `git` (Command Line Tools) — **nothing else runs on the
+  host**: no Go, Node, Foundry or downloaded binary; never remove a quarantine attribute.
 - `bash testnet/mac-host/bin/mac-preflight.sh` passes (it changes nothing and prints the exact
   command for anything the owner should change).
 
 **Which tree runs.** The keeper and relayer mount `packages/contracts/script` of the checkout the
-scripts are started from, and every service mounts its config from it. Run the live testnet from
-its **own clone or git worktree** at the launch commit (e.g. `git worktree add ~/edma-testnet-host
-<commit>`), never from the tree agents edit; the preflight warns about uncommitted changes.
+scripts are started from, and every service mounts its config from it. That is why the live testnet
+has its own clone, at the launch commit: never run it from a tree agents edit, and do not `git pull`
+there without a reason; the preflight warns about uncommitted changes.
 
 ## 3. What the owner does by hand (never an agent)
 
@@ -215,10 +226,10 @@ All commands from `edma-contracts/` of the host's own checkout. `bin/` = `testne
 | --- | --- | --- |
 | **System sleep** (idle, menu) | everything freezes; L1 moves on. On wake: op-node sees L1 advanced, catches up; the sequencer fills the missed 2-s slots quickly; the batcher posts the backlog. Docker's VM clock may lag after a long sleep | automatic. `bin/edma health`; if the preflight shows a Docker VM clock offset, restart Docker Desktop. Prevent: `sudo pmset -c sleep 0` and/or the keep-awake agent |
 | **Lid closed** | a MacBook sleeps (as above), unless an external display + power + keyboard are attached (clamshell) | keep the lid open, or clamshell, or (owner's risk: heat) `sudo pmset -a disablesleep 1` |
-| **Power loss** | the battery takes over (hours); `caffeinate -s` only holds on AC, so idle sleep can start on battery — the keep-awake agent's `-i` still prevents idle sleep. When the battery dies: hard power-off. op-reth writes every block (`--engine.persistence-threshold=0`: with the default, a SIGKILL lost the newest 54 s of unsafe blocks, section 13); Postgres is crash-safe | at login the autostart waits for the SSD and Docker and starts the stack; the keeper waits up to 5 min for its own stale lock; `bin/edma health`. MacBooks have no "restart after power failure" setting |
+| **Power loss** | the battery takes over (hours); `caffeinate -s` only holds on AC, so idle sleep can start on battery — the keep-awake agent's `-i` still prevents idle sleep. When the battery dies: hard power-off. op-reth writes every block (`--engine.persistence-threshold=0`: with the default, a SIGKILL lost the newest 54 s of unsafe blocks, section 13); Postgres is crash-safe | at login the autostart waits for the SSD (if any) and Docker and starts the stack; the keeper waits up to 5 min for its own stale lock; `bin/edma health`. MacBooks have no "restart after power failure" setting |
 | **Network loss** | the sequencer keeps making unsafe blocks for a while; without L1 it cannot advance its L1 origin: after the drift limit (`max_sequencer_drift` 600 s in `rollup.json`; since Fjord the protocol uses a fixed 1,800 s) it makes empty blocks only; nothing reaches L1; the tunnel is down (public sees nothing) | automatic when the network returns: the batcher posts the backlog, the tunnel reconnects |
-| **External SSD unplugged** while running | Docker's disk image disappears: containers fail with I/O errors, Docker Desktop may hang; risk of damage to the disk image | re-plug, quit Docker Desktop, start it again, `bin/edma health`. If op-reth's data is damaged: section 12 "Recovery". Never unplug while Docker runs |
-| **SSD missing at login** | Docker Desktop may start without its disk image | the autostart refuses (exit 4: data folder not on the volume; exit 5: chain volume missing) rather than start an **empty, second chain** |
+| **External SSD unplugged** while running (only with an external volume) | Docker's disk image disappears: containers fail with I/O errors, Docker Desktop may hang; risk of damage to the disk image | re-plug, quit Docker Desktop, start it again, `bin/edma health`. If op-reth's data is damaged: section 12 "Recovery". Never unplug while Docker runs |
+| **SSD missing at login** (idem) | Docker Desktop may start without its disk image | the autostart refuses (exit 4: data folder not on the volume; exit 5: chain volume missing) rather than start an **empty, second chain** |
 | **Docker Desktop restarted** | containers stop and start again (`restart: unless-stopped`) | automatic (not exercised: it would stop every other container on this Mac, Q8) |
 
 ## 8. The 12-hour sequencing window, plainly
@@ -373,7 +384,7 @@ implementation, so its key moves.
 ## 13. Tests and the end-to-end proof (3 Dec 2026)
 
 ```bash
-bash testnet/mac-host/test/validate.sh   # no Docker: static + functional guard tests + 34 mutations
+bash testnet/mac-host/test/validate.sh   # no Docker: static + functional guard tests + 38 mutations
 bash testnet/test/validate.sh            # the rehearsal's checks (38 mutations), unchanged by mode sepolia
 bash ops/test.sh                         # ops/monitoring and ops/rpc
 ```

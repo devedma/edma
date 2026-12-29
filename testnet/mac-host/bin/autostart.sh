@@ -21,12 +21,12 @@ if [ -f "$EDMA_STATE_DIR/stopped" ]; then
 fi
 
 n=0
-until volume_mounted "$EDMA_EXTERNAL_VOLUME"; do
+until ! external_volume || volume_mounted "$EDMA_EXTERNAL_VOLUME"; do
   [ "$(elapsed)" -ge "$TIMEOUT" ] && stop_with 2 "the external volume $EDMA_EXTERNAL_VOLUME is not mounted after ${TIMEOUT} s: plug the SSD in, then run bin/edma start"
   [ $((n % 12)) -eq 0 ] && log "waiting for $EDMA_EXTERNAL_VOLUME to be mounted ($(elapsed) s)"
   n=$((n + 1)); sleep 5
 done
-log "volume mounted after $(elapsed) s"
+if external_volume; then log "volume mounted after $(elapsed) s"; else log "no external volume (EDMA_EXTERNAL_VOLUME=none)"; fi
 
 n=0
 until docker_up; do
@@ -36,12 +36,13 @@ until docker_up; do
 done
 log "Docker up after $(elapsed) s"
 
-# Docker must be running from the disk image on the external volume. If Docker Desktop started
+# Docker must be running from the disk image on the disk of the settings. If Docker Desktop started
 # before the SSD was mounted it may run from another (empty) image: starting the stack there would
 # create a NEW, empty chain next to the real one.
 if sf="$(docker_settings_file)"; then
   data="$(docker_setting "$(cat "$sf")" DataFolder)"
-  data_on_volume "$data" "$EDMA_EXTERNAL_VOLUME" || stop_with 4 "Docker's disk image folder is '${data:-default}', not on $EDMA_EXTERNAL_VOLUME: quit Docker Desktop, check the SSD, start Docker Desktop again"
+  p="$(data_folder_problem "$data")"
+  [ -z "$p" ] || stop_with 4 "$p: quit Docker Desktop, check the disk, start Docker Desktop again"
 fi
 if [ -f "$EDMA_RUN_DIR/config/genesis.json" ] && ! docker volume inspect "${EDMA_COMPOSE_PROJECT}_reth_data" >/dev/null 2>&1; then
   stop_with 5 "the chain was launched (run/config/genesis.json exists) but Docker has no volume ${EDMA_COMPOSE_PROJECT}_reth_data: refusing to start an empty chain. README, \"Recovery: chain data lost\""

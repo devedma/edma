@@ -14,8 +14,9 @@
 # fresh (sequencer producing); safe-head lag (batches reaching L1; the 12 h sequencing window);
 # L1 head fresh (provider and proxy); batcher and proposer balances on L1; the RPC edge answers
 # chain id 7410; tunnel connected; explorer API and keeper health when their profiles are on;
-# free space on the external volume and inside Docker's disk image.
+# free space on the disk of Docker's data and inside Docker's disk image.
 . "$(dirname "${BASH_SOURCE[0]}")/../lib/common.sh"
+. "$MAC_DIR/lib/mac.sh"
 VERBOSE=false; JSON=false; WRITE=false; NOTIFY=false
 for a in "$@"; do case "$a" in --verbose) VERBOSE=true ;; --json) JSON=true ;; --write-status) WRITE=true ;; --notify) NOTIFY=true ;;
   *) die "usage: $0 [--verbose] [--json] [--write-status] [--notify]" ;; esac; done
@@ -99,9 +100,9 @@ if profile_on edma; then
 fi
 
 # ── disk ──────────────────────────────────────────────────────────────────────────────────────
-if [ -d "$EDMA_EXTERNAL_VOLUME" ]; then
-  gb=$(( $(df -Pk "$EDMA_EXTERNAL_VOLUME" | awk 'NR==2 {print $4}') / 1048576 ))
-  [ "$gb" -ge "$HEALTH_MIN_DISK_GB" ] && fact "volume ${gb} GB free" || fail "external volume has ${gb} GB free (< $HEALTH_MIN_DISK_GB)"
+if [ -d "$(data_disk)" ]; then
+  gb="$(free_gb "$(data_disk)")"
+  [ "$gb" -ge "$HEALTH_MIN_DISK_GB" ] && fact "disk ${gb} GB free" || fail "the disk of Docker's data ($(data_disk)) has ${gb} GB free (< $HEALTH_MIN_DISK_GB)"
 else
   fail "external volume $EDMA_EXTERNAL_VOLUME is not mounted"
 fi

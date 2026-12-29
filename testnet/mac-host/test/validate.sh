@@ -17,7 +17,8 @@
 #   5. L1 proxy: renders a sentinel provider URL into the config and never prints it; refuses a
 #      query-string key, plain http to a public host, a path with characters nginx would parse
 #   6. external volume: the diskutil parser accepts APFS/SSD/external, refuses HFS+ and read-only;
-#      Docker's data folder must be on the volume; pmset's AC "sleep" value is read
+#      Docker's data folder must be on the volume, or on the internal disk with
+#      EDMA_EXTERNAL_VOLUME=none; pmset's AC "sleep" value is read
 #   7. no secret printed or committed: no set -x, no rm -rf, no `compose config` without the guard,
 #      no 64-hex key or filled key variable in a committed file; the tunnel token only as a file
 #   8. chain settings of the launch: batcher on calldata, 150-block channels, 4 confirmations,
@@ -141,7 +142,30 @@ L1_BEACON_URL=https://b.example/$key" && ok "refused: path with ';'" || no "L1 p
     [ "$(docker_setting '{"memoryMiB":12288}' MemoryMiB)" = 12288 ] || exit 8
     pc=$'Battery Power:\n sleep                1\nAC Power:\n disksleep            10\n sleep                0'
     [ "$(pmset_ac_value "$pc" sleep)" = 0 ] && [ "$(pmset_ac_value "$pc" disksleep)" = 10 ] || exit 9
+    # a volume named in the settings, then none: which disk is measured, which data folder is right
+    EDMA_EXTERNAL_VOLUME="/Volumes/X"
+    [ "$(data_disk)" = /Volumes/X ] && external_volume || exit 10
+    [ -z "$(data_folder_problem /Volumes/X/Docker)" ] && [ -n "$(data_folder_problem "")" ] && [ -n "$(data_folder_problem /Users/x/D)" ] || exit 11
+    EDMA_EXTERNAL_VOLUME=none
+    [ "$(data_disk)" = "$HOME" ] && ! external_volume || exit 12
+    [ -z "$(data_folder_problem "")" ] && [ -z "$(data_folder_problem /Users/x/D)" ] && [ -n "$(data_folder_problem /Volumes/X/Docker)" ] || exit 13
+    [ "$(free_gb /)" -ge 0 ] || exit 14
   ) && ok "volume, Docker settings and pmset parsers" || no "volume/Docker settings/pmset parser test $? failed"
+
+  # The setting reaches the scripts from host.local.env; the wait for the volume ends at once with
+  # "none" (the next stop is Docker, replaced by a stub that is never up) and holds with a volume.
+  mkdir -p "$t/novol" "$t/stub"; printf '#!/bin/bash\nexit 1\n' > "$t/stub/docker"; chmod +x "$t/stub/docker"
+  autostart_says() { # <EDMA_EXTERNAL_VOLUME line> <expected text>
+    printf '%s\n' "$1" > "$t/novol/host.local.env"
+    local said; said="$( unset EDMA_EXTERNAL_VOLUME; export EDMA_HOME="$t/novol" EDMA_REPO_DIR="$t/repo" EDMA_AUTOSTART_TIMEOUT=0 PATH="$t/stub:$PATH"; bash "$root/bin/autostart.sh" 2>&1 )"
+    grep -q "$2" <<< "$said"
+  }
+  autostart_says "EDMA_EXTERNAL_VOLUME=none" "Docker is not up" && ok "EDMA_EXTERNAL_VOLUME=none: autostart waits for no volume" || no "autostart waits for a volume with EDMA_EXTERNAL_VOLUME=none"
+  autostart_says "EDMA_EXTERNAL_VOLUME=/Volumes/not-there" "/Volumes/not-there is not mounted" && ok "a named volume is still waited for" || no "autostart starts without the named volume"
+  local f; for f in mac-preflight health; do
+    grep -q 'free_gb "$(data_disk)"' "$root/bin/$f.sh" || no "$f.sh does not check the free space of the disk of Docker's data"
+  done
+  grep -q 'data_folder_problem "$data"' "$root/bin/mac-preflight.sh" && grep -q 'data_folder_problem "$data"' "$root/bin/autostart.sh" && ok "free space and data folder checked with and without a volume" || no "the data folder is not checked"
 
   # 7. hygiene
   local scripts; scripts="$(ls "$root"/bin/* "$root"/lib/*.sh "$root"/l1-proxy/*.sh "$root"/op-node/*.sh)"
@@ -243,6 +267,10 @@ if [ "${1:-}" != "--no-selftest" ]; then
   mutate "proxy allows http to public hosts"    "sed -i.bak -E 's/\*\.\*\) fail \"\\\$name uses plain http/NEVER) fail \"\$name uses plain http/' l1-proxy/entrypoint.sh"
   mutate "volume check accepts HFS+"            "sed -i.bak -E 's/APFS\*\|apfs\*\) ;;/APFS*|apfs*|HFS*) ;;/' lib/mac.sh"
   mutate "data folder prefix check loosened"    "sed -i.bak -E 's#\"\\\$2\"/\*\) return 0#\"\\\$2\"*) return 0#' lib/mac.sh"
+  mutate "data on a volume accepted with none"  "sed -i.bak -E 's#elif data_on_volume \"\\\$1\" /Volumes#elif false#' lib/mac.sh"
+  mutate "none treated as a volume name"        "sed -i.bak -E 's/^external_volume\(\) .*/external_volume() { true; }/' lib/mac.sh"
+  mutate "no wait for the named volume"         "sed -i.bak -E 's/^until ! external_volume \|\| volume_mounted .*; do/until true; do/' bin/autostart.sh"
+  mutate "free space of the boot disk only"     "sed -i.bak -E 's/free_gb \"\\\$\(data_disk\)\"/free_gb \//' bin/health.sh"
   mutate "set -x in a script"                   "sed -i.bak -E 's/^(\. .*common\.sh\")$/\1\nset -x/' bin/health.sh"
   mutate "a script prints a secret file"        "printf '%s\\n' 'cat \"\$EDMA_SECRETS_DIR/l1.env\"' >> bin/status.sh"
   mutate "compose config unguarded"             "sed -i.bak -E 's/no-env-resolution/no-guard/g' bin/compose.sh"
