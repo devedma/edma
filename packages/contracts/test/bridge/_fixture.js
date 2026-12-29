@@ -28,7 +28,9 @@ function interfaceId(signatures) {
   return ethers.toBeHex(x, 4);
 }
 
-async function deployBridgeFixture() {
+/// `deployL1Edm(deploy, admin)`: which EDM is on L1 (default: the plain stand-in; SepoliaTestEDM.test.js
+/// gives the test token of the public testnet). All of the supply must end with `admin`.
+async function deployBridgeFixture(deployL1Edm = (deploy) => deploy("StandInL1EDM", EDM_SUPPLY)) {
   const [admin, guardian, minter, alice, bob, carol, operator, offRamp, stranger, newAdmin] = await ethers.getSigners();
   const deploy = async (name, ...args) => (await ethers.getContractFactory(name)).deploy(...args);
 
@@ -58,7 +60,7 @@ async function deployBridgeFixture() {
   await l1Edsd.connect(admin).grantRole(await l1Edsd.PAUSER_ROLE(), guardian.address);
 
   // ── Part B: stand-in L1 EDM, ledger, L2EDM
-  const l1Edm = await deploy("StandInL1EDM", EDM_SUPPLY); // all of it with `admin` (the deployer)
+  const l1Edm = await deployL1Edm(deploy, admin);
   const ledger = await deploy(
     "L1EDMBurnLedger", await l1Messenger.getAddress(), await l1Bridge.getAddress(), await l1Edm.getAddress()
   );
