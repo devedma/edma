@@ -115,12 +115,13 @@ validate() { # <testnet dir> → prints findings, returns the number of failures
       --arg t2 "0x$(W 2)" --arg t1 "0x$(W 1)" --arg eth1 "$eth1" '
       def l1(id; safecode; bal): {chainId: id, code: ({($bri): "0x60", ($mes): "0x60"} + (if safecode then {($lsf): "0x60"} else {} end)),
         balance: {($dep): bal}, call: {(($lsf) + ":0xe75235b8"): $t2, (($lsf) + ":0xa0e67e2b"): $own3}};
-      def l2(id; code; thr; owners): {chainId: id, code: (if code then {($asf): "0x60"} else {} end),
+      def l2(id; code; thr; owners): {chainId: id, code: (if code then {($asf): "0x60"} else {} end), balance: {},
         call: {(($asf) + ":0xe75235b8"): thr, (($asf) + ":0xa0e67e2b"): owners}};
       { l1_ok: l1(11155111; true; $eth1), l1_mainnet: l1(1; true; $eth1), l1_poor: l1(11155111; true; "0x2386f26fc10000"),
         l1_nosafe: l1(11155111; false; $eth1), l1_private: l1(7409; false; $eth1),
         l2_ok: l2(7410; true; $t2; $own3), l2_devnet: l2(741; true; $t2; $own3), l2_thr1: l2(7410; true; $t1; $own3),
-        l2_owner: l2(7410; true; $t2; $own2x), l2_nocode: l2(7410; false; $t2; $own3) }' > "$t/scenarios.json"
+        l2_owner: l2(7410; true; $t2; $own2x), l2_nocode: l2(7410; false; $t2; $own3),
+        l1_gas: l1(11155111; true; "0x214e8348c4f0000"), l2_funded: (l2(7410; true; $t2; $own3) | .balance = {($dep): "0x2c68af0bb140000"}) }' > "$t/scenarios.json"
     python3 "$root/test/fake-rpc.py" "$t/scenarios.json" "$t/ports" & local server=$!
     local i; for i in $(seq 1 50); do [ -s "$t/ports" ] && break; sleep 0.1; done
     if [ ! -s "$t/ports" ]; then no "the stand-in RPC did not start"; else
@@ -176,7 +177,11 @@ validate() { # <testnet dir> → prints findings, returns the number of failures
       refused "an admin Safe address without code" "the admin Safe on L2 $asf has no code" 05-edma-deploy.sh l1_ok l2_nocode ""
       refused "a Safe on L1 without code" "the Safe on L1 $lsf has no code" 05-edma-deploy.sh l1_nosafe l2_ok ""
       refused "the Safe on L1 unchecked on a public L1" "the Safe on L1 $lsf has no code" 05-edma-deploy.sh l1_nosafe l2_ok "" EDMA_REHEARSAL_L1_SAFE_UNCHECKED=1
-      refused "an unfunded EDMA deployer" "less than 0.5" 05-edma-deploy.sh l1_poor l2_ok ""
+      refused "an unfunded EDMA deployer" "less than 0.4" 05-edma-deploy.sh l1_poor l2_ok ""
+      refused "a deployer with the gas money but not the L2 deposit still to make" "less than 0.4" 05-edma-deploy.sh l1_gas l2_ok ""
+      [ "$(run 05-edma-deploy.sh l1_gas l2_funded "")" = 0 ] && grep -q "no deposit needed" "$t/out" && grep -q "DRY RUN OK" "$t/out" \
+        && ok "once the deposit is on L2, only the L1 gas reserve is asked for" || no "step 05 asks for the L2 deposit again after it was made: $(tail -2 "$t/out" | tr '\n' ' ' | cut -c1-200)"
+      refused "a deployer without the L1 gas reserve" "less than 0.1" 05-edma-deploy.sh l1_poor l2_funded ""
       refused "L2 gas money for a role roles.env does not name" "NOBODY_ADDRESS is not set" 05-edma-deploy.sh l1_ok l2_ok "" "EDMA_LAUNCH_L2_ROLE_GAS=SAFE_OWNERS:0.005 NOBODY:0.01"
       refused "L2 gas money that is not ROLE:ETH" "is not ROLE:ETH" 05-edma-deploy.sh l1_ok l2_ok "" "EDMA_LAUNCH_L2_ROLE_GAS=KEEPER=1"
       refused "no admin delay decided" "EDMA_LAUNCH_ADMIN_DELAY is not set" 05-edma-deploy.sh l1_ok l2_ok "" EDMA_LAUNCH_ADMIN_DELAY=

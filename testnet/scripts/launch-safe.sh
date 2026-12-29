@@ -25,7 +25,7 @@ if [ -n "${EDMA_ADMIN_SAFE_ADDRESS:-}" ]; then
   problem "roles.env already names EDMA_ADMIN_SAFE_ADDRESS $EDMA_ADMIN_SAFE_ADDRESS: the Safe exists, step 05 checks it. Remove the line to make another"
 fi
 if [ "$LAUNCH_PROBLEMS" -eq 0 ]; then
-  launch_check_balance "the EDMA deployer on L1" "$L1_HOST_PORT" "$EDMA_DEPLOYER_ADDRESS" "$EDMA_LAUNCH_L2_DEPOSIT_ETH"
+  launch_check_deployer_funds
   echo "   A --send run: deposit $EDMA_LAUNCH_L2_DEPOSIT_ETH ETH to L2 for the deployer (if it holds less than $EDMA_LAUNCH_L2_MIN_ETH there), the Safe"
   echo "   proxy factory at its canonical address (if missing), and a SafeL2 v1.3.0: $EDMA_SAFE_THRESHOLD of $(wc -w <<< "$(safe_owner_roles)" | tr -d ' ') — $(safe_owner_addresses)"
 fi

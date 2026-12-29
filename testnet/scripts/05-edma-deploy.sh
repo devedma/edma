@@ -85,9 +85,7 @@ if is_launch; then
     if [ -n "${EDMA_L1_EDM_ADDRESS:-}" ]; then
       case "$(code_of "$L1_HOST_PORT" "$EDMA_L1_EDM_ADDRESS")" in 0x|"") problem "EDMA_L1_EDM_ADDRESS $EDMA_L1_EDM_ADDRESS has no code on the L1" ;; *) fine "L1 EDM given: $EDMA_L1_EDM_ADDRESS" ;; esac
     fi
-    if [ ! -f "$RUN_DIR/edma/addresses.json" ]; then
-      launch_check_balance "the EDMA deployer on L1" "$L1_HOST_PORT" "$EDMA_DEPLOYER_ADDRESS" "$EDMA_LAUNCH_MIN_L1_ETH"
-    fi
+    if [ ! -f "$RUN_DIR/edma/addresses.json" ]; then launch_check_deployer_funds; fi
     if [ "$LAUNCH_PROBLEMS" -eq 0 ]; then fine "the Safes are the ones announced: $EDMA_SAFE_THRESHOLD of $(wc -w <<< "$(safe_owner_roles)" | tr -d ' ') owners"; fi
   fi
   echo "   What a --send run does, each part only if it is not done yet:"

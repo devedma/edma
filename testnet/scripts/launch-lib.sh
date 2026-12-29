@@ -192,6 +192,17 @@ launch_check_balance() {
   else problem "$1 holds $(wei_hex_as_eth "$b") ETH, less than $4: fund $3"; fi
 }
 
+# launch_check_deployer_funds: the EDMA deployer holds, on L1, the gas reserve — plus the L2
+# deposit as long as its L2 balance is below the minimum (the deposit is made once).
+launch_check_deployer_funds() {
+  local l2 need="$EDMA_LAUNCH_L1_GAS_ETH"
+  l2="$(balance_of "$L2_HOST_PORT" "$EDMA_DEPLOYER_ADDRESS")"
+  if [ -z "$l2" ]; then problem "the EDMA deployer's balance on L2 is unreadable (127.0.0.1:$L2_HOST_PORT)"; return 0; fi
+  if wei_hex_ge_eth "$l2" "$EDMA_LAUNCH_L2_MIN_ETH"; then fine "the EDMA deployer holds $(wei_hex_as_eth "$l2") ETH on L2 (≥ $EDMA_LAUNCH_L2_MIN_ETH): no deposit needed"
+  else need="$(awk -v a="$EDMA_LAUNCH_L1_GAS_ETH" -v b="$EDMA_LAUNCH_L2_DEPOSIT_ETH" 'BEGIN { print a + b }')"; fi
+  launch_check_balance "the EDMA deployer on L1" "$L1_HOST_PORT" "$EDMA_DEPLOYER_ADDRESS" "$need"
+}
+
 # launch_gate <step> <--send or nothing> <fingerprint>: after the checks. Problems: stop. Without
 # --send: record the dry run and stop (exit 0). With --send: only after a dry run of the same
 # inputs; then the EDMA deployer's key is typed and must be the key of EDMA_DEPLOYER_ADDRESS.
