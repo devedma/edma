@@ -10,14 +10,21 @@
 #   2. network exposure: every published port of the Mac-host Compose files is 127.0.0.1; the
 #      explorer's edge is re-published on loopback with !override; no host network, no privileged
 #   3. memory: every service has a limit; the steady-state limits sum under EDMA_MEM_BUDGET_MIB,
-#      and the budget leaves ≥ 4 GiB of the 12 GiB Docker VM to other containers
+#      and the budget leaves the reserve (≥ 4 GiB by default) of Docker's memory
+#      (EDMA_DOCKER_MEMORY_MIB, ≤ 12 GiB by default) to other containers; the preflight checks
+#      the same plan and the engine against the same setting
 #   4. secrets guard (functional, temporary directories): accepted when 0700/0600 and outside the
 #      repository; refused when a file is group/world readable, the directory is 0755, inside the
 #      "repository", a placeholder is left, a file is a symlink; messages never contain a value
 #   5. L1 proxy: renders a sentinel provider URL into the config and never prints it; refuses a
 #      query-string key, plain http to a public host, a path with characters nginx would parse
 #   6. external volume: the diskutil parser accepts APFS/SSD/external, refuses HFS+ and read-only;
-#      Docker's data folder must be on the volume; pmset's AC "sleep" value is read
+#      Docker's data folder must be on the volume; pmset's AC "sleep" value is read.
+#      EDMA_DOCKER_DATA (functional: the autostart and the preflight run against a fake HOME and a
+#      stand-in docker command): external still waits for the volume and refuses a data folder
+#      elsewhere; internal waits for no volume, refuses a data folder on a removable volume, and
+#      still refuses to start a launched chain whose Docker volume is missing; any other value is
+#      refused; a volume name with a space works
 #   7. no secret printed or committed: no set -x, no rm -rf, no `compose config` without the guard,
 #      no 64-hex key or filled key variable in a committed file; the tunnel token only as a file
 #   8. chain settings of the launch: batcher on calldata, 150-block channels, 4 confirmations,
@@ -86,7 +93,16 @@ validate() { # <mac-host dir> → prints findings, returns the number of failure
   total=$((total + 128 + 64 + 128))   # explorer redis, UI, edge: fixed in ops/explorer/compose.yaml
   local budget; budget="$(sed -nE 's/^EDMA_MEM_BUDGET_MIB="\$\{EDMA_MEM_BUDGET_MIB:-([0-9]+)\}"/\1/p' "$root/config/host.env")"
   [ -n "$budget" ] && [ "$total" -le "$budget" ] && ok "steady memory limits $total MiB ≤ budget $budget MiB" || no "steady memory limits $total MiB exceed the budget ${budget:-?} MiB"
-  [ -n "$budget" ] && [ "$budget" -le $((12288 - 4096)) ] && ok "budget leaves ≥ 4 GiB of 12 GiB to other containers" || no "budget ${budget:-?} MiB leaves less than 4 GiB to other containers"
+  local dmem reserve
+  dmem="$(sed -nE 's/^EDMA_DOCKER_MEMORY_MIB="\$\{EDMA_DOCKER_MEMORY_MIB:-([0-9]+)\}"/\1/p' "$root/config/host.env")"
+  reserve="$(sed -nE 's/^EDMA_MEM_RESERVE_MIB="\$\{EDMA_MEM_RESERVE_MIB:-([0-9]+)\}"/\1/p' "$root/config/host.env")"
+  [ -n "$dmem" ] && [ "$dmem" -le 12288 ] && ok "Docker memory asked by default: $dmem MiB (≤ 12 GiB: a 16 GB Mac can give it)" || no "host.env: EDMA_DOCKER_MEMORY_MIB default ${dmem:-missing} is above 12288 (a 16 GB Mac cannot give it)"
+  [ -n "$reserve" ] && [ "$reserve" -ge 4096 ] && ok "default reserve for other containers: $reserve MiB (≥ 4 GiB)" || no "host.env: EDMA_MEM_RESERVE_MIB default ${reserve:-missing} leaves less than 4 GiB to other containers"
+  [ -n "$budget" ] && [ -n "$dmem" ] && [ -n "$reserve" ] && [ "$budget" -le $((dmem - reserve)) ] && ok "budget leaves ≥ $reserve MiB of $dmem MiB to other containers" || no "budget ${budget:-?} MiB leaves less than ${reserve:-?} MiB of ${dmem:-?} MiB to other containers"
+  grep -q 'if \[ "$EDMA_MEM_BUDGET_MIB" -le "$budget_room" \]; then ok' "$root/bin/mac-preflight.sh" \
+    && grep -q 'budget_room=$(( EDMA_DOCKER_MEMORY_MIB - EDMA_MEM_RESERVE_MIB ))' "$root/bin/mac-preflight.sh" \
+    && grep -q 'ge "$memb" "$(( (EDMA_DOCKER_MEMORY_MIB - 1024) \* 1048576 ))"' "$root/bin/mac-preflight.sh" \
+    && ok "preflight checks the memory plan and the engine against EDMA_DOCKER_MEMORY_MIB" || no "preflight does not check the memory plan / the engine's memory against EDMA_DOCKER_MEMORY_MIB"
 
   # 4. secrets guard (functional)
   local t sentinel out
@@ -141,7 +157,62 @@ L1_BEACON_URL=https://b.example/$key" && ok "refused: path with ';'" || no "L1 p
     [ "$(docker_setting '{"memoryMiB":12288}' MemoryMiB)" = 12288 ] || exit 8
     pc=$'Battery Power:\n sleep                1\nAC Power:\n disksleep            10\n sleep                0'
     [ "$(pmset_ac_value "$pc" sleep)" = 0 ] && [ "$(pmset_ac_value "$pc" disksleep)" = 10 ] || exit 9
-  ) && ok "volume, Docker settings and pmset parsers" || no "volume/Docker settings/pmset parser test $? failed"
+    # EDMA_DOCKER_DATA: where Docker's data must be, per mode (text in, reason out)
+    [ -z "$(docker_data_problem external "/Volumes/Test SSD/Docker" "/Volumes/Test SSD")" ] || exit 10
+    [ -n "$(docker_data_problem external "" "/Volumes/Test SSD")" ] || exit 11
+    [ -n "$(docker_data_problem external "/Users/x/Library/Containers/com.docker.docker/Data/vms/0/data" "/Volumes/Test SSD")" ] || exit 12
+    [ -n "$(docker_data_problem external "/Volumes/Test SSD2/Docker" "/Volumes/Test SSD")" ] || exit 13
+    [ -z "$(docker_data_problem internal "" "/Volumes/Test SSD")" ] || exit 14
+    [ -z "$(docker_data_problem internal "/Users/x/Library/Containers/com.docker.docker/Data/vms/0/data" "/Volumes/Test SSD")" ] || exit 15
+    [ -n "$(docker_data_problem internal "/Volumes/Test SSD/Docker" "/Volumes/Test SSD")" ] || exit 16
+    [ -n "$(docker_data_problem internal "/Volumes/Other/Docker" "/Volumes/Test SSD")" ] || exit 17
+    [ "$(EDMA_DOCKER_DATA=internal docker_data_mode)" = internal ] && [ "$(EDMA_DOCKER_DATA=external docker_data_mode)" = external ] || exit 18
+    ( EDMA_DOCKER_DATA=Internal docker_data_mode >/dev/null 2>&1 ) && exit 19
+    ( EDMA_DOCKER_DATA= docker_data_mode >/dev/null 2>&1 ) && exit 20
+    [ "$(free_gb /)" -ge 0 ] 2>/dev/null || exit 21
+    exit 0
+  ) && ok "volume, Docker settings, Docker-data mode and pmset parsers" || no "volume/Docker settings/Docker-data mode/pmset parser test $? failed"
+  grep -q '^EDMA_DOCKER_DATA="${EDMA_DOCKER_DATA:-external}"$' "$root/config/host.env" && ok "Docker data on the external volume by default (EDMA_DOCKER_DATA)" || no "host.env: EDMA_DOCKER_DATA does not default to external"
+
+  # 6b. EDMA_DOCKER_DATA, functional: bin/autostart.sh and bin/mac-preflight.sh against a fake
+  # HOME (Docker Desktop's settings file) and a stand-in `docker` (no daemon is contacted).
+  local fh="$t/dd home" shim="$t/shim" rcx
+  mkdir -p "$fh/Library/Group Containers/group.com.docker" "$shim" "$t/ah/run/config"; chmod 700 "$t/ah" "$t/ah/run"
+  printf '%s\n' '#!/bin/bash' 'case "$1 ${2:-}" in "info "*) exit 0 ;; "volume inspect") exit 1 ;; *) echo "stand-in docker: unexpected $*" >&2; exit 97 ;; esac' > "$shim/docker"; chmod 755 "$shim/docker"
+  dd_settings() { printf '%s\n' "$1" > "$fh/Library/Group Containers/group.com.docker/settings-store.json"; }
+  autostart() { # <EDMA_DOCKER_DATA> <volume> → the exit code; output in $t/as.out
+    ( export HOME="$fh" EDMA_HOME="$t/ah" EDMA_REPO_DIR="$t/repo" EDMA_DOCKER_DATA="$1" EDMA_EXTERNAL_VOLUME="$2" EDMA_AUTOSTART_TIMEOUT=0 PATH="$shim:$PATH"
+      bash "$root/bin/autostart.sh" ) > "$t/as.out" 2>&1; echo $?; }
+  dd_settings '{"DataFolder":"/Volumes/No Such EDMA Disk/Docker"}'
+  rcx="$(autostart external "/Volumes/No Such EDMA Disk")"
+  [ "$rcx" = 2 ] && ok "autostart, external: a missing volume (name with a space) is waited for, then refused (exit 2)" || no "autostart, external, volume missing: exit $rcx, expected 2: $(tail -1 "$t/as.out")"
+  rcx="$(autostart internal "/Volumes/No Such EDMA Disk")"
+  [ "$rcx" = 4 ] && grep -q "on a removable volume" "$t/as.out" && ok "autostart, internal: a data folder on a removable volume is refused (exit 4)" || no "autostart, internal, data on /Volumes: exit $rcx, expected 4: $(tail -1 "$t/as.out")"
+  dd_settings '{"DataFolder":null}'
+  echo '{}' > "$t/ah/run/config/genesis.json"
+  rcx="$(autostart internal "/Volumes/No Such EDMA Disk")"
+  [ "$rcx" = 5 ] && grep -q "no volume to wait for" "$t/as.out" && ok "autostart, internal: no volume waited for; a launched chain without its Docker volume is still refused (exit 5)" || no "autostart, internal, default data folder: exit $rcx, expected 5: $(tail -1 "$t/as.out")"
+  rcx="$(autostart "" "/Volumes/No Such EDMA Disk")"
+  [ "$rcx" = 2 ] && ok "autostart: an empty EDMA_DOCKER_DATA means external (the default), not internal" || no "autostart with EDMA_DOCKER_DATA empty: exit $rcx, expected 2 (external)"
+  rcx="$(autostart none "/Volumes/No Such EDMA Disk")"
+  [ "$rcx" = 8 ] && ok "autostart: an unknown EDMA_DOCKER_DATA is refused (exit 8)" || no "autostart with EDMA_DOCKER_DATA=none: exit $rcx, expected 8"
+  preflight() { # <EDMA_DOCKER_DATA> [NAME=VALUE]... → output in $t/pf.out (the exit code depends on the machine)
+    local m="$1"; shift
+    ( export HOME="$fh" EDMA_HOME="$t/ah" EDMA_REPO_DIR="$t/repo" EDMA_DOCKER_DATA="$m" EDMA_EXTERNAL_VOLUME="/Volumes/No Such EDMA Disk" "$@"
+      bash "$root/bin/mac-preflight.sh" --no-docker ) > "$t/pf.out" 2>&1 || true; }
+  preflight internal
+  grep -q "✓ disk image folder on the internal disk" "$t/pf.out" && ! grep -q "External volume" "$t/pf.out" \
+    && ok "preflight, internal: Docker's default data folder accepted, no external volume asked for" || no "preflight, internal: default data folder not accepted, or an external volume asked for"
+  preflight external
+  grep -q "✗ not mounted" "$t/pf.out" && grep -q "✗ Docker's disk image folder is the default (internal disk)" "$t/pf.out" \
+    && ok "preflight, external: a missing volume and a data folder on the internal disk both fail" || no "preflight, external: a missing volume or an internal data folder passed"
+  dd_settings '{"DataFolder":"/Volumes/No Such EDMA Disk/Docker","MemoryMiB":4096}'
+  preflight internal
+  grep -q "✗ Docker's disk image folder is '/Volumes/No Such EDMA Disk/Docker', on a removable volume" "$t/pf.out" \
+    && ok "preflight, internal: a data folder on a removable volume fails" || no "preflight, internal: a data folder on a removable volume passed"
+  grep -q "✗ memory 4096 MiB" "$t/pf.out" && ok "preflight: a Docker memory limit below EDMA_DOCKER_MEMORY_MIB fails" || no "preflight accepted a 4 GiB Docker"
+  preflight internal EDMA_DOCKER_MEMORY_MIB=8192
+  grep -q "✗ memory plan" "$t/pf.out" && ok "preflight: a smaller Docker without a smaller plan fails (budget + reserve > Docker's memory)" || no "preflight accepted a budget + reserve above Docker's memory"
 
   # 7. hygiene
   local scripts; scripts="$(ls "$root"/bin/* "$root"/lib/*.sh "$root"/l1-proxy/*.sh "$root"/op-node/*.sh)"
@@ -243,6 +314,16 @@ if [ "${1:-}" != "--no-selftest" ]; then
   mutate "proxy allows http to public hosts"    "sed -i.bak -E 's/\*\.\*\) fail \"\\\$name uses plain http/NEVER) fail \"\$name uses plain http/' l1-proxy/entrypoint.sh"
   mutate "volume check accepts HFS+"            "sed -i.bak -E 's/APFS\*\|apfs\*\) ;;/APFS*|apfs*|HFS*) ;;/' lib/mac.sh"
   mutate "data folder prefix check loosened"    "sed -i.bak -E 's#\"\\\$2\"/\*\) return 0#\"\\\$2\"*) return 0#' lib/mac.sh"
+  mutate "internal mode accepts a removable volume" "sed -i.bak -E 's#case \"\\\$data/\" in /Volumes/\\*\\) echo#case \"\$data/\" in /NoSuchRoot/*) echo#' lib/mac.sh"
+  mutate "an unknown EDMA_DOCKER_DATA accepted"  "sed -i.bak -E 's/in external\\|internal\\) printf/in *) printf/' lib/mac.sh"
+  mutate "Docker data on the internal disk by default" "sed -i.bak -E 's/EDMA_DOCKER_DATA:-external/EDMA_DOCKER_DATA:-internal/' config/host.env"
+  mutate "autostart ignores where Docker's data is" "sed -i.bak -E 's/^  \\[ -z \"\\\$prob\" \\] \\|\\| stop_with 4 /  [ -z \"\$prob\" ] || : /' bin/autostart.sh"
+  mutate "autostart never waits for the volume"  "sed -i.bak -E 's/^if \\[ \"\\\$mode\" = external \\]; then\$/if [ \"\$mode\" = never ]; then/' bin/autostart.sh"
+  mutate "external mode accepts any data folder" "sed -i.bak -E 's/elif ! data_on_volume \"\\\$data\" \"\\\$vol\"; then echo/elif false; then echo/' lib/mac.sh"
+  mutate "no reserve for other containers"      "sed -i.bak -E 's/EDMA_MEM_RESERVE_MIB:-4096/EDMA_MEM_RESERVE_MIB:-0/' config/host.env"
+  mutate "Docker memory asked above 12 GiB"     "sed -i.bak -E 's/EDMA_DOCKER_MEMORY_MIB:-12288/EDMA_DOCKER_MEMORY_MIB:-16384/' config/host.env"
+  mutate "preflight skips the memory plan"      "sed -i.bak -E 's/-le \"\\\$budget_room\" \\]; then ok/-le 999999 ]; then ok/' bin/mac-preflight.sh"
+  mutate "preflight: engine memory hard-coded low" "sed -i.bak -E 's/\\(EDMA_DOCKER_MEMORY_MIB - 1024\\) \\* 1048576/(1024) * 1048576/' bin/mac-preflight.sh"
   mutate "set -x in a script"                   "sed -i.bak -E 's/^(\. .*common\.sh\")$/\1\nset -x/' bin/health.sh"
   mutate "a script prints a secret file"        "printf '%s\\n' 'cat \"\$EDMA_SECRETS_DIR/l1.env\"' >> bin/status.sh"
   mutate "compose config unguarded"             "sed -i.bak -E 's/no-env-resolution/no-guard/g' bin/compose.sh"
