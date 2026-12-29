@@ -4,7 +4,7 @@ const { expect } = require("chai");
 const hre = require("hardhat");
 const { ethers } = hre;
 const { loadFixture, time } = require("@nomicfoundation/hardhat-network-helpers");
-const { u, e, GAS, deployBridgeFixture } = require("./_fixture");
+const { u, e, GAS, deployBridgeFixture, signerOnChain } = require("./_fixture");
 const B = require("../../script/bridge/lib");
 
 describe("bridge / deployment scripts (script/bridge/lib.js)", function () {
@@ -284,17 +284,6 @@ describe("bridge / deployment scripts (script/bridge/lib.js)", function () {
     });
 
     describe("a stand-in L1 EDM off the local chains (chain ids faked; everything else is the in-process chain)", function () {
-      const providerOnChain = (chainId) => new Proxy(ethers.provider, {
-        get(target, prop) {
-          if (prop === "getNetwork") return async () => ({ chainId: BigInt(chainId), name: "fake" });
-          const value = target[prop];
-          return typeof value === "function" ? value.bind(target) : value;
-        },
-      });
-      const signerOnChain = (signer, chainId) => {
-        const provider = providerOnChain(chainId);
-        return new Proxy(signer, { get: (t, p, receiver) => (p === "provider" ? provider : Reflect.get(t, p, receiver)) });
-      };
       const publicOptions = (f, l1ChainId, extra = {}) => options(f, {
         l1Signer: signerOnChain(f.admin, l1ChainId), l2Signer: signerOnChain(f.admin, 7410), l1Edm: undefined,
         name: "EDMA", symbol: "EDM", withLedger: true, keys: { l1KeyGiven: true, l2KeyGiven: true }, ...extra,

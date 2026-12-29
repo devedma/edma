@@ -9,6 +9,11 @@
 //   edsdTransfersOpen(provider, a)   EDSD.transfersOpen() of the L2 token (throws if it has none)
 //   deployEdmBridge(hre, options)    L1EDMBurnLedger on Ethereum + L2EDM on EDMA L2 (Part B), wired
 //   optionsFromEnv(hre, env)         the options of both, from environment variables
+//   testEdmRefusals(facts)           why a TEST EDM (SepoliaTestEDM) is not deployed on this L1
+//   deployTestL1Edm(hre, options)    the test EDM of a public testnet: a port of the live EDM, marked
+//                                    as a test token; never on Ethereum. Supply and ownership leave
+//                                    the deployer in the same run
+//   testEdmOptionsFromEnv(hre, env)  its options, from environment variables
 //
 // Nothing here touches EDSD, BurnReserve or any contract that already exists: it only reads them.
 const fs = require("fs");
@@ -451,6 +456,109 @@ async function deployEdmBridge(hre, o) {
   };
 }
 
+// ─── The test EDM of a public testnet ────────────────────────────────────────────
+// Ethereum itself: the real EDM lives there, a test copy never does.
+const MAINNET_CHAIN_ID = 1;
+const TEST_EDM_CONTRACT = "SepoliaTestEDM";
+const TEST_EDM_SUPPLY = E.parseUnits("500000000", 18);
+
+/// A local L1: the devnet's (900) or the in-process Hardhat chain of the tests (31337, 741).
+const isLocalL1 = (l1ChainId) => LOCAL_L1_CHAIN_IDS.includes(Number(l1ChainId)) || isLocalPair(l1ChainId, l1ChainId);
+
+/// Why a test EDM is not deployed. Pure. On a local L1 (devnet, in-process) only chain 1 is
+/// refused; on every other L1 the deployer must also end the run with nothing: an explicit key,
+/// and an owner and a holder that are named and are not the deployer.
+///
+///   l1ChainId, deployer, owner, holder, l1KeyGiven
+function testEdmRefusals(f) {
+  const why = [];
+  if (Number(f.l1ChainId) === MAINNET_CHAIN_ID) {
+    why.push(`L1 chain ${f.l1ChainId} is Ethereum: the test EDM (${TEST_EDM_CONTRACT}) is never deployed there, the real EDM is used`);
+    return why;
+  }
+  if (isLocalL1(f.l1ChainId)) return why;
+  if (!f.l1KeyGiven) why.push("EDMA_L1_DEPLOYER_KEY is required: the public development keys are never used on a public network");
+  for (const [who, name, what] of [[f.owner, "TEST_EDM_OWNER_ADDRESS", "owner"], [f.holder, "TEST_EDM_HOLDER_ADDRESS", "holder of the supply"]]) {
+    if (!who) why.push(`${name} is required: the ${what} of the test EDM has no default on a public network`);
+    else if (f.deployer && same(who, f.deployer)) {
+      why.push(`${name} is the L1 deployer ${f.deployer}: the deployer's key must end the run with no power and no tokens of its own`);
+    }
+  }
+  return why;
+}
+
+/// Deploys the test EDM on L1 with a plain CREATE from the deployer, sends the whole supply to
+/// `holder` and the ownership to `owner` (each only when it is not the deployer), reads
+/// everything back.
+///
+///   l1Signer   pays on L1                 owner, holder   default: the deployer (local L1 only)
+///   keys       { l1KeyGiven }             log (optional)
+async function deployTestL1Edm(hre, o) {
+  const log = o.log || (() => {});
+  const l1 = o.l1Signer.provider;
+  const l1ChainId = (await l1.getNetwork()).chainId;
+  const deployer = await o.l1Signer.getAddress();
+  const refusals = testEdmRefusals({ l1ChainId, deployer, owner: o.owner, holder: o.holder, l1KeyGiven: Boolean(o.keys && o.keys.l1KeyGiven) });
+  if (refusals.length) throw new Error(`refusing to deploy the test EDM on L1 chain ${l1ChainId}:\n  - ${refusals.join("\n  - ")}`);
+  const owner = E.getAddress(o.owner || deployer);
+  const holder = E.getAddress(o.holder || deployer);
+
+  const F = await hre.ethers.getContractFactory(TEST_EDM_CONTRACT, o.l1Signer);
+  const token = await F.deploy();
+  const receipt = await token.deploymentTransaction().wait();
+  const address = await token.getAddress();
+  log(`  test EDM ${address} on L1 chain ${l1ChainId} (tx ${receipt.hash}, gas ${receipt.gasUsed}) — a TEST token, NOT the real EDM`);
+
+  let supplyTx = null;
+  let ownerTx = null;
+  if (!same(holder, deployer)) {
+    supplyTx = (await (await token.transfer(holder, TEST_EDM_SUPPLY)).wait()).hash;
+    log(`  the whole supply sent to the holder ${holder} (tx ${supplyTx})`);
+  }
+  if (!same(owner, deployer)) {
+    ownerTx = (await (await token.transferOwnership(owner)).wait()).hash;
+    log(`  ownership transferred to ${owner} (tx ${ownerTx})`);
+  }
+
+  const [name, symbol] = [await token.name(), await token.symbol()];
+  const checks = [];
+  check(checks, "decimals() == 18", Number(await token.decimals()) === 18);
+  check(checks, "totalSupply() == 500,000,000", (await token.totalSupply()) === TEST_EDM_SUPPLY);
+  check(checks, "the holder has the whole supply", (await token.balanceOf(holder)) === TEST_EDM_SUPPLY, holder);
+  check(checks, "owner()", same(await token.owner(), owner), `expected ${owner}`);
+  check(checks, "the presale is active, as on Ethereum", await token.presaleActive());
+  check(checks, "name() and symbol() mark a test token", /test/i.test(name) && symbol !== "EDM", `${name} / ${symbol}`);
+  const erc165 = new E.Contract(address, TOKEN_ABI, l1); // the token has no supportsInterface: asked as the bridge asks
+  check(checks, "not a bridge-mintable token (it is escrowed by the bridge)", !(await supports(erc165, IFACE_OPTIMISM_MINTABLE)) && !(await supports(erc165, IFACE_LEGACY_MINTABLE)));
+  check(checks, "burn(uint256) is in the bytecode, as in the live EDM", await hasBurnSelector(l1, address));
+  if (!same(holder, deployer)) check(checks, "the deployer holds no test EDM", (await token.balanceOf(deployer)) === 0n);
+  failIfAny(checks, "test EDM");
+
+  return {
+    l1ChainId: Number(l1ChainId), address, deployTx: receipt.hash, deployBlock: receipt.blockNumber, gasUsed: receipt.gasUsed.toString(),
+    contract: TEST_EDM_CONTRACT, name, symbol, decimals: 18, owner, holder, deployer, supplyTx, ownerTx, checks,
+  };
+}
+
+/// Options of deployTestL1Edm from the environment: EDMA_L1_RPC_URL, EDMA_L1_DEPLOYER_KEY (local
+/// L1: the development account BRIDGE_DEV_INDEX), TEST_EDM_OWNER_ADDRESS, TEST_EDM_HOLDER_ADDRESS.
+async function testEdmOptionsFromEnv(hre, env = process.env) {
+  if (!env.EDMA_L1_RPC_URL) throw new Error("EDMA_L1_RPC_URL is required: the RPC of the L1 the test EDM is deployed on");
+  const l1Provider = new hre.ethers.JsonRpcProvider(env.EDMA_L1_RPC_URL);
+  const l1ChainId = Number((await l1Provider.getNetwork()).chainId);
+  const devIndex = env.BRIDGE_DEV_INDEX !== undefined && env.BRIDGE_DEV_INDEX !== "" ? Number(env.BRIDGE_DEV_INDEX) : DEFAULT_DEV_INDEX;
+  if (!Number.isInteger(devIndex) || devIndex < 0) throw new Error(`BRIDGE_DEV_INDEX must be a non-negative integer, got: ${env.BRIDGE_DEV_INDEX}`);
+  let key = env.EDMA_L1_DEPLOYER_KEY;
+  if (!key) {
+    if (!isLocalL1(l1ChainId)) throw new Error("EDMA_L1_DEPLOYER_KEY is required on a public network");
+    key = devWallet(devIndex).privateKey;
+  }
+  const o = { l1Signer: new hre.ethers.Wallet(key, l1Provider), l1ChainId, keys: { l1KeyGiven: Boolean(env.EDMA_L1_DEPLOYER_KEY) } };
+  if (env.TEST_EDM_OWNER_ADDRESS) o.owner = addressOption(env.TEST_EDM_OWNER_ADDRESS, "TEST_EDM_OWNER_ADDRESS");
+  if (env.TEST_EDM_HOLDER_ADDRESS) o.holder = addressOption(env.TEST_EDM_HOLDER_ADDRESS, "TEST_EDM_HOLDER_ADDRESS");
+  return o;
+}
+
 /// Options of both deployments from the environment (see README.md for the list).
 /// `l2Provider` is Hardhat's provider (the --network), the L1 comes from EDMA_L1_RPC_URL.
 async function optionsFromEnv(hre, env = process.env) {
@@ -535,4 +643,5 @@ module.exports = {
   IFACE_OPTIMISM_MINTABLE, IFACE_LEGACY_MINTABLE, IFACE_ERC165, BRIDGE_ABI, TOKEN_ABI,
   devWallet, addressOption, isLocalPair, standInL1EdmAllowed, bridgeRefusals, checkBridges, supports, hasBurnSelector,
   checkL1EDSD, failIfAny, deployL1EDSD, edsdTransfersOpen, deployEdmBridge, optionsFromEnv, edsdFromDeployment, writeOut,
+  MAINNET_CHAIN_ID, TEST_EDM_CONTRACT, TEST_EDM_SUPPLY, testEdmRefusals, deployTestL1Edm, testEdmOptionsFromEnv,
 };

@@ -28,6 +28,20 @@ function interfaceId(signatures) {
   return ethers.toBeHex(x, 4);
 }
 
+/// `signer` as if its chain had another id (everything else is the in-process chain): the
+/// deployment code decides its safety rails by the chain id it reads.
+const providerOnChain = (chainId) => new Proxy(ethers.provider, {
+  get(target, prop) {
+    if (prop === "getNetwork") return async () => ({ chainId: BigInt(chainId), name: "fake" });
+    const value = target[prop];
+    return typeof value === "function" ? value.bind(target) : value;
+  },
+});
+const signerOnChain = (signer, chainId) => {
+  const provider = providerOnChain(chainId);
+  return new Proxy(signer, { get: (t, p, receiver) => (p === "provider" ? provider : Reflect.get(t, p, receiver)) });
+};
+
 async function deployBridgeFixture() {
   const [admin, guardian, minter, alice, bob, carol, operator, offRamp, stranger, newAdmin] = await ethers.getSigners();
   const deploy = async (name, ...args) => (await ethers.getContractFactory(name)).deploy(...args);
@@ -159,4 +173,4 @@ function prng(seed) {
   return { next, int: (n) => Math.floor(next() * n), pick: (list) => list[Math.floor(next() * list.length)] };
 }
 
-module.exports = { id, u, e, GAS, RELAY_GAS, ADMIN_DELAY, EDM_SUPPLY, IFACE, interfaceId, deployBridgeFixture, deployWithReserve, prng };
+module.exports = { id, u, e, GAS, RELAY_GAS, ADMIN_DELAY, EDM_SUPPLY, IFACE, interfaceId, signerOnChain, deployBridgeFixture, deployWithReserve, prng };
