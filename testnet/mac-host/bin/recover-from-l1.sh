@@ -14,6 +14,7 @@ need docker "Docker Desktop"
 [ -f "$EDMA_RUN_DIR/config/genesis.json" ] || die "no genesis in $EDMA_RUN_DIR (restore a backup first: bin/restore.sh)"
 docker volume inspect "${EDMA_COMPOSE_PROJECT}_reth_data" >/dev/null 2>&1 && \
   [ "${EDMA_RECOVER_EXISTING:-0}" != 1 ] && die "the chain volume ${EDMA_COMPOSE_PROJECT}_reth_data exists: this is for LOST data. (EDMA_RECOVER_EXISTING=1 to re-derive anyway)"
+fresh_volumes "$(genesis_hash)"   # SafeDB, the keeper's state and Blockscout's database of another chain
 rm -f "$EDMA_STATE_DIR/stopped"
 say "1. op-reth + op-node, sequencer stopped"
 EDMA_SEQUENCER_STOPPED=true compose up -d l1 op-reth op-node

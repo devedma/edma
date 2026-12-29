@@ -31,6 +31,8 @@ say()  { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 die()  { echo "ERROR: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "'$1' is required on the host"; }
 need docker; need jq; need curl
+# shellcheck disable=SC1091
+. "$TESTNET_DIR/scripts/docker-state.sh"
 
 compose() {
   # Mode "sepolia" (an external L1 through the provider proxy): the Mac-host project of
@@ -171,22 +173,9 @@ KEYS
   echo "     ✓ the five service keys belong to their addresses in roles.env"
 }
 
-# fresh_volumes <this launch>: the Docker volumes of this project must be the ones this launch made.
-# Those of an earlier chain would be taken over silently (op-reth's database, the keeper's state,
-# Blockscout's). RUN_DIR/volumes.launch records what this launch may own: "02" (only op-deployer's
-# cache can exist), then the hash of the L2 genesis, written before the first start of the chain.
-fresh_volumes() {
-  local mark="$RUN_DIR/volumes.launch" had="" old
-  [ ! -f "$mark" ] || had="$(cat "$mark")"
-  [ "$had" != "$1" ] || [ "$1" = 02 ] || return 0
-  old="$(docker volume ls -q)" || die "Docker does not list its volumes"
-  old="$(grep "^${PROJECT}_" <<< "$old" || true)"
-  [ -z "$had" ] || old="$(grep -vx "${PROJECT}_deployer_cache" <<< "$old" || true)"
-  [ -z "$old" ] || die "Docker volumes of an EARLIER installation of $PROJECT exist; this launch would continue on their data:
-$(sed 's/^/     /' <<< "$old")
-   Nothing was sent or started. Removing them is the owner's decision: README of testnet/mac-host, \"Volumes of an earlier test\"."
-  printf '%s\n' "$1" > "$mark"
-}
+# chain_recorded: op-deployer's state names the deployed chain (v0.9.0 writes it right after the
+# transaction, appliedIntent only at the very end). `apply` then goes on without a transaction.
+chain_recorded() { jq -e '(.opChainDeployments // []) | length > 0' "$RUN_DIR/deployer/state.json" >/dev/null 2>&1; }
 
 # chain_check: the deployed L1 contracts and the L2 genesis, read back (smoke/check-chain.js).
 chain_check() { node_net -e EDMA_STANDARD_CLOCKS -- smoke/check-chain.js || die "the deployed chain is not the one asked for: do not go on"; }

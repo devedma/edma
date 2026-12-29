@@ -8,14 +8,21 @@ load_deployer_key
 T=$(t0)
 WORK="$RUN_DIR/deployer"; mkdir -p "$WORK" "$RUN_DIR/config"
 
-# An apply that was cut off after its transaction was mined, but before op-deployer wrote it down,
-# can never be repeated: the contracts exist already at the addresses its salt gives, and every new
-# try reverts (seen on the local L1, 29 Dec 2026). So an unfinished state is set aside, and a new one
-# with a new salt deploys a second, complete set; the first is used by nobody. Cost: one more transaction (9 M gas).
-if [ -f "$WORK/state.json" ] && [ -f "$RUN_DIR/apply.log" ] && ! jq -e '.appliedIntent and .opChainDeployments' "$WORK/state.json" >/dev/null 2>&1; then
-  old="state.unfinished-$(date -u +%Y%m%dT%H%M%SZ).json"
-  mv "$WORK/state.json" "$WORK/$old"
-  echo "   ! an earlier apply did not finish: its state is kept as deployer/$old, a new one is made"
+# Asked again here: two terminals can have waited at the key prompt.
+[ -z "$(op_deployer_containers)" ] || die "op-deployer is already working for this project (docker ps --filter label=edma.op-deployer); nothing was sent"
+if ! chain_recorded; then
+  [ ! -e "$RUN_DIR/config/rollup.json" ] || die "config/rollup.json exists, but deployer/state.json is missing, unreadable or names no chain: going on would deploy ANOTHER chain over these records. Put run/deployer/state.json of the latest backup (mac-host/bin/backup.sh) back into $WORK; nothing was sent"
+  # An apply cut off after its transaction was mined, but before op-deployer wrote it down, can never
+  # be repeated: the contracts exist already at the addresses its salt gives, and every new try
+  # reverts (seen on the local L1, 29 Dec 2026). So a state that names no chain is set aside, and a
+  # new one with a new salt deploys a second, complete set; the first is used by nobody. Cost: the
+  # transaction once more (55.0 M gas with Sepolia's gas schedule, testnet README 8.0). A state that names
+  # the chain stays: apply finishes it without a transaction.
+  if [ -f "$WORK/state.json" ] && [ -f "$RUN_DIR/apply.log" ]; then
+    old="state.unfinished-$(date -u +%Y%m%dT%H%M%SZ).json"
+    mv "$WORK/state.json" "$WORK/$old"
+    echo "   ! an earlier apply did not finish: its state is kept as deployer/$old, a new one is made"
+  fi
 fi
 if [ ! -f "$WORK/state.json" ]; then
   say "op-deployer init (state file)"
@@ -61,5 +68,6 @@ EOT
 echo "   respected game type: $GAME_TYPE  (5 = SUPER_PERMISSIONED)"
 jq '{l1_chain_id, l2_chain_id, block_time, seq_window_size, karst_time, lagoon_time, batch_inbox_address, deposit_contract_address, l1_system_config_address, l2_time: .genesis.l2_time, gasLimit: .genesis.system_config.gasLimit}' "$RUN_DIR/config/rollup.json"
 jq '{OptimismPortalProxy, SystemConfigProxy, L1CrossDomainMessengerProxy, L1StandardBridgeProxy, DisputeGameFactoryProxy, AnchorStateRegistryProxy, OptimismMintableErc20FactoryProxy, OpcmV2Impl}' "$RUN_DIR/config/l1.json"
-if launch_mode; then say "Read back from the chain (read-only)"; chain_check; fi
+# From here the volumes that a start creates (04, or bin/edma up) are this chain's.
+if launch_mode; then say "Read back from the chain (read-only)"; chain_check; fresh_volumes "$(genesis_hash)"; fi
 took "$T" "03-apply"

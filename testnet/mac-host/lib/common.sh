@@ -205,7 +205,8 @@ mib() {
 docker_up() { docker info >/dev/null 2>&1; }
 compose() { "$MAC_DIR/bin/compose.sh" "$@"; }
 container() { printf 'edma-tn-%s' "$1"; }   # container names of this project's own services
-# The op-deployer containers of this project that run now (label: deployer() in testnet/scripts/lib.sh).
-op_deployer_containers() { docker ps -q --filter "label=edma.op-deployer=$EDMA_COMPOSE_PROJECT"; }
+PROJECT="$EDMA_COMPOSE_PROJECT"; RUN_DIR="$EDMA_RUN_DIR"
+# shellcheck disable=SC1091
+. "$TESTNET_DIR/scripts/docker-state.sh"
 
 ts() { date '+%Y-%m-%d %H:%M:%S'; }

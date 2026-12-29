@@ -6,7 +6,7 @@
 # Into EDMA_BACKUP_DIR/<UTC time>/ (0700): from EDMA_HOME/run the op-deployer workdir (intent,
 # state.json), superchain.json, implementations.json, config/{genesis,rollup,l1,deploy-config,
 # l1-chain-config}.json, proposer.env (game factory address), l1.env of the run (mode and chain
-# id), the EDMA address files and Safe batch files (run/edma/*.json); roles.env (addresses only);
+# id), the EDMA address files, Safe batch files and ABIs (run/edma/*.json, run/edma/artifacts); roles.env (addresses only);
 # the keeper's state file (from its volume); the git commit and the pins; optionally a pg_dump of
 # Blockscout. A MANIFEST with SHA-256 of every file. Then a scan: if any file looks like a key,
 # the backup is refused and moved aside.
@@ -29,8 +29,9 @@ copy() { # <relative path under run> — copied when present
 }
 for f in deployer/intent.toml deployer/state.json superchain.json implementations.json \
          config/genesis.json config/rollup.json config/l1.json config/deploy-config.json config/l1-chain-config.json \
-         proposer.env l1.env volumes.launch steps.txt timings.txt; do copy "$f"; done
+         proposer.env l1.env steps.txt timings.txt; do copy "$f"; done
 for f in "$EDMA_RUN_DIR"/edma/*.json; do [ -e "$f" ] && copy "edma/$(basename "$f")"; done
+while IFS= read -r f; do copy "${f#"$EDMA_RUN_DIR"/}"; done < <(find "$EDMA_RUN_DIR/edma/artifacts" -type f 2>/dev/null)   # ABIs: the signing sheet decodes with them
 [ -f "$EDMA_SECRETS_DIR/roles.env" ] && cp -p "$EDMA_SECRETS_DIR/roles.env" "$dest/roles.env"
 if $DOCKER && docker_up; then
   docker cp "$(container keeper):/state/keeper-state.json" "$dest/keeper-state.json" >/dev/null 2>&1 || true

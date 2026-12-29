@@ -8,7 +8,7 @@
 # standard values apply (proof maturity 7 d, game clock 3.5 d, finality delay 3.5 d).
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 if launch_mode; then
-  [ ! -e "$RUN_DIR/config/rollup.json" ] || die "$RUN_DIR/config/rollup.json exists: this chain is deployed already. Step 02 would make other shared contracts under it; nothing was sent"
+  [ ! -e "$RUN_DIR/config/rollup.json" ] && ! chain_recorded || die "this chain is deployed already (config/rollup.json or deployer/state.json in $RUN_DIR). Step 02 would make other shared contracts under it; nothing was sent"
   fresh_volumes 02
   [ -n "${EDMA_STANDARD_CLOCKS:-}" ] || die "EDMA_STANDARD_CLOCKS is not set: run this step with testnet/mac-host/bin/launch-step.sh"
   launch_check; service_keys_check
