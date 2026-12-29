@@ -25,14 +25,17 @@
 #      hourly proposals, op-node 4 L1 confirmations; the L1 proxy replaces anvil
 #   9. LaunchAgents: without --install nothing is written; templates lint after rendering
 #  10. backup: keys and provider URLs never enter a backup (a planted key file refuses it)
-#  11. every shell script parses (bash -n)
+#  11. the launch path of testnet/scripts (no Docker: a stub records its arguments): recognised only
+#      without keys.env; USDvf closed; standard clocks; --send refused without a dry run of the same
+#      inputs; a typed key is never an argument; script containers get roles.env, no other secret
+#  12. every shell script parses (bash -n)
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TESTNET="$(cd "$HERE/.." && pwd)"
 TMPROOT="${TMPDIR:-/tmp}"
 
 validate() { # <mac-host dir> → prints findings, returns the number of failures
-  local root="$1" fails=0
+  local root="$1" fails=0 testnet; testnet="$(cd "$1/.." && pwd)"
   no() { echo "  ✗ $*"; fails=$((fails + 1)); }
   ok() { echo "  ✓ $*"; }
   local files="$root/compose.yaml $root/compose.explorer.yaml $root/compose/rollup.yaml $root/compose/explorer.yaml"
@@ -45,7 +48,7 @@ validate() { # <mac-host dir> → prints findings, returns the number of failure
     printf '%s' "$value" | grep -Eq '^[a-z0-9./_-]+:v?[0-9][0-9A-Za-z.-]*@sha256:[0-9a-f]{64}$' \
       && ok "pinned: $name" || no "config/versions.env: $name is not <image>:<version>@sha256:<digest>"
   done < "$root/config/versions.env"
-  vars="$(sed -nE 's/^([A-Z_]+_IMAGE)=.*/\1/p' "$root/config/versions.env" "$TESTNET/versions.env" | sort -u)"
+  vars="$(sed -nE 's/^([A-Z_]+_IMAGE)=.*/\1/p' "$root/config/versions.env" "$testnet/versions.env" | sort -u)"
   while IFS= read -r line; do
     value="$(printf '%s' "$line" | sed -E 's/^.*image:[[:space:]]*//')"
     case "$value" in
@@ -221,9 +224,41 @@ L1_BEACON_URL=https://b.example/$key" && ok "refused: path with ';'" || no "L1 p
   ( export EDMA_HOME="$t/bh" EDMA_REPO_DIR="$t/repo" EDMA_BACKUP_DIR="$t/bk2"; bash "$root/bin/backup.sh" --no-docker ) >/dev/null 2>&1 \
     && no "backup accepted a planted key" || ok "backup refuses a planted key"
 
-  # 11. syntax
+  # 11. the launch path
+  grep -q '^EDMA_STANDARD_CLOCKS="${EDMA_STANDARD_CLOCKS:-1}"' "$h" && ok "standard clocks (D5) by default" || no "standard clocks are not the default"
+  local delay need_sigs; delay="$(sed -nE 's/^EDMA_LAUNCH_ADMIN_DELAY=.*:-([0-9]+)\}"/\1/p' "$h")"; need_sigs="$(sed -nE 's/^EDMA_LAUNCH_SAFE_THRESHOLD=.*:-([0-9]+)\}"/\1/p' "$h")"
+  [ "${delay:-0}" -ge 86400 ] && [ "${need_sigs:-0}" -ge 2 ] && ok "admin delay ${delay} s, Safe with $need_sigs signatures" || no "admin delay under a day or a Safe with one signature"
+  mkdir -p "$t/ls" "$t/lr/config" "$t/lr/edma" "$t/dstub"
+  printf 'L1_MODE=sepolia\nL1_CHAIN_ID=11155111\n' > "$t/lr/l1.env"; echo '{}' > "$t/lr/config/l1.json"
+  printf 'EDMA_DEPLOYER_ADDRESS=0x%040d\n' 1 > "$t/ls/roles.env"; echo "L1_RPC_URL=$sentinel" > "$t/ls/l1.env"
+  printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "%s"\n' "$t/docker.args" > "$t/dstub/docker"; chmod +x "$t/dstub/docker"
+  launch() { # <commands after sourcing lib.sh>: their output, everything pointed at the test directories
+    ( unset EDSD_TRANSFERS EDMA_DRY_RUN EDMA_STANDARD_CLOCKS L1_MODE; [ -z "${2:-}" ] || export "${2?}"
+      export EDMA_SECRETS_DIR="$t/ls" EDMA_RUN_DIR="$t/lr" PATH="$t/dstub:$PATH"
+      bash -c '. "$0/scripts/lib.sh"; '"$1" "$testnet" ) 2>&1
+  }
+  [ "$(launch 'launch_mode && echo launch')" = launch ] || no "mode sepolia without keys.env is not taken as the launch"
+  echo "EDMA_DEPLOYER=0x1" > "$t/ls/keys.env"; [ -z "$(launch 'launch_mode && echo launch')" ] && ok "launch path only without keys.env" || no "a rehearsal with keys.env takes the launch path"; rm "$t/ls/keys.env"
+  out="$(launch 'echo went-on' EDSD_TRANSFERS=open)"; [[ "$out" == *"D-30"* && "$out" != *went-on* ]] && ok "refused: USDvf open on the launch" || no "the launch accepts EDSD_TRANSFERS=open"
+  out="$(launch 'require_dry_run x.sh; echo went-on')"; [[ "$out" == *"no successful dry run"* ]] || no "a step sends without a dry run"
+  launch 'launch_fingerprint > "$RUN_DIR/edma/dry-run-x.sh.ok"' >/dev/null
+  [ "$(launch 'require_dry_run x.sh; echo went-on')" = went-on ] || no "a valid dry run is not accepted"
+  out="$(launch 'require_dry_run x.sh; echo went-on' EDMA_LAUNCH_ADMIN_DELAY=1)"; [[ "$out" != *went-on* ]] || no "a dry run with other settings is accepted"
+  echo "SAFE_OWNER_1_ADDRESS=0x2" >> "$t/ls/roles.env"
+  out="$(launch 'require_dry_run x.sh; echo went-on')"; [[ "$out" != *went-on* ]] && ok "sending needs a dry run of the same addresses and settings" || no "a dry run with other addresses is accepted"
+  local f; for f in 05-edma-deploy launch-safe; do
+    awk -v f="$f.sh" '$0 ~ "^[^#]*require_dry_run " f { d = NR } /^[^#]*load_deployer_key EDMA_DEPLOYER/ && !k { k = NR } END { exit !(d && k && d < k) }' "$testnet/scripts/$f.sh" || no "$f.sh asks for the key before it checks the dry run"
+  done
+  : > "$t/docker.args"; ( printf '%s\n' "$sentinel" | launch 'load_deployer_key EDMA_DEPLOYER; node_net -- smoke/x.js' ) > "$t/typed.out"
+  grep -q 'key-address.js' "$t/docker.args" && grep -q 'smoke/x.js' "$t/docker.args" || no "the typed key was not checked against its address"
+  grep -q "$sentinel" "$t/docker.args" "$t/typed.out" && no "the typed key is on a command line or printed" || ok "the typed key reaches containers by name only"
+  grep -q "$t/ls/roles.env:" "$t/docker.args" && ! grep -Eq "$t/ls:|$t/ls/l1.env" "$t/docker.args" && ok "script containers get roles.env, not the other secrets" || no "a script container gets the whole secrets directory"
+  out="$( export EDMA_SECRETS_DIR="$t/ls" EDMA_RUN_DIR="$t/lr" PATH="$t/dstub:$PATH"; unset EDMA_STANDARD_CLOCKS; bash "$testnet/scripts/02-bootstrap.sh" 2>&1 < /dev/null )"
+  [[ "$out" == *"EDMA_STANDARD_CLOCKS is not set"* ]] && ok "refused: step 02 without a decision on the clocks" || no "step 02 runs on the launch without EDMA_STANDARD_CLOCKS"
+
+  # 12. syntax
   local s
-  for s in $scripts "$root/test/validate.sh"; do bash -n "$s" 2>/dev/null || no "bash -n: $s"; done
+  for s in $scripts "$root"/test/*.sh "$testnet"/scripts/*.sh; do bash -n "$s" 2>/dev/null || no "bash -n: $s"; done
   ok "shell scripts parse"
   rm -r "$t"
   return "$fails"
@@ -238,12 +273,16 @@ validate "$HERE"; rc=$?
 if [ "${1:-}" != "--no-selftest" ]; then
   echo; echo "== self-test: each broken copy must be rejected"
   st=0; n=0
-  copy() { local d; d="$(mktemp -d "$TMPROOT/edma-mac-mut.XXXXXX")"; mkdir -p "$d/mac-host"; ( cd "$HERE" && tar cf - . ) | ( cd "$d/mac-host" && tar xf - ); cp "$TESTNET/versions.env" "$d/"; echo "$d"; }
-  d="$(copy)"; if TESTNET="$TESTNET" validate "$d/mac-host" >/dev/null 2>&1; then echo "  ✓ an unmodified copy passes"; else echo "  ✗ an unmodified copy FAILS: the self-test proves nothing"; st=$((st + 1)); fi; rm -r "$d"
+  copy() { # testnet/ without its run state, and the files launch_fingerprint reads of the repository
+    local d; d="$(mktemp -d "$TMPROOT/edma-mac-mut.XXXXXX")"; mkdir -p "$d/testnet" "$d/packages/contracts/src" "$d/packages/contracts/script" "$d/scripts"
+    touch "$d/packages/contracts/hardhat.config.js" "$d/scripts/docker-hardhat.sh"
+    ( cd "$TESTNET" && tar cf - mac-host scripts smoke safe config versions.env ) | ( cd "$d/testnet" && tar xf - ); echo "$d"
+  }
+  d="$(copy)"; if validate "$d/testnet/mac-host" >/dev/null 2>&1; then echo "  ✓ an unmodified copy passes"; else echo "  ✗ an unmodified copy FAILS: the self-test proves nothing"; st=$((st + 1)); fi; rm -r "$d"
   mutate() { # label, command run inside the copy
     local d; d="$(copy)"; n=$((n + 1))
-    ( cd "$d/mac-host" && eval "$2" )
-    if validate "$d/mac-host" >/dev/null 2>&1; then echo "  ✗ NOT detected: $1"; st=$((st + 1)); else echo "  ✓ detected: $1"; fi
+    ( cd "$d/testnet/mac-host" && eval "$2" )
+    if validate "$d/testnet/mac-host" >/dev/null 2>&1; then echo "  ✗ NOT detected: $1"; st=$((st + 1)); else echo "  ✓ detected: $1"; fi
     rm -r "$d"
   }
   mutate "an image without a digest"            "sed -i.bak -E 's/^(NGINX_IMAGE=[^@]+)@sha256:.*/\1/' config/versions.env"
@@ -284,6 +323,18 @@ if [ "${1:-}" != "--no-selftest" ]; then
   mutate "launchagent installs by default"      "sed -i.bak -E 's/^MODE=print;/MODE=install;/' bin/launchagent.sh"
   mutate "backup keeps key files"               "sed -i.bak -E 's/^for f in deployer\/intent.toml/cp \"\$EDMA_SECRETS_DIR\"\/*.env \"\$dest\"\/ 2>\/dev\/null; for f in deployer\/intent.toml/' bin/backup.sh"
   mutate "backup scan removed"                  "sed -i.bak -E 's/^  mv \"\\\$dest\" \"\\\$dest.REFUSED\"/  :/; s/^  die \"a file in the backup looks like a key.*/  :/' bin/backup.sh"
+  mutate "short clocks by default"              "sed -i.bak -E 's/EDMA_STANDARD_CLOCKS:-1/EDMA_STANDARD_CLOCKS:-0/' config/host.env"
+  mutate "clocks guard of step 02 removed"      "sed -i.bak -E '/EDMA_STANDARD_CLOCKS is not set/d' ../scripts/02-bootstrap.sh"
+  mutate "admin delay of the rehearsal"         "sed -i.bak -E 's/EDMA_LAUNCH_ADMIN_DELAY:-172800/EDMA_LAUNCH_ADMIN_DELAY:-60/' config/host.env"
+  mutate "a Safe with one signature"            "sed -i.bak -E 's/EDMA_LAUNCH_SAFE_THRESHOLD:-2/EDMA_LAUNCH_SAFE_THRESHOLD:-1/' config/host.env"
+  mutate "launch path with keys.env"            "sed -i.bak -E 's/^(launch_mode\(\) .*) && \[ ! -f .*/\1; }/' ../scripts/lib.sh"
+  mutate "USDvf open on the launch"             "sed -i.bak -E '/USDvf launches closed/d' ../scripts/lib.sh"
+  mutate "sending without a dry run"            "sed -i.bak -E 's/^require_dry_run\(\) \{.*/require_dry_run() { return 0/' ../scripts/lib.sh"
+  mutate "dry run not bound to the addresses"   "sed -i.bak -E 's/cat \"\\\$SECRETS_DIR\/roles.env\" /cat /' ../scripts/lib.sh"
+  mutate "dry run not bound to the settings"    "sed -i.bak -E '/env \| grep .\^EDMA_LAUNCH_/s/env/true/' ../scripts/lib.sh"
+  mutate "step 05 sends without a dry run"      "sed -i.bak -E 's/require_dry_run 05-edma-deploy.sh; //' ../scripts/05-edma-deploy.sh"
+  mutate "the typed key as an argument"         "sed -i.bak -E 's/-e DEPLOYER_ROLE -e DEPLOYER_PRIVATE_KEY /-e DEPLOYER_PRIVATE_KEY=\"\\\$DEPLOYER_PRIVATE_KEY\" /' ../scripts/lib.sh"
+  mutate "all secrets in a script container"    "sed -i.bak -E 's/^    secrets=\(\)/    :/' ../scripts/lib.sh"
   [ "$st" -eq 0 ] && echo "SELF-TEST: OK ($n mutations detected)" || echo "SELF-TEST: $st of $n mutation(s) NOT detected"
   rc=$((rc + st))
 fi

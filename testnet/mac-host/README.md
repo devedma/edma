@@ -56,7 +56,7 @@ rehearsed one (`testnet/README.md` §4, §7; plan §9.7), run in a new L1 mode `
 | `bin/launchagent.sh`, `bin/autostart.sh` | LaunchAgents (print by default, `--install` by the owner); what runs at login |
 | `bin/backup.sh`, `bin/restore.sh`, `bin/recover-from-l1.sh` | state backup (never keys), restore, rebuild of the chain from L1 |
 | `bin/explorer-config.sh`, `bin/render-config.sh` | generated, non-secret configuration in `EDMA_HOME/state` |
-| `test/validate.sh` | static checks + functional guard tests + 38 mutations, no Docker |
+| `test/validate.sh` | static checks + functional guard tests + 50 mutations, no Docker |
 
 Edits outside this directory (all small, all for mode `sepolia`): `testnet/scripts/lib.sh` (its
 `compose()` hands over to `bin/compose.sh`), `01-l1-up.sh` (mode `sepolia`: start the proxy, check
@@ -99,13 +99,71 @@ Agents never see a key, a provider URL with its key, or the tunnel token. They r
 | --- | --- | --- | --- |
 | O1 | Create `EDMA_HOME` | `bash testnet/mac-host/bin/secrets-init.sh --templates` (0700 dir, generated `jwt.hex`, `explorer.env`, `grafana.env`; templates to fill) | — |
 | O2 | **Generate the operational keys** on this Mac | `bash testnet/mac-host/bin/owner-keygen.sh sequencer` — and `batcher`, `proposer`, `relayer`, `keeper`. Each key goes straight into its 0600 file (made by `cast wallet new` in the pinned Foundry image, `--network none`); only the address is printed and appended to `roles.env`. The challenger key is not used by any running service: generate it elsewhere, keep it offline, put only its address in `roles.env` | the five addresses |
-| O3 | The **L1 deployer** | a fresh throw-away EOA, generated the same way elsewhere or in a wallet; its key is typed at the silent prompt of step 02/03 and never stored (`load_deployer_key`, plan H7) | its address |
-| O4 | **Safes** (plan D9/H4): L1 ProxyAdmin owner + SystemConfig owner, Guardian, L2 admin Safe | hardware-wallet owners; addresses into `roles.env` (`testnet/.env.example`: the L2 ProxyAdmin owner is the **aliased** L1 Safe) | Safe addresses |
+| O3 | The **accounts kept in wallets**: two deployers and the roles of 3.1 | new accounts in the owner's wallet app. The keys of the two deployers are typed at a silent prompt when a step asks for them; no file ever holds them | their addresses |
+| O4 | **Safes** (3.2): one on Sepolia before the launch, one on L2 between steps 04 and 05 | Sepolia: [app.safe.global](https://app.safe.global), network Sepolia. L2: `bin/launch-step.sh safe`, no app needed | the two Safe addresses |
 | O5 | **L1 provider account** (plan D11/H3): Sepolia execution RPC **and** beacon API, with `eth_estimateGas` above 60 M gas (testnet README 6.9) and `/eth/v1/beacon/blobs` | write `EDMA_HOME/l1.env` from `secrets.example/l1.env.example` (path-style URLs, key in the path; `chmod 600`) | provider name, plan limits |
 | O6 | **Cloudflare**: account, move `edmascan.com`'s DNS to Cloudflare (bought 3 Dec 2026; DNS not yet there), create a Zero Trust **tunnel** (Networks → Tunnels → Create, connector "Docker"), add the public hostnames of section 9 | put the token (the long string after `--token`) alone in `EDMA_HOME/tunnel.token`, `chmod 600` | tunnel name, the hostnames |
-| O7 | **Sepolia ETH** (plan H9, testnet README 8.0): deployer 4.0 (op-deployer ≈ 0.37 ETH at 1 gwei; the guard stops at 2.0), batcher 1.0, proposer 1.0 (≈ 0.026 ETH/day), relayer 0.5, keeper 0.5 (+ L2 gas through a deposit), EDMA deployer 0.5 | from a faucet or a funded wallet, to the addresses of `roles.env` | funding tx hashes |
-| O8 | **Sign with the Safes**: the EDMA hand-over (H15), attestor admissions (H16), USDvf participants (D-30) | Transaction Builder files checked with `script/ops/txbuilder-check.js` (testnet README 6.3) | executed tx hashes |
+| O7 | **Sepolia ETH**: 7.5 ETH as in 3.3 | from the owner's funded wallet to the addresses of `roles.env` | funding tx hashes |
+| O8 | **Sign**: the hand-over (step 06), later attestor admissions (H16) and USDvf participants (D-30) | L2 transactions from the owners' wallets, printed by `bin/launch-step.sh 06` / `sheet` (3.4) | executed tx hashes |
 | O9 | System settings: power (section 7), LaunchAgents (`bin/launchagent.sh --install`), Time Machine exclusion | the commands the preflight and `bin/launchagent.sh` print | — |
+
+### 3.1 Which address goes where (`roles.env`)
+
+`bin/launch-step.sh roles` checks the file against Sepolia before anything is deployed: nothing
+missing or zero, the working keys all different, no Safe of Sepolia in a role used on L2, the right
+L2 ProxyAdmin owner. Most of these addresses are written into contracts and cannot be corrected later.
+
+| line in `roles.env` | what to put there | what it can do |
+| --- | --- | --- |
+| `SEQUENCER_`, `BATCHER_`, `PROPOSER_`, `RELAYER_`, `KEEPER_ADDRESS` | written by `owner-keygen.sh` (O2) | run the chain; their keys are on this Mac |
+| `CHALLENGER_ADDRESS` | a wallet account, kept offline | may dispute a game; no service uses it |
+| `L1_DEPLOYER_ADDRESS` | a new wallet account, only for this | pays steps 02 and 03; no power afterwards |
+| `EDMA_DEPLOYER_ADDRESS` | another new wallet account | pays `safe` and 05. **Admin of the EDMA contracts until step 06 is complete** (at least 2 days): keep its key as carefully as an owner's |
+| `L1_PROXY_ADMIN_OWNER_`, `SYSTEM_CONFIG_OWNER_`, `L1_GUARDIAN_ADDRESS` | the **Safe on Sepolia** (the same one three times is accepted) | upgrades the L1 contracts, changes chain settings, pauses withdrawals; the first also owns the test EDM and its 500 M supply |
+| `L2_PROXY_ADMIN_OWNER_ADDRESS` | that Safe's *aliased* address: `roles` prints it when the line is missing | upgrades the system contracts on L2 |
+| `SAFE_OWNER_1_`, `_2_`, `_3_ADDRESS` | three wallet accounts, best on different devices | together (2 of 3) the admin Safe on L2 |
+| `EDMA_ADMIN_SAFE_ADDRESS` | added after `safe --send` has printed it | final admin of the EDMA contracts |
+| `EDMA_GUARDIAN_ADDRESS` | a wallet account at hand | pauses the EDMA contracts, nothing else |
+| `EDMA_OPERATOR_`, `EDMA_REDEEMER_ADDRESS` | two different wallet accounts, not the deployer | issue and redeem test USDvf |
+| `FEE_RECIPIENT_`, `EDMA_TREASURY_ADDRESS` | wallet accounts (**not** the Sepolia Safe: it does not exist on L2) | receive L2 fees; receive EDMA fees |
+
+### 3.2 The two Safes
+
+- **On Sepolia, before step 02.** In the Safe app choose the network Sepolia, *Create account*, the three
+  owner accounts, 2 signatures. It costs a normal transaction from one owner's account. Without a
+  Safe, `EDMA_LAUNCH_ALLOW_EOA_OWNERS=1` accepts a plain account: one lost or stolen key then
+  decides everything on L1.
+- **On L2, between 04 and 05.** The Safe app does not list chain 7410 and adding the RPC to it is not
+  enough: it needs a transaction service of Safe for each chain
+  ([Safe docs](https://docs.safe.global/core-api/safe-installation-overview)). So
+  `bin/launch-step.sh safe` creates the Safe (contracts version 1.3.0, already in the genesis) from
+  `SAFE_OWNER_1..3`, paid by the EDMA deployer, who gets no right in it. **Compare the printed owners
+  with the wallets**, then add the printed `EDMA_ADMIN_SAFE_ADDRESS=` line to `roles.env`.
+
+### 3.3 Sepolia ETH (the owner holds about 8)
+
+| to | ETH | for |
+| --- | ---: | --- |
+| `L1_DEPLOYER` | 4.0 | steps 02, 03: ≈ 0.4 expected at 1 gwei; the watchdog stops at 2.0; the rest is reserve and can be sent back |
+| `BATCHER` | 1.0 | posts the L2 blocks |
+| `PROPOSER` | 1.0 | one game an hour, ≈ 0.026 a day at 1 gwei |
+| `RELAYER` | 0.5 | proves and finalizes L2→L1 messages |
+| `KEEPER` | 0.5 | revocations; alarm below 0.4 |
+| `EDMA_DEPLOYER` | 0.5 | test EDM, burn ledger, PoVMirror on L1, and 0.25 of it goes to L2 as gas money (from there 0.01 to each Safe owner, 0.02 operator, 0.05 keeper) |
+| **sum** | **7.5** | leaves ≈ 0.5: keep it on an owner account, for creating and using the Safe on Sepolia |
+
+Nobody else needs funding on L2 for the launch. The sequencer and challenger need nothing.
+
+### 3.4 How the owners sign on L2
+
+Add the network to the wallets: chain id 7410, currency ETH, RPC `https://rpc-testnet.edmascan.com`
+(or `http://127.0.0.1:29545` on this Mac). `06` and `sheet` print numbered transactions, each with
+*from*, *to*, *value 0* and *data*. The owner named under *from* sends exactly that from their
+wallet: *Send*, to the address, amount 0, and the data in the **hex data** field (MetaMask:
+Settings → Advanced → Show hex data). The first owners send `approveHash`, the last one
+`execTransaction`. No signature and no key comes back to this Mac. The same transactions have
+already succeeded on a fork of the live chain when they are printed. After any other transaction of
+the Safe the sheet is out of date (the nonce moved): print it again.
 
 ## 4. Secrets layout
 
@@ -178,11 +236,12 @@ All commands from `edma-contracts/` of the host's own checkout. `bin/` = `testne
 
 1. **Preflight and secrets.** `bin/secrets-init.sh --templates`, the owner's files (section 3),
    `bin/mac-preflight.sh` → `PREFLIGHT OK`.
-2. **Decide D5** (withdrawal clocks): `export EDMA_STANDARD_CLOCKS=1` (7 days per L2→L1 message)
-   — or `EDMA_ACCEPT_REHEARSAL_CLOCKS=1` to deploy short clocks on purpose. `launch-step.sh 02`
-   refuses to run on Sepolia without one of them.
+2. **Clocks: nothing to do.** Decided on 29 Dec 2026 (D5): the standard clocks, 7 days per L2→L1
+   message. `config/host.env` sets `EDMA_STANDARD_CLOCKS=1`; step 02 refuses anything else on
+   Sepolia and reads the clocks back from the deployed contracts (604,800 s and 302,400 s).
 3. `bin/launch-step.sh 01` — starts the L1 proxy (and the project network), checks chain id
    11155111, prints the balances. Then `bin/l1-requests.sh --window 300` shows the first requests.
+   `bin/launch-step.sh roles` — every address of `roles.env` checked (3.1); 02 and 03 repeat it.
 4. `bin/launch-cost.sh` — today's fees, the estimated op-deployer cost, the deployer balance and the
    provider's estimate cap (section 11). `LAUNCH COST OK` is required.
 5. `bin/launch-step.sh 02` — op-deployer `bootstrap superchain` + `bootstrap implementations`. Type
@@ -193,14 +252,26 @@ All commands from `edma-contracts/` of the host's own checkout. `bin/` = `testne
    after 02.
 7. `bin/launch-step.sh 04` — op-reth, op-node, batcher, proposer; waits for the first unsafe, safe
    and finalized blocks and the first dispute game (on Sepolia: safe ≈ one channel, up to 30 min;
-   finalized ≈ 15 min later).
+   finalized ≈ 15 min later; the first game up to about 2 h). It may be interrupted and run again.
 8. `bin/edma up` — adds the RPC edge, monitoring and (with `tunnel.token`) cloudflared; then
    `bin/edma health`.
-9. **EDMA layer**: steps 05 (deployment), 06 (hand-over) with the owner's inputs (plan §9.3 H14:
-   `testnet/scripts/05-edma-deploy.sh` is written for the rehearsal — it builds a 2-of-3 Safe with
-   throw-away owners from `keys.env` and uses a stand-in L1 EDM; on the launch the owner's Safe and
-   the real EDM replace them, see open question Q4). Not `07`: the smoke test on Sepolia waits 7 days
-   per L2→L1 leg with standard clocks.
+9. **EDMA layer.** The deployer key typed here is `EDMA_DEPLOYER`'s, not the one of 02 and 03.
+
+   | command | what it does | who acts |
+   | --- | --- | --- |
+   | `bin/launch-step.sh safe` | dry run on forks of the live chains, nothing sent | — |
+   | `bin/launch-step.sh safe --send` | deposits 0.25 ETH to L2 (a few minutes), creates the admin Safe | key typed; then the owner adds `EDMA_ADMIN_SAFE_ADDRESS` |
+   | `bin/launch-step.sh 05` | checks the Safe, dry run of the whole deployment | — |
+   | `bin/launch-step.sh 05 --send` | test EDM and burn ledger on L1, `L2EDM`, the EDMA contracts (USDvf **closed**), `PoVMirror` | key typed |
+   | `bin/launch-step.sh 06` | writes the hand-over batch, checks it, proves it on a fork, prints what to sign and from when | first owner: any time; last owner: **2 days after 05** (`EDMA_LAUNCH_ADMIN_DELAY`) |
+   | `bin/launch-step.sh 06` again | reads everything back, records `run/edma/handover.json` | — |
+
+   `--send` refuses without a dry run of exactly the same code, addresses and settings. Every command
+   can be run again: it finds what exists. The one exception is a failure in the middle of the main
+   deployment of 05: its contracts are then deployed anew and the first ones stay unused.
+   The EDM of this testnet is a **test token without value** (`tEDM`): the behaviour of the live EDM,
+   a name that says so, supply with the Safe on Sepolia. Its presale lock is on at first, as on
+   the live token. Never step 07 here: it needs throw-away keys and waits 7 days per message.
 10. `bin/explorer-config.sh && bin/edma enable explorer && bin/edma enable edma && bin/edma up` —
     explorer, keeper, relayer, chain exporter.
 11. Cloudflare: the public hostnames (section 9); check from a phone: `https://testnet.edmascan.com`,
@@ -226,7 +297,7 @@ All commands from `edma-contracts/` of the host's own checkout. `bin/` = `testne
 | --- | --- | --- |
 | **System sleep** (idle, menu) | everything freezes; L1 moves on. On wake: op-node sees L1 advanced, catches up; the sequencer fills the missed 2-s slots quickly; the batcher posts the backlog. Docker's VM clock may lag after a long sleep | automatic. `bin/edma health`; if the preflight shows a Docker VM clock offset, restart Docker Desktop. Prevent: `sudo pmset -c sleep 0` and/or the keep-awake agent |
 | **Lid closed** | a MacBook sleeps (as above), unless an external display + power + keyboard are attached (clamshell) | keep the lid open, or clamshell, or (owner's risk: heat) `sudo pmset -a disablesleep 1` |
-| **Power loss** | the battery takes over (hours); `caffeinate -s` only holds on AC, so idle sleep can start on battery — the keep-awake agent's `-i` still prevents idle sleep. When the battery dies: hard power-off. op-reth writes every block (`--engine.persistence-threshold=0`: with the default, a SIGKILL lost the newest 54 s of unsafe blocks, section 13); Postgres is crash-safe | at login the autostart waits for the SSD (if any) and Docker and starts the stack; the keeper waits up to 5 min for its own stale lock; `bin/edma health`. MacBooks have no "restart after power failure" setting |
+| **Power loss** | the battery takes over (hours); `caffeinate -s` only holds on AC, so idle sleep can start on battery — the keep-awake agent's `-i` still prevents idle sleep. When the battery dies: hard power-off. op-reth writes every block (`--engine.persistence-threshold=0`: with the default, a SIGKILL lost the newest 54 s of unsafe blocks, section 13); Postgres is crash-safe | at login the autostart waits for the SSD (if any) and Docker and starts the stack; the keeper waits up to 10 min for its own stale lock (10 × its poll interval); `bin/edma health`. MacBooks have no "restart after power failure" setting |
 | **Network loss** | the sequencer keeps making unsafe blocks for a while; without L1 it cannot advance its L1 origin: after the drift limit (`max_sequencer_drift` 600 s in `rollup.json`; since Fjord the protocol uses a fixed 1,800 s) it makes empty blocks only; nothing reaches L1; the tunnel is down (public sees nothing) | automatic when the network returns: the batcher posts the backlog, the tunnel reconnects |
 | **External SSD unplugged** while running (only with an external volume) | Docker's disk image disappears: containers fail with I/O errors, Docker Desktop may hang; risk of damage to the disk image | re-plug, quit Docker Desktop, start it again, `bin/edma health`. If op-reth's data is damaged: section 12 "Recovery". Never unplug while Docker runs |
 | **SSD missing at login** (idem) | Docker Desktop may start without its disk image | the autostart refuses (exit 4: data folder not on the volume; exit 5: chain volume missing) rather than start an **empty, second chain** |
@@ -318,13 +389,24 @@ values in `config/host.env`):
 | | `--num-confirmations` | 10 | 4 | fewer receipt polls per batch |
 | | `--max-channel-duration` | 0 | 150 | one batch per 30 min on a quiet chain |
 | | `--sub-safety-margin` | 10 | **10** | must stay < 50 (Granite channel timeout); the plan's 300 stops the batcher |
-| op-proposer v1.17.1 | `--poll-interval` | 12s | 60s | |
+| op-proposer v1.17.1 | `--poll-interval` | 12s | 300s | was 60s in the measurement: ≈ 11,500 calls a day fewer |
 | | `--proposal-interval` | 0s | 3600s | one game an hour |
 | | `--num-confirmations` | 10 | 4 | |
-| keeper | `EDMA_KEEPER_POLL_SECONDS` | 6 | 30 | 60–120 is enough for a testnet (revocations take 7 days anyway) |
+| keeper | `EDMA_KEEPER_POLL_SECONDS` | 6 | 60 | was 30 in the measurement: ≈ 12,800 fewer (a revocation takes 7 days anyway); 120 saves another ≈ 6,400; the alert `KeeperDown` needs < 300 |
 | chain exporter | `EDMA_EXPORTER_POLL_SECONDS` | 15 | 60 | 300 would cut its 30,000/day to ≈ 6,000 |
 | relayer | `EDMA_RELAY_INTERVAL_SECONDS` | — | 3600 | |
 | Blockscout | its L1 indexers (deposits, withdrawals, batches, games) | | | the largest consumer; not tuned here (open question Q1); stopping the explorer saves ≈ 40 % |
+
+**What else would lower the count** (estimated from the table above, not measured again):
+
+| change | saves a day | price of it |
+| --- | ---: | --- |
+| `bin/edma disable explorer` | ≈ 103,000 (40 %) | no explorer; it catches up when enabled again |
+| `EDMA_EXPORTER_POLL_SECONDS=300` | ≈ 24,000 | chain metrics and their alerts up to 5 min late |
+| `EDMA_BATCHER_POLL_INTERVAL=30s` | ≈ 10,000 | none on a quiet chain |
+| `EDMA_KEEPER_POLL_SECONDS=120` | ≈ 6,400 | a dead keeper's lock is taken over after 20 min, not 10 |
+
+op-node's calls follow the L1 blocks and cannot be saved without delaying deposits.
 
 ## 11. Launch cost on Sepolia
 
@@ -384,7 +466,7 @@ implementation, so its key moves.
 ## 13. Tests and the end-to-end proof (3 Dec 2026)
 
 ```bash
-bash testnet/mac-host/test/validate.sh   # no Docker: static + functional guard tests + 38 mutations
+bash testnet/mac-host/test/validate.sh   # no Docker: static + functional guard tests + 50 mutations
 bash testnet/test/validate.sh            # the rehearsal's checks (38 mutations), unchanged by mode sepolia
 bash ops/test.sh                         # ops/monitoring and ops/rpc
 ```
@@ -435,10 +517,10 @@ the SSD (open question Q8).
 
 | # | question | why it matters / recommendation |
 | --- | --- | --- |
-| Q1 | **Which L1 provider and plan?** | Needs Sepolia execution + beacon, `eth_estimateGas` above 60 M (else `apply` fails), path-style key URLs. Size the plan on section 10 (≈ 180,000–260,000 calls/day measured at the launch settings, before tuning) |
-| Q2 | **D5: withdrawal clocks** — standard (7 days per L2→L1 message) or short, announced publicly? | must be decided before `launch-step.sh 02` (it refuses on Sepolia without a choice) |
+| Q1 | **Which L1 provider and plan?** | Recommendation without a budget: 14.1. The owner opens the account (if any) and writes `l1.env` |
+| Q2 | **D5: withdrawal clocks** | **Decided on 29 Dec 2026: standard clocks**, 7 days per L2→L1 message. In `config/host.env`; section 6, step 2 |
 | Q3 | **Lid and sleep**: keep the lid open (recommended), clamshell, or `pmset disablesleep 1`? Apply `sudo pmset -c disksleep 0` (the preflight warns: it is 10 min now) | the chain stops whenever the Mac sleeps; > 11.5 h stopped loses the last unposted channel (section 8) |
-| Q4 | **The EDMA deployment on Sepolia (steps 05/06)**: `testnet/scripts/05-edma-deploy.sh` builds a 2-of-3 Safe from throw-away keys and a stand-in L1 EDM. The launch needs the owners' L2 Safe, the real EDM on Sepolia and the H14 values. Who writes the launch variant (an agent, with the owner's addresses)? | without it, step 9 of section 6 is manual |
+| Q4 | **The EDMA deployment on Sepolia (steps 05/06)** | **Solved**: section 6, step 9. Open for the owner: the admin delay (2 days proposed, `EDMA_LAUNCH_ADMIN_DELAY`; it also applies to every later change of the admin) and the name of EDM on L2 (`EDMA_LAUNCH_L2_EDM_NAME`), both fixed by step 05 |
 | Q5 | **EDMA UI image** `edma-explorer:local` is built on this Mac, so it cannot be pinned by a registry digest; push it to a registry (GHCR) and pin, or accept the local image? Blockscout stays 9.0.2 (super-root game L2 block shown wrong, ops/explorer README §5) | pinning rule |
 | Q6 | **Alerts**: macOS notifications from the health agent only, or also a webhook (profile `alerts`, the owner creates the destination, plan H13)? | nobody sees a notification when away from the Mac |
 | Q7 | **Public status host** `status-testnet.edmascan.com`: publish `/status.json` (heads, lags, ok/fail; no balances) or not? | optional |
@@ -446,3 +528,36 @@ the SSD (open question Q8).
 | Q9 | **WebSocket clients and Cloudflare**: Cloudflare closes idle WebSockets (≈ 100 s on the free plan); the marketplace app must ping or reconnect | client behaviour |
 | Q10 | **Plan 5.2 correction**: `OP_BATCHER_SUB_SAFETY_MARGIN=300` makes op-batcher v1.19.0 refuse to start ("channel timeout is less than the safety margin: 50 < 300": the channel timeout is 50 L1 blocks since Granite). The Mac host uses 10. Update the plan? | found in this proof |
 | Q11 | **Funding**: proposer ≥ 1 ETH (0.026 ETH/day at 1 gwei), batcher 1 ETH; who tops up, at which threshold (health fails below 0.2 / 0.1 ETH)? | keeps the safe head moving |
+
+### 14.1 L1 providers for Sepolia (public documentation and read-only probes, 29 Dec 2026)
+
+Needed: execution RPC and beacon API with `/eth/v1/beacon/blobs`; `eth_estimateGas` above 60 M gas
+**for steps 02 and 03 only**; `eth_getLogs` over 5,000 blocks (exporter) and 250 (explorer);
+`eth_getBlockReceipts` (op-node); ≈ 160,000–240,000 calls a day; the key in the path. `l1.env` takes
+the two URLs separately, so **execution and beacon can come from two providers**.
+
+| provider | estimate > 60 M | logs / receipts | beacon with `blobs` | free allowance | this load, paid |
+| --- | --- | --- | --- | --- | --- |
+| [PublicNode](https://www.publicnode.com/), no account | **no** (probe: capped at 50 M, 6 of 6) | yes / yes (probe) | **yes** (probe: 200) | limits not published, shared, no guarantee | — |
+| ethpandaops, no account (`rpc.sepolia.ethpandaops.io`) | yes (probe) | yes / yes (probe) | not found | limits not found; run for test networks, no guarantee | — |
+| Tenderly public gateway, no account | yes (probe) | 1,400 blocks / yes (probe) | none found | not published; [the free plan has no node RPC](https://docs.tenderly.co/node/pricing) | not compared |
+| [Alchemy](https://www.alchemy.com/pricing) | yes ([550 M, test networks included](https://www.alchemy.com/docs/reference/gas-limits-for-eth_call-and-eth_estimategas.md)) | free plan: [10 blocks](https://www.alchemy.com/docs/reference/eth-getlogs) / yes | [Sepolia beacon URL](https://www.alchemy.com/rpc/ethereum-sepolia-beacon.md); `blobs` not confirmed | 30 M units a month ≈ 6 days of this load | ≈ $80–90 a month |
+| [Infura](https://docs.infura.io/get-started/pricing.md) | [10 × the block limit](https://docs.infura.io/reference/ethereum/json-rpc-methods/eth_estimategas.md); Sepolia not stated | yes / yes, [1,000 credits each](https://docs.infura.io/get-started/pricing/credit-cost.md) | none mentioned | 3 M credits a day ≈ 2 hours of this load | not compared |
+| [dRPC](https://drpc.org/docs/pricing/compute-units) | **no** (probe, public endpoint; paid not confirmed) | free: 100 blocks / yes | listed for Sepolia by [Arbitrum](https://docs.arbitrum.io/run-arbitrum-node/l1-ethereum-beacon-chain-rpc-providers); not confirmed | 50 M units a month ([docs](https://drpc.org/docs/pricing/requests); an older post says 210 M) ≈ 10 days | **≈ $45 a month** ($6 per million calls) |
+| [Chainstack](https://chainstack.com/pricing/) | not confirmed | free: [100 blocks](https://docs.chainstack.com/docs/limits.md) / not confirmed | [documented](https://docs.chainstack.com/reference/getblobsbyblockid) | 3 M calls a month ≈ 12 days | from $49 a month |
+
+**Recommendation: $0, by phase.**
+
+1. **Beacon, always**: `https://ethereum-sepolia-beacon-api.publicnode.com`. It is read only when
+   op-node starts (calldata batches).
+2. **Execution for steps 01–03**: an endpoint that estimates above 60 M: a free Alchemy key
+   (documented, own allowance, ample for one day) or, without an account,
+   `https://rpc.sepolia.ethpandaops.io`. `bin/launch-cost.sh` tests it before any ETH is spent.
+3. **Execution from step 04 on**: `https://ethereum-sepolia-rpc.publicnode.com`. Change the line in
+   `l1.env`, then `bin/compose.sh up -d --force-recreate l1`.
+
+What could not be confirmed: whether PublicNode tolerates ≈ 2–3 calls a second for months. It may
+throttle or stop at any time; the L2 then keeps running for a while but reaches L1 again only when
+the URL is changed (≈ 11.5 h at most, section 8). Watch `bin/l1-requests.sh` in the first days. If
+it does not hold: first `bin/edma disable explorer`, then dRPC or Alchemy pay-as-you-go. A free
+**keyed** plan does not carry the full load at any provider in the table.
