@@ -3,7 +3,7 @@
 # OPCM and builds the L2 genesis), then write genesis.json, rollup.json and the L1 addresses.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 [ -f "$RUN_DIR/implementations.json" ] || die "run scripts/02-bootstrap.sh first"
-if launch_mode; then launch_check; fi
+if launch_mode; then launch_check; service_keys_check; fi
 load_deployer_key
 T=$(t0)
 WORK="$RUN_DIR/deployer"; mkdir -p "$WORK" "$RUN_DIR/config"
@@ -52,4 +52,5 @@ EOT
 echo "   respected game type: $GAME_TYPE  (5 = SUPER_PERMISSIONED)"
 jq '{l1_chain_id, l2_chain_id, block_time, seq_window_size, karst_time, lagoon_time, batch_inbox_address, deposit_contract_address, l1_system_config_address, l2_time: .genesis.l2_time, gasLimit: .genesis.system_config.gasLimit}' "$RUN_DIR/config/rollup.json"
 jq '{OptimismPortalProxy, SystemConfigProxy, L1CrossDomainMessengerProxy, L1StandardBridgeProxy, DisputeGameFactoryProxy, AnchorStateRegistryProxy, OptimismMintableErc20FactoryProxy, OpcmV2Impl}' "$RUN_DIR/config/l1.json"
+if launch_mode; then say "Read back from the chain (read-only)"; chain_check; fi
 took "$T" "03-apply"

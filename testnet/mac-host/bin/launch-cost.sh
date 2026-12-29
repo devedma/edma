@@ -8,8 +8,10 @@
 #   bin/launch-cost.sh --watch <pid>
 #                                 while process <pid> (a launch step) runs: every 15 s compare the
 #                                 deployer's spend since the first --watch of this launch with
-#                                 EDMA_LAUNCH_MAX_ETH; above it, STOP the op-deployer container
-#                                 (op-deployer resumes where it stopped: testnet README 6.1).
+#                                 EDMA_LAUNCH_MAX_ETH; above it twice in a row, STOP the op-deployer
+#                                 container (op-deployer resumes where it stopped: testnet README
+#                                 6.1). It says "stopped" only when a container was stopped, and
+#                                 keeps trying until then. An answer that is no balance is ignored.
 #
 # How the cost is computed:
 #   gas    EDMA_LAUNCH_GAS (367,092,146: op-deployer on Sepolia's state, inferred from the
@@ -25,35 +27,51 @@ export_role_addresses
 set -a; # shellcheck disable=SC1091
 . "$TESTNET_DIR/versions.env"; set +a
 STATE_FILE="$EDMA_STATE_DIR/launch-spend.json"
+WATCH_SECONDS=15
 
 rpc_result() { # <method> [params]: the result, or empty (an error is reported by name only)
   rpc_local "$L1_HOST_PORT" "$1" "${2:-[]}" 2>/dev/null | jq -r 'if .error then "ERROR:" + (.error.message // "?") else (.result // "") end' 2>/dev/null || true
 }
-balance_wei() { hex_to_dec "$(rpc_result eth_getBalance "[\"$L1_DEPLOYER_ADDRESS\",\"latest\"]")"; }
+balance_wei() { # the deployer's balance; fails (and prints nothing) when the L1 gives none
+  local b; b="$(rpc_result eth_getBalance "[\"$L1_DEPLOYER_ADDRESS\",\"latest\"]")"
+  [[ "$b" =~ ^0x[0-9a-fA-F]+$ ]] && awk -v b="$(hex_to_dec "$b")" 'BEGIN { printf "%.0f\n", b }'   # jq writes 2e+18
+}
 
 [ -n "${L1_DEPLOYER_ADDRESS:-}" ] || die "no L1_DEPLOYER_ADDRESS in roles.env"
 
 if [ "${1:-}" = "--watch" ]; then
   pid="${2:?--watch needs the pid of the launch step}"
   mkdir -p "$EDMA_STATE_DIR"
-  if [ ! -f "$STATE_FILE" ]; then
-    jq -n --arg b "$(balance_wei)" --arg t "$(ts)" '{startBalanceWei: $b, since: $t}' > "$STATE_FILE"
-  fi
-  start="$(jq -r .startBalanceWei "$STATE_FILE")"
-  img_id="$(docker image inspect -f '{{.Id}}' "$OP_DEPLOYER_IMAGE" 2>/dev/null || true)"
+  log() { echo "[$(ts)] launch-cost: $*" >&2; }
+  over=0; unread=0
   while kill -0 "$pid" 2>/dev/null; do
-    now_b="$(balance_wei)"
-    spent="$(awk -v a="$start" -v b="$now_b" 'BEGIN { printf "%.6f", (a - b) / 1e18 }')"
-    if ge "$spent" "$EDMA_LAUNCH_MAX_ETH"; then
-      echo "[$(ts)] launch-cost: the deployer has spent $spent ETH since $(jq -r .since "$STATE_FILE") — above EDMA_LAUNCH_MAX_ETH=$EDMA_LAUNCH_MAX_ETH: STOPPING op-deployer" >&2
-      ids="$( [ -n "$img_id" ] && docker ps -q --filter "ancestor=$img_id" || true)"
-      # shellcheck disable=SC2086
-      [ -n "$ids" ] && docker stop $ids >/dev/null 2>&1 || true
-      echo "$(ts) spent $spent ETH" > "$EDMA_STATE_DIR/launch-spend.stopped"
-      echo "[$(ts)] launch-cost: stopped. Check the bids in the step's log (gasTipCap), raise the ceiling deliberately, run the step again (it resumes)." >&2
-      exit 2
+    if ! now_b="$(balance_wei)"; then
+      unread=$((unread + 1))
+      [ $((unread % 4)) -ne 0 ] || log "WARNING: the L1 gave no balance $unread times: the spend is NOT being watched"
+      sleep "$WATCH_SECONDS"; continue
     fi
-    sleep 15
+    unread=0
+    start="$(jq -r '.startBalanceWei // empty' "$STATE_FILE" 2>/dev/null || true)"
+    # A first run, an unusable record, or money added since: count from the balance of now.
+    if ! [[ "$start" =~ ^[0-9]+$ ]] || ! ge "$start" "$now_b"; then
+      start="$now_b"; jq -n --arg b "$start" --arg t "$(ts)" '{startBalanceWei: $b, since: $t}' > "$STATE_FILE"
+    fi
+    spent="$(awk -v a="$start" -v b="$now_b" 'BEGIN { printf "%.6f", (a - b) / 1e18 }')"
+    if ge "$spent" "$EDMA_LAUNCH_MAX_ETH"; then over=$((over + 1)); else over=0; fi
+    if [ "$over" -ge 2 ]; then
+      : > "$EDMA_STATE_DIR/launch-spend.over"
+      log "the deployer has spent $spent ETH since $(jq -r .since "$STATE_FILE") — above EDMA_LAUNCH_MAX_ETH=$EDMA_LAUNCH_MAX_ETH: STOPPING op-deployer"
+      ids="$(op_deployer_containers || true)"
+      # shellcheck disable=SC2086
+      if [ -n "$ids" ] && docker stop $ids >/dev/null 2>&1; then
+        echo "$(ts) spent $spent ETH" > "$EDMA_STATE_DIR/launch-spend.stopped"
+        log "stopped. Check the bids in the step's log (gasTipCap), raise the ceiling deliberately, run the step again (it resumes)."
+        exit 2
+      fi
+      log "NOT STOPPED: no op-deployer container could be stopped; trying again. Press Ctrl-C in the step's terminal to stop it yourself."
+      sleep 3; continue
+    fi
+    sleep "$WATCH_SECONDS"
   done
   exit 0
 fi
@@ -69,7 +87,7 @@ block="$(rpc_local "$L1_HOST_PORT" eth_getBlockByNumber '["latest",false]' | jq 
 [ -n "$block" ] || die "cannot read the latest L1 block"
 base="$(hex_to_dec "$(jq -r '.baseFeePerGas // "0x0"' <<< "$block")")"
 tip_r="$(rpc_result eth_maxPriorityFeePerGas)"; [ "${tip_r#ERROR:}" = "$tip_r" ] && [ -n "$tip_r" ] && tip="$(hex_to_dec "$tip_r")" || tip=0
-bal="$(balance_wei)"
+bal="$(balance_wei)" || die "the L1 does not give the balance of $L1_DEPLOYER_ADDRESS"
 gas="$(awk -v g="$EDMA_LAUNCH_GAS" -v m="$EDMA_LAUNCH_GAS_MARGIN_PCT" 'BEGIN { printf "%d", g * (100 + m) / 100 }')"
 read -r p_node p_floor p_worst <<< "$(awk -v b="$base" -v t="$tip" -v mn="$EDMA_LAUNCH_MIN_TIP_GWEI" -v w="$EDMA_LAUNCH_WORST_TIP_GWEI" \
   'BEGIN { f = (t > mn * 1e9) ? t : mn * 1e9; printf "%.0f %.0f %.0f", b + t, b + f, b + w * 1e9 }')"

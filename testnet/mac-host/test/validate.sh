@@ -109,6 +109,12 @@ validate() { # <mac-host dir> → prints findings, returns the number of failure
   mkdir -p "$t/repo/inside"; chmod 700 "$t/repo/inside"; cp -p "$t/home/"* "$t/repo/inside/"; guard "$t/repo/inside" >/dev/null && no "secrets guard accepts a directory inside the repository" || ok "refused: secrets inside the repository"
   mkdir -p "$t/other/inside"; chmod 700 "$t/other/inside"; cp -p "$t/home/"* "$t/other/inside/"; guard "$t/other/inside" >/dev/null && no "secrets guard accepts a directory inside a git work tree" || ok "refused: secrets inside another git work tree"
   echo "BATCHER_ADDRESS=0x0000000000000000000000000000000000000000" > "$t/home/roles.env"; guard "$t/home" >/dev/null && no "secrets guard accepts zero role addresses" || ok "refused: zero addresses in roles.env"
+  # The REAL template, filled as the owner fills it: optional lines stay commented, with their zeros.
+  fill_roles() { awk '/^[A-Z0-9_]+_ADDRESS=0x0+$/ { n++; sub(/0x0+$/, sprintf("0x%040d", n)) } { print }' "$testnet/.env.example"; }
+  fill_roles > "$t/home/roles.env"
+  [ "$(grep -c '^[A-Z0-9_]*_ADDRESS=' "$t/home/roles.env")" -ge 15 ] && out="$(guard "$t/home")" && ok "the filled template testnet/.env.example is accepted" || no "the filled template testnet/.env.example is refused: $out"
+  sed -i.bak -E 's/^#(EDMA_ADMIN_SAFE_ADDRESS=)/\1/' "$t/home/roles.env"; rm "$t/home/roles.env.bak"
+  guard "$t/home" >/dev/null && no "an optional role put in use with a zero address is accepted" || ok "refused: an optional role in use with a zero address"
 
   # 5. L1 proxy rendering
   local key="k${sentinel}"
@@ -231,7 +237,29 @@ L1_BEACON_URL=https://b.example/$key" && ok "refused: path with ';'" || no "L1 p
   mkdir -p "$t/ls" "$t/lr/config" "$t/lr/edma" "$t/dstub"
   printf 'L1_MODE=sepolia\nL1_CHAIN_ID=11155111\n' > "$t/lr/l1.env"; echo '{}' > "$t/lr/config/l1.json"
   printf 'EDMA_DEPLOYER_ADDRESS=0x%040d\n' 1 > "$t/ls/roles.env"; echo "L1_RPC_URL=$sentinel" > "$t/ls/l1.env"
-  printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "%s"\n' "$t/docker.args" > "$t/dstub/docker"; chmod +x "$t/dstub/docker"
+  # Stand-ins, first in PATH. docker: records its arguments; answers from files of $t (volumes,
+  # containers, deps.hash); with keymap.on, a key belongs to the address it starts with. curl: the
+  # chains: eth_getCode from getcode, everything else the next line of balances (the last one stays).
+  echo "$(printf '%064d' 1)" > "$t/deps.hash"; : > "$t/volumes"; : > "$t/containers"; echo 0x5 > "$t/balances"; echo '{"result":"0x01"}' > "$t/getcode"
+  cat > "$t/dstub/docker" <<'STUB'
+#!/bin/bash
+t="$(dirname "$0")/.."; printf '%s\n' "$*" >> "$t/docker.args"
+case "$*" in
+  *sha256sum*) cat "$t/deps.hash" ;;
+  "volume ls"*) cat "$t/volumes" ;;
+  "ps -q"*) cat "$t/containers" ;;
+  "image inspect"*) exit 1 ;;
+  *key-address.js*) [ ! -e "$t/keymap.on" ] || [ "0x$(cut -c3-42 <<< "$DEPLOYER_PRIVATE_KEY")" = "${*: -1}" ] ;;
+esac
+STUB
+  cat > "$t/dstub/curl" <<'STUB'
+#!/bin/bash
+t="$(dirname "$0")/.."
+case "$*" in *eth_getCode*) cat "$t/getcode"; exit ;; esac
+printf '{"result":"%s"}\n' "$(head -1 "$t/balances")"
+[ "$(wc -l < "$t/balances")" -le 1 ] || sed -i.bak 1d "$t/balances"
+STUB
+  printf '#!/bin/bash\nexec /bin/sleep 0.05\n' > "$t/dstub/sleep"; chmod +x "$t"/dstub/*
   launch() { # <commands after sourcing lib.sh>: their output, everything pointed at the test directories
     ( unset EDSD_TRANSFERS EDMA_DRY_RUN EDMA_STANDARD_CLOCKS L1_MODE; [ -z "${2:-}" ] || export "${2?}"
       export EDMA_SECRETS_DIR="$t/ls" EDMA_RUN_DIR="$t/lr" PATH="$t/dstub:$PATH"
@@ -256,6 +284,87 @@ L1_BEACON_URL=https://b.example/$key" && ok "refused: path with ';'" || no "L1 p
   out="$( export EDMA_SECRETS_DIR="$t/ls" EDMA_RUN_DIR="$t/lr" PATH="$t/dstub:$PATH"; unset EDMA_STANDARD_CLOCKS; bash "$testnet/scripts/02-bootstrap.sh" 2>&1 < /dev/null )"
   [[ "$out" == *"EDMA_STANDARD_CLOCKS is not set"* ]] && ok "refused: step 02 without a decision on the clocks" || no "step 02 runs on the launch without EDMA_STANDARD_CLOCKS"
 
+  # 11b. launch-step.sh as the owner runs it: a complete EDMA_HOME, on "Sepolia"
+  local L="$t/lh"; mkdir -p "$L/run/config" "$L/run/edma" "$L/state"; chmod 700 "$L" "$L/run" "$L/state"
+  fill_roles > "$L/roles.env"; echo "X=y" > "$L/l1.env"; echo "X=y" > "$L/jwt.hex"
+  local pair a; for pair in SEQUENCER:sequencer:OP_NODE_P2P_SEQUENCER_KEY BATCHER:batcher:OP_BATCHER_PRIVATE_KEY PROPOSER:proposer:OP_PROPOSER_PRIVATE_KEY RELAYER:relayer:EDMA_L1_RELAYER_KEY KEEPER:keeper:EDMA_KEEPER_KEY; do
+    IFS=: read -r a f name <<< "$pair"; printf '%s=%s%024d\n' "$name" "$(sed -n "s/^${a}_ADDRESS=0x//p" "$L/roles.env")" 7 > "$L/$f.env"
+  done
+  chmod 600 "$L"/*.env "$L/jwt.hex"; : > "$t/keymap.on"
+  hstep() { # <stdin> <launch-step arguments…>: output of the step
+    local in="$1"; shift
+    printf '%s\n' "$in" | ( unset EDMA_L1_EXPECT_CHAIN_ID EDMA_RUN_DIR EDMA_SECRETS_DIR L1_MODE L1_CHAIN_ID EDMA_STANDARD_CLOCKS; export EDMA_HOME="$L" EDMA_REPO_DIR="$t/repo" PATH="$t/dstub:$PATH"
+      [ -z "${SET:-}" ] || export "${SET?}"; bash "$root/bin/launch-step.sh" "$@" ) 2>&1
+  }
+  says() { [[ "$1" == *"$2"* ]]; }
+  # the record of step 01
+  : > "$t/docker.args"; local s7=1 st7
+  for st7 in 02 03 04 roles safe 05 06; do out="$(hstep "" "$st7")"; says "$out" "launch-step.sh 01 first" || { s7=0; no "step $st7 runs without the record of step 01 (L1_MODE=sepolia)"; }; done
+  printf 'L1_MODE=sepolia\nL1_CHAIN_ID=7409\n' > "$L/run/l1.env"; says "$(hstep "" 02)" "launch-step.sh 01 first" || { s7=0; no "the record of another L1 is accepted"; }
+  [ "$s7" = 0 ] || ok "every step after 01 needs L1_MODE=sepolia and the chain id in run/l1.env"
+  printf 'L1_MODE=sepolia\nL1_CHAIN_ID=11155111\n' > "$L/run/l1.env"
+  # the service keys
+  says "$(hstep "" roles)" "five service keys belong" && ok "roles: the service keys are compared with roles.env" || no "roles does not compare the service keys"
+  cp -p "$L/batcher.env" "$t/b"; sed "s/=.*/=$(printf '%064d' 9)/" "$t/b" > "$L/batcher.env"
+  says "$(hstep "" roles)" "batcher.env is not the key of BATCHER_ADDRESS" && ok "refused: a service key of another address" || no "a batcher key of another address is accepted"
+  : > "$t/docker.args"; out="$( export EDMA_SECRETS_DIR="$L" EDMA_RUN_DIR="$L/run" EDMA_STANDARD_CLOCKS=1 PATH="$t/dstub:$PATH"; bash "$testnet/scripts/02-bootstrap.sh" 2>&1 < /dev/null )"
+  says "$out" "batcher.env is not the key" && ! grep -q "bootstrap" "$t/docker.args" && ok "step 02 compares the service keys before anything is sent" || no "step 02 goes on with a wrong service key"
+  grep -q "$(printf '%064d' 9)" "$t/docker.args" && no "a service key is on a command line"; cp -p "$t/b" "$L/batcher.env"
+  # the settings
+  out="$(SET=EDMA_LAUNCH_ADMIN_DELAY=60 hstep yes 05)"; says "$out" "too weak" && ok "refused: an admin delay under 2 days" || no "an admin delay of 60 s is accepted on Sepolia"
+  out="$(SET=EDMA_LAUNCH_SAFE_THRESHOLD=1 hstep yes safe)"; says "$out" "too weak" && ok "refused: a Safe with one signature" || no "a Safe threshold of 1 is accepted on Sepolia"
+  : > "$t/docker.args"; out="$(SET=EDMA_LAUNCH_MAX_ETH=5 hstep no 02)"
+  says "$out" "EDMA_LAUNCH_MAX_ETH=5 (default 2.0)" && says "$out" "not confirmed" && ! grep -q "op-deployer" "$t/docker.args" && ok "a changed setting is shown and must be confirmed" || no "a changed setting goes to Sepolia without confirmation"
+  out="$(SET=EDMA_LAUNCH_MAX_ETH=5 hstep yes 02)"; says "$out" "Launch cost guard" || no "a confirmed setting does not go on"
+  out="$(hstep "" 02)"; says "$out" "differ from" && no "the default settings are reported as changed"
+  # the volumes of an earlier chain
+  step02() { ( export EDMA_SECRETS_DIR="$L" EDMA_RUN_DIR="$L/run" EDMA_COMPOSE_PROJECT=edma-testnet EDMA_STANDARD_CLOCKS=1 PATH="$t/dstub:$PATH"; bash "$testnet/scripts/$1" 2>&1 <<< "0x$(sed -n 's/^L1_DEPLOYER_ADDRESS=0x//p' "$L/roles.env")$(printf '%024d' 7)" ); }
+  rm -f "$L/run/volumes.launch"; printf 'edma-testnet-rehearsal_reth_data\nedma-testnet_reth_data\nedma-testnet_deployer_cache\n' > "$t/volumes"; : > "$t/docker.args"
+  out="$(step02 02-bootstrap.sh)"
+  says "$out" "edma-testnet_reth_data" && says "$out" "edma-testnet_deployer_cache" && ! says "$out" "edma-testnet-rehearsal_" && ! grep -q "bootstrap" "$t/docker.args" && ok "refused: step 02 on the volumes of an earlier chain, named" || no "step 02 starts on the volumes of an earlier chain"
+  : > "$t/volumes"; step02 02-bootstrap.sh > /dev/null; grep -q "bootstrap superchain" "$t/docker.args" || no "step 02 does not start without old volumes"
+  echo edma-testnet_deployer_cache > "$t/volumes"; : > "$t/docker.args"; step02 02-bootstrap.sh > /dev/null; grep -q "bootstrap superchain" "$t/docker.args" && ok "step 02 runs again with its own cache" || no "step 02 cannot run again after its first try"
+  echo '{"a":1}' > "$L/run/config/genesis.json"; echo '{}' > "$L/run/config/l1.json"
+  chain04() { ( export EDMA_SECRETS_DIR="$L" EDMA_RUN_DIR="$L/run" EDMA_COMPOSE_PROJECT=edma-testnet PATH="$t/dstub:$PATH"; bash -c '. "$0/scripts/lib.sh"; fresh_volumes "$(shasum -a 256 < "$RUN_DIR/config/genesis.json" | cut -d" " -f1)"; echo went-on' "$testnet" ) 2>&1; }
+  printf 'edma-testnet_safedb\n' > "$t/volumes"; says "$(step02 04-up.sh)" "edma-testnet_safedb" && ok "refused: the first step 04 on the volumes of an earlier chain" || no "step 04 starts on the volumes of an earlier chain"
+  echo edma-testnet_deployer_cache > "$t/volumes"; [ "$(chain04)" = went-on ] || no "the first step 04 is refused without old volumes"
+  printf 'edma-testnet_safedb\nedma-testnet_db-data\n' > "$t/volumes"; [ "$(chain04)" = went-on ] && ok "step 04 runs again on its own volumes" || no "step 04 cannot run again"
+  echo '{"a":2}' > "$L/run/config/genesis.json"; [ "$(chain04)" != went-on ] || no "the volumes of another genesis are accepted"
+  : > "$t/volumes"
+  # a chain that is deployed already
+  echo '{}' > "$L/run/config/rollup.json"; : > "$t/docker.args"; says "$(step02 02-bootstrap.sh)" "deployed already" && ! grep -q "bootstrap" "$t/docker.args" && ok "refused: step 02 after step 03" || no "step 02 runs again under a deployed chain"
+  # step 05: an L1 or L2 that does not answer
+  step05() { ( export EDMA_SECRETS_DIR="$L" EDMA_RUN_DIR="$L/run" EDMA_COMPOSE_PROJECT=edma-testnet EDMA_LAUNCH_L2_EDM_NAME=n EDMA_LAUNCH_L2_EDM_SYMBOL=s PATH="$t/dstub:$PATH"
+      bash -c '. "$0/scripts/lib.sh"; launch_fingerprint > "$RUN_DIR/edma/dry-run-05-edma-deploy.sh.ok"' "$testnet"
+      bash "$testnet/scripts/05-edma-deploy.sh" <<< "0x$(sed -n 's/^EDMA_DEPLOYER_ADDRESS=0x//p' "$L/roles.env")$(printf '%024d' 7)" ) 2>&1; }
+  echo '{"safe":"0x1"}' > "$L/run/edma/prereq.json"; echo '{"edm":{"l2Edm":{"address":"0x2"},"ledger":{"address":"0x3"},"l1Edm":{"address":"0x4"}}}' > "$L/run/edma/bridge-addresses.json"
+  echo '{"error":{"message":"busy"}}' > "$t/getcode"; : > "$t/docker.args"; out="$(step05)"
+  says "$out" "does not say whether" && ! grep -q "compile" "$t/docker.args" && ok "step 05 stops when the chain does not answer (never \"not deployed\")" || no "step 05 takes an RPC error for \"not deployed\""
+  echo '{"result":"0x"}' > "$t/getcode"; says "$(step05)" "has no code on the chain" || no "step 05 deploys over a recorded contract"
+  rm "$L/run/edma/bridge-addresses.json"; echo '{"chainId":7410,"burn":{"edm":"0x2"},"contracts":{"PoVGate":"0x5"}}' > "$L/run/edma/addresses.json"; : > "$t/docker.args"
+  says "$(step05)" "restore that file" && ! grep -q "compile" "$t/docker.args" && ok "no second EDM pair under a finished deployment" || no "step 05 deploys a second EDM pair"
+  # what a dry run is bound to; the read-back of the chain; the image that signs
+  launch 'launch_fingerprint > "$RUN_DIR/edma/dry-run-x.sh.ok"' >/dev/null; echo "$(printf '%064d' 2)" > "$t/deps.hash"
+  [[ "$(launch 'require_dry_run x.sh; echo went-on')" != *went-on* ]] && ok "a dry run is bound to the installed dependencies" || no "a dry run with other dependencies is accepted"
+  : > "$t/deps.hash"; rm "$t/lr/edma/dry-run-x.sh.ok"; [[ "$(launch 'require_dry_run x.sh; echo went-on')" != *went-on* ]] || no "unreadable dependencies and no dry run pass as a dry run"
+  grep -q '^  "${NODE_IMAGE:-node:22}" bash -c' "$testnet/../scripts/docker-hardhat.sh" && ok "the contracts are compiled and signed in the pinned image" || no "docker-hardhat.sh ignores the pinned NODE_IMAGE"
+  grep -q '^if launch_mode; then .*chain_check; fi' "$testnet/scripts/03-apply.sh" && awk '/^  chain_check/ { c = NR } /up -d op-reth/ { u = NR } END { exit !(c && u && c < u) }' "$testnet/scripts/04-up.sh" && ok "the deployed chain is read back at the end of 03 and before 04" || no "the deployed chain is not read back"
+
+  # 11c. the spend watchdog, against balances given line by line (ceiling 2 ETH)
+  watch() { # <seconds it may run> <balances, one per word; "-" = an empty answer>: its output, ending in "exit <code>"
+    rm -f "$L"/state/launch-spend.*; tr ' ' '\n' <<< "$2" | sed 's/^-$//' > "$t/balances"
+    /bin/sleep "$1" & local pid=$!
+    ( export EDMA_HOME="$L" EDMA_REPO_DIR="$t/repo" PATH="$t/dstub:$PATH"; bash "$root/bin/launch-cost.sh" --watch "$pid"; echo "exit $?" ) 2>&1; kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+  }
+  local full=0x4563918244f40000 low=0x1bc16d674ec80000   # 5 ETH, 2 ETH
+  : > "$t/containers"; out="$(watch 2 "$full $low")"
+  says "$out" "NOT STOPPED" && [ ! -e "$L/state/launch-spend.stopped" ] && ok "watchdog: no \"stopped\" when no container was stopped" || no "the watchdog reports a stop that did not happen"
+  echo c0ffee > "$t/containers"; : > "$t/docker.args"; out="$(watch 5 "$full $low")"
+  says "$out" "exit 2" && [ -e "$L/state/launch-spend.stopped" ] && grep -q '^stop c0ffee' "$t/docker.args" && grep -q 'ps -q --filter label=edma.op-deployer=' "$t/docker.args" && grep -q -- '--label "edma.op-deployer=$PROJECT"' "$testnet/scripts/lib.sh" && ok "watchdog: op-deployer is found by its label and stopped above the ceiling" || no "the watchdog does not stop op-deployer: $out"
+  out="$(watch 2 "- zz $full - zz $low $full")"
+  says "$out" "exit 0" && [ ! -e "$L/state/launch-spend.stopped" ] && ok "watchdog: empty answers and a single reading above the ceiling stop nothing" || no "the watchdog stops op-deployer on an unusable or single reading: $out"
+  awk '/docker pull "\$OP_DEPLOYER_IMAGE"/ { p = NR } /launch-cost.sh" --watch/ { w = NR } END { exit !(p && w && p < w) }' "$root/bin/launch-step.sh" && ok "the op-deployer image is pulled before the watchdog starts" || no "the op-deployer image is not pulled before the watchdog starts"
+
   # 12. syntax
   local s
   for s in $scripts "$root"/test/*.sh "$testnet"/scripts/*.sh; do bash -n "$s" 2>/dev/null || no "bash -n: $s"; done
@@ -275,8 +384,8 @@ if [ "${1:-}" != "--no-selftest" ]; then
   st=0; n=0
   copy() { # testnet/ without its run state, and the files launch_fingerprint reads of the repository
     local d; d="$(mktemp -d "$TMPROOT/edma-mac-mut.XXXXXX")"; mkdir -p "$d/testnet" "$d/packages/contracts/src" "$d/packages/contracts/script" "$d/scripts"
-    touch "$d/packages/contracts/hardhat.config.js" "$d/scripts/docker-hardhat.sh"
-    ( cd "$TESTNET" && tar cf - mac-host scripts smoke safe config versions.env ) | ( cd "$d/testnet" && tar xf - ); echo "$d"
+    touch "$d/packages/contracts/hardhat.config.js"; cp "$TESTNET/../scripts/docker-hardhat.sh" "$d/scripts/"
+    ( cd "$TESTNET" && tar cf - mac-host scripts smoke safe config versions.env .env.example ) | ( cd "$d/testnet" && tar xf - ); echo "$d"
   }
   d="$(copy)"; if validate "$d/testnet/mac-host" >/dev/null 2>&1; then echo "  ✓ an unmodified copy passes"; else echo "  ✗ an unmodified copy FAILS: the self-test proves nothing"; st=$((st + 1)); fi; rm -r "$d"
   mutate() { # label, command run inside the copy
@@ -335,6 +444,25 @@ if [ "${1:-}" != "--no-selftest" ]; then
   mutate "step 05 sends without a dry run"      "sed -i.bak -E 's/require_dry_run 05-edma-deploy.sh; //' ../scripts/05-edma-deploy.sh"
   mutate "the typed key as an argument"         "sed -i.bak -E 's/-e DEPLOYER_ROLE -e DEPLOYER_PRIVATE_KEY /-e DEPLOYER_PRIVATE_KEY=\"\\\$DEPLOYER_PRIVATE_KEY\" /' ../scripts/lib.sh"
   mutate "all secrets in a script container"    "sed -i.bak -E 's/^    secrets=\(\)/    :/' ../scripts/lib.sh"
+  mutate "the template's commented zeros refused" "sed -i.bak -E '/roles.env \] && grep -Eq/s/\^\[\[:space:\]\]\*\[A-Z\]/[A-Z]/' lib/common.sh"
+  mutate "watchdog: stopped without a container" "sed -i.bak -E 's/if \[ -n \"\\\$ids\" \] && docker stop .*; then/if true; then/' bin/launch-cost.sh"
+  mutate "watchdog: one reading is enough"      "sed -i.bak -E 's/\"\\\$over\" -ge 2/\"\\\$over\" -ge 1/' bin/launch-cost.sh"
+  mutate "watchdog: an empty balance counts"    "sed -i.bak -E 's/^  \[\[ \"\\\$b\" =~ .* && (awk.*)/  \1/' bin/launch-cost.sh"
+  mutate "op-deployer without its label"        "sed -i.bak -E 's/--label \"edma.op-deployer=\\\$PROJECT\" //' ../scripts/lib.sh"
+  mutate "step 02 on old volumes"               "sed -i.bak -E '/^  fresh_volumes 02/d' ../scripts/02-bootstrap.sh"
+  mutate "step 04 on old volumes"               "sed -i.bak -E '/^  fresh_volumes /d' ../scripts/04-up.sh"
+  mutate "volumes of another genesis accepted"  "sed -i.bak -E 's/\[ \"\\\$had\" != \"\\\$1\" \] \|\| \[ \"\\\$1\" = 02 \] \|\| return 0/[ -z \"\\\$had\" ] || [ \"\\\$1\" = 02 ] || return 0/' ../scripts/lib.sh"
+  mutate "service keys not compared in 02"      "sed -i.bak -E 's/launch_check; service_keys_check/launch_check/' ../scripts/02-bootstrap.sh"
+  mutate "service keys not compared in roles"   "sed -i.bak -E 's/launch_check; service_keys_check/launch_check/' bin/launch-step.sh"
+  mutate "an RPC error means not deployed"      "sed -i.bak -E 's/^    \|\| die \"the chain on port.*/    || code=0x/' ../scripts/05-edma-deploy.sh"
+  mutate "a second EDM pair"                    "sed -i.bak -E 's/^if launch_mode && \[ -n \"\\\$USED_EDM\" \]/if false/' ../scripts/05-edma-deploy.sh"
+  mutate "steps without the record of 01"       "sed -i.bak -E 's/^if \[ \"\\\$step\" != 01 \]; then/if false; then/' bin/launch-step.sh"
+  mutate "step 02 under a deployed chain"       "sed -i.bak -E '/this chain is deployed already/d' ../scripts/02-bootstrap.sh"
+  mutate "a weak admin accepted"                "sed -i.bak -E '/EDMA_ACCEPT_WEAK_ADMIN:-0/d' bin/launch-step.sh"
+  mutate "changed settings not confirmed"       "sed -i.bak -E '/not confirmed; nothing was sent/d' bin/launch-step.sh"
+  mutate "the chain not read back"              "sed -i.bak -E '/^  chain_check/d' ../scripts/04-up.sh"
+  mutate "compiler image not pinned"            "sed -i.bak -E 's/\"\\\$\{NODE_IMAGE:-node:22\}\" bash/node:22 bash/' ../../scripts/docker-hardhat.sh"
+  mutate "dry run not bound to dependencies"    "sed -i.bak -E 's/^  \{ echo \"\\\$deps\"; /  { /' ../scripts/lib.sh"
   [ "$st" -eq 0 ] && echo "SELF-TEST: OK ($n mutations detected)" || echo "SELF-TEST: $st of $n mutation(s) NOT detected"
   rc=$((rc + st))
 fi

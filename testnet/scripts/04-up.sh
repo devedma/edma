@@ -4,6 +4,10 @@
 # derived), and a dispute game created by the proposer.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 [ -f "$RUN_DIR/config/genesis.json" ] || die "run scripts/03-apply.sh first"
+if launch_mode; then
+  chain_check
+  fresh_volumes "$(shasum -a 256 < "$RUN_DIR/config/genesis.json" | cut -d' ' -f1)"
+fi
 T=$(t0)
 # op-node takes --rollup.l1-chain-config only for an L1 it does not know.
 OVERRIDE=()

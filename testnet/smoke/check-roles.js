@@ -11,6 +11,12 @@ const { ethers, readEnvFile } = require("./lib");
 
 const HOT = ["L1_DEPLOYER", "BATCHER", "PROPOSER", "CHALLENGER", "SEQUENCER", "RELAYER", "KEEPER", "EDMA_DEPLOYER", "EDMA_GUARDIAN", "EDMA_OPERATOR", "EDMA_REDEEMER"];
 const L1_OWNERS = ["L1_PROXY_ADMIN_OWNER", "SYSTEM_CONFIG_OWNER", "L1_GUARDIAN"];
+/// What one lost or stolen key means when an L1 owner is a plain account instead of a Safe.
+const EOA_RISK = {
+  L1_PROXY_ADMIN_OWNER: "ONE KEY can replace every L1 contract and take all the bridge holds; lost, nothing can be repaired any more",
+  SYSTEM_CONFIG_OWNER: "ONE KEY can change the batcher, the block signer and the gas limit, and so stop the chain",
+  L1_GUARDIAN: "ONE KEY can pause all withdrawals",
+};
 const SAFE_OWNERS = ["SAFE_OWNER_1", "SAFE_OWNER_2", "SAFE_OWNER_3"];
 const ON_L2 = ["FEE_RECIPIENT", "EDMA_TREASURY", "EDMA_GUARDIAN", "EDMA_OPERATOR", "EDMA_REDEEMER", "EDMA_DEPLOYER", "KEEPER", ...SAFE_OWNERS];
 const ALIAS = 0x1111000000000000000000000000000000001111n;
@@ -47,7 +53,7 @@ async function main() {
       const [threshold, owners] = await Promise.all([safe.getThreshold(), safe.getOwners()]).catch(() => [null, null]);
       if (!owners) problems.push(`${r} ${a[r]} is a contract on L1 but does not answer as a Safe`);
       else console.log(`     ✓ ${r.padEnd(21)} ${a[r]}  Safe, ${threshold}-of-${owners.length}`);
-    } else if (process.env.EDMA_LAUNCH_ALLOW_EOA_OWNERS === "1") console.log(`     ! ${r.padEnd(21)} ${a[r]}  plain account (EDMA_LAUNCH_ALLOW_EOA_OWNERS=1): one key`);
+    } else if (process.env.EDMA_LAUNCH_ALLOW_EOA_OWNERS === "1") console.log(`     ! ${r.padEnd(21)} ${a[r]}  plain account (EDMA_LAUNCH_ALLOW_EOA_OWNERS=1): ${EOA_RISK[r]}`);
     else problems.push(`${r} ${a[r]} is not a contract on L1 chain ${chain}: give the Safe's address (created on Sepolia), or set EDMA_LAUNCH_ALLOW_EOA_OWNERS=1 to accept a single key`);
   }
   const l1Owner = a.L1_PROXY_ADMIN_OWNER;

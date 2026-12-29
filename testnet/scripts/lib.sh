@@ -62,12 +62,13 @@ rpc() {
     -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$2\",\"params\":${3:-[]}}" "http://127.0.0.1:$1"
 }
 
-# op-deployer with the run directory mounted at /work. Extra docker args before `--`.
+# op-deployer with the run directory mounted at /work. Extra docker args before `--`. The label is
+# how the spend watchdog (mac-host/bin/launch-cost.sh) and the owner find the container.
 deployer() {
   local dargs=()
   while [ $# -gt 0 ] && [ "$1" != "--" ]; do dargs+=("$1"); shift; done
   shift
-  docker run --rm --network "$NETWORK" -v "$RUN_DIR":/work \
+  docker run --rm --label "edma.op-deployer=$PROJECT" --network "$NETWORK" -v "$RUN_DIR":/work \
     -v "${PROJECT}_deployer_cache":/root/.op-deployer \
     ${dargs[@]+"${dargs[@]}"} --entrypoint op-deployer "$OP_DEPLOYER_IMAGE" "$@"
 }
@@ -127,9 +128,11 @@ fi
 
 # load_deployer_key [role, default L1_DEPLOYER]: export DEPLOYER_PRIVATE_KEY (and DEPLOYER_ROLE)
 # without ever putting the key on a command line. Rehearsal: from .secrets/keys.env. Real launch: no
-# key file exists, so a human types it at a silent prompt (H7 of the plan); it lives only in this
-# process's environment. A dry run brings its own throw-away key. Refused when the key is not the
-# one of the role's address in roles.env (smoke/key-address.js, a container without network).
+# key file exists, so a human types it at a silent prompt (H7 of the plan). It is then in the
+# environment of this process and of the containers it starts (docker run -e NAME): while such a
+# container exists, Docker keeps its environment in its own data and shows it in docker inspect;
+# --rm removes it at the end. A dry run brings its own throw-away key. Refused when the key is not
+# the one of the role's address in roles.env (smoke/key-address.js, a container without network).
 load_deployer_key() {
   export DEPLOYER_ROLE="${1:-L1_DEPLOYER}"
   local want="${DEPLOYER_ROLE}_ADDRESS"
@@ -149,21 +152,69 @@ key_address() {
     -v "$TESTNET_DIR/smoke/key-address.js":/key-address.js:ro -e DEPLOYER_PRIVATE_KEY "$NODE_IMAGE" node /key-address.js "$@"
 }
 
+# service_keys_check: each key file of the services belongs to its address in roles.env. The contracts
+# name these addresses for good: a wrong one is a chain nobody can sequence, batch or propose for.
+service_keys_check() {
+  local role file name key want
+  while read -r role file name; do
+    want="${role}_ADDRESS"
+    key="$(sed -nE "s/^$name=(0x)?([0-9a-fA-F]{64})[[:space:]]*$/\2/p" "$SECRETS_DIR/$file" 2>/dev/null | head -1)"
+    [ -n "$key" ] || die "$file holds no key ($name): bin/owner-keygen.sh; nothing was sent"
+    DEPLOYER_PRIVATE_KEY="0x$key" key_address "${!want:-missing}" >/dev/null || die "$file is not the key of $want ${!want:-} (roles.env); nothing was sent"
+  done <<'KEYS'
+SEQUENCER sequencer.env OP_NODE_P2P_SEQUENCER_KEY
+BATCHER batcher.env OP_BATCHER_PRIVATE_KEY
+PROPOSER proposer.env OP_PROPOSER_PRIVATE_KEY
+RELAYER relayer.env EDMA_L1_RELAYER_KEY
+KEEPER keeper.env EDMA_KEEPER_KEY
+KEYS
+  echo "     ✓ the five service keys belong to their addresses in roles.env"
+}
+
+# fresh_volumes <this launch>: the Docker volumes of this project must be the ones this launch made.
+# Those of an earlier chain would be taken over silently (op-reth's database, the keeper's state,
+# Blockscout's). RUN_DIR/volumes.launch records what this launch may own: "02" (only op-deployer's
+# cache can exist), then the hash of the L2 genesis, written before the first start of the chain.
+fresh_volumes() {
+  local mark="$RUN_DIR/volumes.launch" had="" old
+  [ ! -f "$mark" ] || had="$(cat "$mark")"
+  [ "$had" != "$1" ] || [ "$1" = 02 ] || return 0
+  old="$(docker volume ls -q)" || die "Docker does not list its volumes"
+  old="$(grep "^${PROJECT}_" <<< "$old" || true)"
+  [ -z "$had" ] || old="$(grep -vx "${PROJECT}_deployer_cache" <<< "$old" || true)"
+  [ -z "$old" ] || die "Docker volumes of an EARLIER installation of $PROJECT exist; this launch would continue on their data:
+$(sed 's/^/     /' <<< "$old")
+   Nothing was sent or started. Removing them is the owner's decision: README of testnet/mac-host, \"Volumes of an earlier test\"."
+  printf '%s\n' "$1" > "$mark"
+}
+
+# chain_check: the deployed L1 contracts and the L2 genesis, read back (smoke/check-chain.js).
+chain_check() { node_net -e EDMA_STANDARD_CLOCKS -- smoke/check-chain.js || die "the deployed chain is not the one asked for: do not go on"; }
+
 # launch_check [--roles-only]: the addresses of roles.env against the chains (smoke/check-roles.js).
 launch_check() { node_net -e EDMA_LAUNCH_ALLOW_EOA_OWNERS -- smoke/check-roles.js "$@" || die "the launch addresses are not right yet (roles.env); nothing was sent"; }
 
-# What a dry run covered: the deploy code, the addresses, the launch settings and the L1 contracts.
+# One hash over every installed dependency that compiles and signs (volume edma-contracts-work).
+deps_hash() {
+  docker run --rm --network none -v edma-contracts-work:/deps:ro "$NODE_IMAGE" sh -c \
+    'cd /deps/node_modules && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum' | cut -d' ' -f1
+}
+# What a dry run covered: the deploy code, the images (versions.env), the installed dependencies, the
+# addresses, the launch settings and the L1 contracts.
 # A script that sends on the launch runs only when the last dry run of the same inputs passed.
 launch_fingerprint() {
-  { ( cd "$REPO_DIR" && find packages/contracts/src packages/contracts/script packages/contracts/hardhat.config.js \
+  local deps; deps="$(deps_hash)" || true
+  [[ "$deps" =~ ^[0-9a-f]{64}$ ]] || die "cannot read the installed dependencies (volume edma-contracts-work)"
+  { echo "$deps"; ( cd "$REPO_DIR" && find packages/contracts/src packages/contracts/script packages/contracts/hardhat.config.js \
         scripts/docker-hardhat.sh testnet/scripts testnet/smoke testnet/safe testnet/config testnet/versions.env -type f -print0 \
         | sort -z | xargs -0 shasum -a 256 )
     cat "$SECRETS_DIR/roles.env" "$RUN_DIR/config/l1.json"
-    env | grep '^EDMA_LAUNCH_' | sort; } | shasum -a 256 | cut -d' ' -f1
+    env | grep '^EDMA_LAUNCH_' | sort || true; } | shasum -a 256 | cut -d' ' -f1
 }
 require_dry_run() { # <script name>
   if [ -n "${EDMA_DRY_RUN:-}" ]; then return 0; fi
-  [ "$(cat "$RUN_DIR/edma/dry-run-$1.ok" 2>/dev/null)" = "$(launch_fingerprint)" ] \
+  local now; now="$(launch_fingerprint)" || exit 1
+  [ "$(cat "$RUN_DIR/edma/dry-run-$1.ok" 2>/dev/null)" = "$now" ] \
     || die "no successful dry run of $1 with exactly these files, addresses and settings: run it without --send first; nothing was sent"
 }
 

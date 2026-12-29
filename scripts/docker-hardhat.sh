@@ -9,6 +9,8 @@
 # Usage:
 #   scripts/docker-hardhat.sh [options] -- <hardhat arguments>
 #
+# The image is NODE_IMAGE when the caller sets it (the testnet scripts: pinned by digest), else node:22.
+#
 # Options (any order, all before the `--`):
 #   --only "<path> <path> ..."
 #            Paths relative to packages/contracts to copy (default: "src test script").
@@ -223,7 +225,7 @@ docker run --rm \
   -e EDMA_DEVNET="$DEVNET" \
   -e EDMA_COPY_ARTIFACTS="$ARTIFACTS" \
   -e NODE_PATH=/deps/node_modules \
-  node:22 bash -c '
+  "${NODE_IMAGE:-node:22}" bash -c '
     set -e
     mkdir -p /tmp/w/packages/contracts
     ln -s /deps/node_modules /tmp/w/node_modules

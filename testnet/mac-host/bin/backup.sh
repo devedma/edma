@@ -29,7 +29,7 @@ copy() { # <relative path under run> — copied when present
 }
 for f in deployer/intent.toml deployer/state.json superchain.json implementations.json \
          config/genesis.json config/rollup.json config/l1.json config/deploy-config.json config/l1-chain-config.json \
-         proposer.env l1.env steps.txt timings.txt; do copy "$f"; done
+         proposer.env l1.env volumes.launch steps.txt timings.txt; do copy "$f"; done
 for f in "$EDMA_RUN_DIR"/edma/*.json; do [ -e "$f" ] && copy "edma/$(basename "$f")"; done
 [ -f "$EDMA_SECRETS_DIR/roles.env" ] && cp -p "$EDMA_SECRETS_DIR/roles.env" "$dest/roles.env"
 if $DOCKER && docker_up; then

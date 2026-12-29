@@ -111,7 +111,8 @@ check_secret_file() {
   [ -s "$f" ] || { echo "$name is empty"; return 1; }
   if grep -Eq "$PLACEHOLDER_RE" "$f"; then echo "$name still holds a template placeholder: fill it in"; return 1; fi
   if grep -Eq '^[[:space:]]*[A-Z][A-Z0-9_]*=[[:space:]]*$' "$f"; then echo "$name has a variable without a value: fill it in"; return 1; fi
-  if [ "$name" = roles.env ] && grep -Eq '=0x0{40}[[:space:]]*$' "$f"; then
+  # Commented lines are the template's optional addresses: only a line that is in use counts.
+  if [ "$name" = roles.env ] && grep -Eq "^[[:space:]]*[A-Z][A-Z0-9_]*=[\"']?0x0{40}([^0-9a-fA-F]|$)" "$f"; then
     echo "roles.env still has zero addresses (testnet/.env.example): fill in every role"; return 1
   fi
   return 0
@@ -204,5 +205,7 @@ mib() {
 docker_up() { docker info >/dev/null 2>&1; }
 compose() { "$MAC_DIR/bin/compose.sh" "$@"; }
 container() { printf 'edma-tn-%s' "$1"; }   # container names of this project's own services
+# The op-deployer containers of this project that run now (label: deployer() in testnet/scripts/lib.sh).
+op_deployer_containers() { docker ps -q --filter "label=edma.op-deployer=$EDMA_COMPOSE_PROJECT"; }
 
 ts() { date '+%Y-%m-%d %H:%M:%S'; }
