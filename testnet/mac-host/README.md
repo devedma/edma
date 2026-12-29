@@ -57,6 +57,7 @@ rehearsed one (`testnet/README.md` §4, §7; plan §9.7), run in a new L1 mode `
 | `bin/backup.sh`, `bin/restore.sh`, `bin/recover-from-l1.sh` | state backup (never keys), restore, rebuild of the chain from L1 |
 | `bin/explorer-config.sh`, `bin/render-config.sh` | generated, non-secret configuration in `EDMA_HOME/state` |
 | `test/validate.sh` | static checks + functional guard tests + 50 mutations, no Docker |
+| `test/launch-rehearsal.sh` | the launch path of section 6 with throw-away everything on a local L1 (section 13) |
 
 Edits outside this directory (all small, all for mode `sepolia`): `testnet/scripts/lib.sh` (its
 `compose()` hands over to `bin/compose.sh`), `01-l1-up.sh` (mode `sepolia`: start the proxy, check
@@ -266,6 +267,7 @@ All commands from `edma-contracts/` of the host's own checkout. `bin/` = `testne
    | `bin/launch-step.sh 06` | writes the hand-over batch, checks it, proves it on a fork, prints what to sign and from when | first owner: any time; last owner: **2 days after 05** (`EDMA_LAUNCH_ADMIN_DELAY`) |
    | `bin/launch-step.sh 06` again | reads everything back, records `run/edma/handover.json` | — |
 
+   05 takes about 15 min for the dry run and again for `--send` (each compiles the contracts twice).
    `--send` refuses without a dry run of exactly the same code, addresses and settings. Every command
    can be run again: it finds what exists. The one exception is a failure in the middle of the main
    deployment of 05: its contracts are then deployed anew and the first ones stay unused.

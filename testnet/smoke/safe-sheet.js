@@ -9,7 +9,7 @@
 // Writes <batch file>.sign.json. --rehearse (a dry run: L2 = an anvil fork) sends exactly the
 // printed transactions as the owners would, after moving the fork's clock, and requires success.
 const fs = require("fs");
-const { ethers, context, SAFE, SAFE_ABI, SAFE_TX_TYPES, safeTransaction, execArgs, readJson, writeJson, txbuilder, L2_CHAIN_ID } = require("./lib");
+const { ethers, context, SAFE, SAFE_ABI, SAFE_TX_TYPES, safeTransaction, execArgs, readJson, writeJson, txbuilder, waitFor, L2_CHAIN_ID } = require("./lib");
 
 const lower = (a) => a.toLowerCase();
 /// Safe's signature of an owner who approved on-chain or is the sender: r = owner, s = 0, v = 1;
@@ -61,7 +61,8 @@ async function rehearse(c, s, seconds) {
   for (const t of s.transactions) {
     await rpc("anvil_impersonateAccount", [t.from]); // the owner's own balance pays, as it will
     const hash = await rpc("eth_sendTransaction", [{ from: t.from, to: t.to, data: t.data }]);
-    receipt = await c.l2.waitForTransaction(hash);
+    // Polled: the fork mines at once and then no further block, which ethers' waitForTransaction can miss.
+    receipt = await waitFor(`${t.what} on the fork`, () => c.l2.getTransactionReceipt(hash), { timeout: 60, every: 1 });
     if (receipt.status !== 1) throw new Error(`${t.what} from ${t.from} reverted on the fork`);
     console.log(`     ✓ on the fork: ${t.what} from ${t.from} (gas ${receipt.gasUsed})`);
   }

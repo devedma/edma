@@ -138,9 +138,9 @@ if [ -f "$RUN_DIR/edma/addresses.json" ] && [ "$(jq -r .chainId "$RUN_DIR/edma/a
   echo "   · already deployed on this chain (.run/edma/addresses.json): not deployed again"
 else
   run_hh deploy script/Deploy.s.js
+  grep -E "^\[|REFUSED|FAILED|✗|Deployment complete|final admin|admin delay|EDM token|L1 mirror|renounce|retire" "$RUN_DIR/edma/deploy.log" | cut -c1-220 | tail -30
 fi
 step_end edma-deploy
-grep -E "^\[|REFUSED|FAILED|✗|Deployment complete|final admin|admin delay|EDM token|L1 mirror|renounce|retire" "$RUN_DIR/edma/deploy.log" | cut -c1-220 | tail -30
 jq '{chainId, deployer, admin: .accounts.admin, pendingAdmin: .accounts.pendingAdmin, operator: .accounts.operator, redeemer: .accounts.redeemer,
      guardian: .accounts.guardian, deployerRetires: .config.deployerRetires, adminDelay: .config.adminDelay, edm: .burn.edm,
      edmIsMock: .burn.edmIsMock, mirror: .export.mirror, l1: .export.l1.chainId, closedLoop}' "$RUN_DIR/edma/addresses.json"
