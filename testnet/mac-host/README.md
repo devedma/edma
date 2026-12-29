@@ -136,8 +136,8 @@ Agents never see a key, a provider URL with its key, or the tunnel token. They r
 | O4 | **Safes** (plan D9/H4): L1 ProxyAdmin owner + SystemConfig owner, Guardian, L2 admin Safe | hardware-wallet owners; addresses into `roles.env` (`testnet/.env.example`: the L2 ProxyAdmin owner is the **aliased** L1 Safe) | Safe addresses |
 | O5 | **L1 provider account** (plan D11/H3): Sepolia execution RPC **and** beacon API, with `eth_estimateGas` above 60 M gas (testnet README 6.9) and `/eth/v1/beacon/blobs` | write `EDMA_HOME/l1.env` from `secrets.example/l1.env.example` (path-style URLs, key in the path; `chmod 600`) | provider name, plan limits |
 | O6 | **Cloudflare**: account, move `edmascan.com`'s DNS to Cloudflare (bought 3 Dec 2026; DNS not yet there), create a Zero Trust **tunnel** (Networks → Tunnels → Create, connector "Docker"), add the public hostnames of section 9 | put the token (the long string after `--token`) alone in `EDMA_HOME/tunnel.token`, `chmod 600` | tunnel name, the hostnames |
-| O7 | **Sepolia ETH** (plan H9, testnet README 8.0): deployer 4.0 (op-deployer ≈ 0.37 ETH at 1 gwei; the guard stops at 2.0), batcher 1.0, proposer 1.0 (≈ 0.026 ETH/day), relayer 0.5, keeper 0.5 (+ L2 gas through a deposit), EDMA deployer 0.5 | from a faucet or a funded wallet, to the addresses of `roles.env` | funding tx hashes |
-| O8 | **Sign with the Safes**: the EDMA hand-over (H15), attestor admissions (H16), USDvf participants (D-30) | Transaction Builder files checked with `script/ops/txbuilder-check.js` (testnet README 6.3) | executed tx hashes |
+| O7 | **Sepolia ETH** (plan H9, testnet README 8.0): the amounts and their arithmetic are in section 3.1 (with about 8 ETH: L1 deployer 2.5, proposer 1.5, batcher 0.5, EDMA deployer 0.6, keeper 0.6, relayer 0.5; L2 gas money comes out of the EDMA deployer's deposit) | from a faucet or a funded wallet, to the addresses of `roles.env` | funding tx hashes |
+| O8 | **Sign with the Safes**: the EDMA hand-over (H15), attestor admissions (H16), USDvf participants (D-30) | Transaction Builder files checked with `script/ops/txbuilder-check.js` (testnet README 6.3); how, without a Safe application for chain 7410: section 3.1 | executed tx hashes |
 | O9 | System settings: power (section 7), LaunchAgents (`bin/launchagent.sh --install`), Time Machine exclusion | the commands the preflight and `bin/launchagent.sh` print | — |
 
 ### 3.1 The EDMA layer on Sepolia: which address goes where
@@ -573,6 +573,17 @@ bash testnet/test/launch.sh              # no Docker: the launch variant of step
 bash testnet/test/validate.sh            # the rehearsal's checks (38 mutations), unchanged by mode sepolia
 bash ops/test.sh                         # ops/monitoring and ops/rpc
 ```
+
+**29 Dec 2026, the launch variant and the internal-disk option.** Run on a Mac, without Docker:
+`mac-host/test/validate.sh` (RESULT OK, 46 mutations detected), `test/launch.sh` (RESULT OK, 31
+mutations detected: the dry runs of step 05 and of the Safe step against a stand-in RPC),
+`test/validate.sh` (RESULT OK, 38 mutations detected), and `bin/mac-preflight.sh --no-docker` in
+both `EDMA_DOCKER_DATA` modes with a throw-away `EDMA_HOME`. **Not run** (they need containers):
+the contract tests (`test/bridge/SepoliaTestEDM.test.js` and the changed `test/bridge`), every Node
+script of the launch (`smoke/launch-safe.js`, `safe-sheet.js`, the launch paths of `handover.js`
+and `lib.js`), the rehearsal after the change of its shared code (`prepare-l2.js`, `handover.js`,
+`05-edma-deploy.sh`, `safe-batch.sh` part 6), and a rehearsal of the launch steps on a local L1
+(testnet README §7). Nothing of this section's proof below covers them.
 
 **Phase-2 proof, without Sepolia and without any account.** On this Mac (Docker 12 GiB, the 29
 other containers running untouched), against the rehearsal's local **post-Gloas beacon L1**
