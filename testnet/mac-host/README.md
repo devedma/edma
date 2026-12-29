@@ -56,7 +56,7 @@ rehearsed one (`testnet/README.md` §4, §7; plan §9.7), run in a new L1 mode `
 | `bin/launchagent.sh`, `bin/autostart.sh` | LaunchAgents (print by default, `--install` by the owner); what runs at login |
 | `bin/backup.sh`, `bin/restore.sh`, `bin/recover-from-l1.sh` | state backup (never keys), restore, rebuild of the chain from L1 |
 | `bin/explorer-config.sh`, `bin/render-config.sh` | generated, non-secret configuration in `EDMA_HOME/state` |
-| `test/validate.sh` | static checks + functional guard tests + 50 mutations, no Docker |
+| `test/validate.sh` | static checks + functional guard tests + 70 mutations, no Docker |
 | `test/launch-rehearsal.sh` | the launch path of section 6 with throw-away everything on a local L1 (section 13) |
 
 Edits outside this directory (all small, all for mode `sepolia`): `testnet/scripts/lib.sh` (its
@@ -115,7 +115,7 @@ Agents never see a key, a provider URL with its key, or the tunnel token. They r
 | --- | --- | --- | --- |
 | O1 | Create `EDMA_HOME` | `bash testnet/mac-host/bin/secrets-init.sh --templates` (0700 dir, generated `jwt.hex`, `explorer.env`, `grafana.env`; templates to fill) | — |
 | O2 | **Generate the operational keys** on this Mac | `bash testnet/mac-host/bin/owner-keygen.sh sequencer` — and `batcher`, `proposer`, `relayer`, `keeper`. Each key goes straight into its 0600 file (made by `cast wallet new` in the pinned Foundry image, `--network none`); only the address is printed and appended to `roles.env`. The challenger key is not used by any running service: generate it elsewhere, keep it offline, put only its address in `roles.env` | the five addresses |
-| O3 | The **accounts kept in wallets**: two deployers and the roles of 3.1 | new accounts in the owner's wallet app. The keys of the two deployers are typed (pasted) at a silent prompt when a step asks for them. The kit writes them to no file and no command line, but while a step runs they are in the environment of its containers, which Docker keeps in its own data until the container is removed (at the end of each command). So: **new accounts, used for nothing else, never again after the launch**; clear the clipboard after pasting (`pbcopy < /dev/null`); after 05 send what is left on them back to your own wallet | their addresses |
+| O3 | The **accounts kept in wallets**: two deployers and the roles of 3.1 | new accounts in the owner's wallet app. The keys of the two deployers are typed (pasted) at a silent prompt when a step asks for them. The kit writes them to no file and no command line, but while a step runs they are in the environment of its containers, which Docker keeps in its own data until the container is removed (at the end of each command). So: **new accounts, used for nothing else, never again after the launch**; clear the clipboard after pasting (`pbcopy < /dev/null`). Keep both keys safe until 06 has read the hand-over back (until then the EDMA deployer is an admin on L2); then send what is left on them to your own wallet | their addresses |
 | O4 | **Safes** (3.2): one on Sepolia before the launch, one on L2 between steps 04 and 05 | Sepolia: [app.safe.global](https://app.safe.global), network Sepolia. L2: `bin/launch-step.sh safe`, no app needed | the two Safe addresses |
 | O5 | **L1 provider account** (plan D11/H3): Sepolia execution RPC **and** beacon API, with `eth_estimateGas` above 60 M gas (testnet README 6.9) and `/eth/v1/beacon/blobs` | write `EDMA_HOME/l1.env` from `secrets.example/l1.env.example` (path-style URLs, key in the path; `chmod 600`) | provider name, plan limits |
 | O6 | **Cloudflare** — `tunnel.token` is needed from **step 01** on (nothing starts without it; to begin before the tunnel exists: `EDMA_TUNNEL=off` in `host.local.env`, removed later): account, move `edmascan.com`'s DNS to Cloudflare (bought 3 Dec 2026; DNS not yet there), create a Zero Trust **tunnel** (Networks → Tunnels → Create, connector "Docker"), add the public hostnames of section 9 | put the token (the long string after `--token`) alone in `EDMA_HOME/tunnel.token`, `chmod 600` | tunnel name, the hostnames |
@@ -180,7 +180,7 @@ Add the network to the wallets: chain id 7410, currency ETH, RPC `https://rpc-te
 *from*, *to*, *value 0* and *data*. The owner named under *from* sends exactly that from their
 wallet: *Send*, to the address, amount 0, and the data in the **hex data** field (MetaMask:
 Settings → Advanced → Show hex data). The sheet also names, for every call inside, the contract, the
-function and its arguments: read them, and do not sign one marked `NOT KNOWN`. The first owners send `approveHash`, the last one
+function and its arguments: read them, and do not sign one marked `NOT KNOWN`. (The dry run just before the sheet says "undecoded": normal.) The first owners send `approveHash`, the last one
 `execTransaction`. No signature and no key comes back to this Mac. The same transactions have
 already succeeded on a fork of the live chain when they are printed. After any other transaction of
 the Safe the sheet is out of date (the nonce moved): print it again.
@@ -261,7 +261,10 @@ All commands from `~/edma-testnet-host`, the host's own clone. `bin/` = `testnet
    Sepolia and reads the clocks back from the deployed contracts (604,800 s and 302,400 s).
    On the real Sepolia every sending step lists the `EDMA_LAUNCH_*` settings that differ from
    `config/host.env` and asks for a typed `yes`. An admin delay under 2 days or a Safe with one
-   signature is refused.
+   signature is refused (`EDMA_ACCEPT_WEAK_ADMIN=1` overrides it: one key, or no time to react to a
+   stolen one, then decides everything on L2; not for this launch).
+   **Permanent**, below, marks what the step fixes: no later step can correct it. An owner can still
+   hand its own role on; a wrong owner address cannot be repaired by anybody.
 3. `bin/launch-step.sh 01` (needs `tunnel.token`, O6) — starts the L1 proxy (and the project network), checks chain id
    11155111, prints the balances. Then `bin/l1-requests.sh --window 300` shows the first requests.
    `bin/launch-step.sh roles` — every address of `roles.env` checked (3.1); 02 and 03 repeat it.
@@ -500,7 +503,7 @@ implementation, so its key moves.
 ## 13. Tests and the end-to-end proof (3 Dec 2026)
 
 ```bash
-bash testnet/mac-host/test/validate.sh   # no Docker: static + functional guard tests + 50 mutations
+bash testnet/mac-host/test/validate.sh   # no Docker: static + functional guard tests + 70 mutations
 bash testnet/test/validate.sh            # the rehearsal's checks (38 mutations), unchanged by mode sepolia
 bash testnet/mac-host/test/launch-rehearsal.sh /new/empty/dir   # section 6 on a local L1, ~1.2 GB; then the same with --down
 bash ops/test.sh                         # ops/monitoring and ops/rpc
@@ -531,17 +534,22 @@ chain config (`EDMA_L1_CHAIN_CONFIG`):
 | owner-keygen | into a throw-away directory: key written 0600, only the address printed, refuses to overwrite. **Its first version printed the generated pair** (cast writes it to stderr when not on a terminal); fixed before any real use — that key was a test key, discarded |
 
 **Launch path without `keys.env` (29 Dec 2026, `test/launch-rehearsal.sh`, one run from start to end,
-60 minutes on a busy Mac).** Local anvil L1 (chain 7409), throw-away keys typed at the prompt as the owner will:
+34 minutes).** Local anvil L1 (chain 7409), throw-away keys typed at the prompt as the owner will:
 
 | step | result |
 | --- | --- |
-| 01–04, `roles` | passed; 7-day and 3.5-day clocks read back from the contracts |
+| `roles.env` | made from the real template: zeros of the used lines replaced, optional lines left commented |
+| 01–04, `roles` | passed; clocks, owners and keys read back through the deployed proxies at the end of 03 and before 04; 04 run twice |
+| 02 on an old volume | refused, the volume named |
+| 02 with a ceiling it crosses | the watchdog stopped op-deployer; the next run resumed |
+| 03 killed just after its transaction was mined | run again: the unfinished state set aside, a second set deployed; 02 refused from then on |
 | refusals | no dry run, a setting changed after the dry run, a key of another account, no `EDMA_ADMIN_SAFE_ADDRESS`: each stopped before sending |
 | `safe`, 05 | dry run, then `--send`; 12 contracts, ledger 12 checks, USDvf closed. Repeated dry run and `--send` of 05 deployed nothing twice |
 | 06 | two of three owners signed with plain L2 transactions; the Safe is admin and the deployer holds no admin role |
 
 Different from Sepolia: no real provider, fees or L1 finality; the owners on L1 were plain accounts; the
-admin delay was 120 s, not 2 days; the cost guard had limits relaxed for anvil. Step 07 was not run: it needs `keys.env`.
+admin delay was 120 s, not 2 days; the cost guard had limits relaxed for anvil, and the typed `yes` for changed settings was tested
+only in `validate.sh`. Step 07 was not run: it needs `keys.env`.
 
 **Outages (3 Dec 2026, same installation, launch settings):**
 
