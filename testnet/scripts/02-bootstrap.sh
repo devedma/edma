@@ -7,6 +7,10 @@
 # Real launch: run with EDMA_STANDARD_CLOCKS=1 — no clock flags are passed and op-deployer's
 # standard values apply (proof maturity 7 d, game clock 3.5 d, finality delay 3.5 d).
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+if launch_mode; then
+  [ -n "${EDMA_STANDARD_CLOCKS:-}" ] || die "EDMA_STANDARD_CLOCKS is not set: run this step with testnet/mac-host/bin/launch-step.sh"
+  launch_check
+fi
 load_deployer_key
 T=$(t0)
 
@@ -44,4 +48,11 @@ deployer -e DEPLOYER_PRIVATE_KEY -- bootstrap implementations \
        die "bootstrap implementations failed (log: .run/bootstrap-implementations.log); it can be run again"; }
 step_end bootstrap-implementations
 echo "   OPCM (opcmV2Address): $(jq -r .opcmV2Address "$RUN_DIR/implementations.json")"
+# The clocks are immutables of the implementations: read them back before anything uses them.
+if [ "${EDMA_STANDARD_CLOCKS:-0}" = "1" ]; then
+  clock() { cast_net call --rpc-url "$L1_RPC_IN" "$(jq -r ".$1" "$RUN_DIR/implementations.json")" "$2()(uint256)" | awk '{print $1}'; }
+  maturity="$(clock optimismPortalImplAddress proofMaturityDelaySeconds)"; finality="$(clock anchorStateRegistryImplAddress disputeGameFinalityDelaySeconds)"
+  [ "$maturity" = 604800 ] && [ "$finality" = 302400 ] || die "standard clocks were asked for, but the implementations have proof maturity ${maturity:-?} s and finality delay ${finality:-?} s: do not run step 03"
+  echo "   ✓ standard clocks on L1: proof maturity 7 days, finality delay 3.5 days"
+fi
 took "$T" "02b-bootstrap-implementations"

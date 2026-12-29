@@ -3,6 +3,7 @@
 # OPCM and builds the L2 genesis), then write genesis.json, rollup.json and the L1 addresses.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 [ -f "$RUN_DIR/implementations.json" ] || die "run scripts/02-bootstrap.sh first"
+if launch_mode; then launch_check; fi
 load_deployer_key
 T=$(t0)
 WORK="$RUN_DIR/deployer"; mkdir -p "$WORK" "$RUN_DIR/config"

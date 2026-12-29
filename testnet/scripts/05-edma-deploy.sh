@@ -1,9 +1,15 @@
 #!/bin/bash
 # Step 5 — the EDMA layer on chain 7410 with the REAL deploy scripts and their public-network rails ON.
+# LAUNCH (lib.sh: launch_mode; run it as testnet/mac-host/bin/launch-step.sh 05, first without and
+# then with --send): the same steps with the owner's inputs. The deployer key is typed; a) only checks
+# the owner's Safe given in roles.env (made before by scripts/launch-safe.sh); b) the L1 EDM is the
+# TEST EDM of the public testnet, owned by the owner's L1 Safe; the admin delay is
+# EDMA_LAUNCH_ADMIN_DELAY. It refuses to send without a successful dry run of the same inputs.
+# The rehearsal:
 #   a) smoke/prepare-l2.js: deposit gas money, build the admin Safe (2-of-3) on L2, fund the L2 roles
 #   b) script/bridge/deploy-edm.js: L1EDMBurnLedger on L1 and L2EDM on L2 — BEFORE the main
 #      deployment, because BurnReserve takes its EDM in the constructor. The L1 EDM is a stand-in
-#      (real launch: L1_EDM_ADDRESS = the real EDM on Sepolia, no stand-in at all):
+#      (launch: the test EDM, no stand-in at all):
 #        local L1 (7409): the script deploys it itself, with ALLOW_STANDIN_L1_EDM=1 — allowed
 #                         because 7409 is not a public Ethereum network;
 #        fork mode (11155111): the script refuses a stand-in on Sepolia's chain id whatever is set,
@@ -22,9 +28,12 @@
 # Nothing under script/** is edited. The hardhat container joins this Compose network
 # (scripts/docker-hardhat.sh --network) and uses the service names.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+[ -f "$RUN_DIR/config/l1.json" ] || die "run steps 03 and 04 first"
 T=$(t0)
 mkdir -p "$RUN_DIR/edma"
 HH="$REPO_DIR/scripts/docker-hardhat.sh"
+if launch_mode; then require_dry_run 05-edma-deploy.sh; launch_check; fi
+load_deployer_key EDMA_DEPLOYER
 L1_BRIDGE="$(jq -r .L1StandardBridgeProxy "$RUN_DIR/config/l1.json")"
 L1_MESSENGER="$(jq -r .L1CrossDomainMessengerProxy "$RUN_DIR/config/l1.json")"
 
@@ -36,8 +45,14 @@ clean_env() {
     EDMA_L1_DEPLOYER_KEY EDMA_L2_MESSENGER EDMA_L1_MESSENGER L1_STANDARD_BRIDGE L2_STANDARD_BRIDGE EDSD_ADDRESS \
     L1_EDSD_NAME L1_EDSD_SYMBOL L1_EDM_ADDRESS L2_EDM_NAME L2_EDM_SYMBOL EDM_BURN_LEDGER BRIDGE_L2_DEPLOYER_KEY \
     BRIDGE_DEV_INDEX L1_EDSD_ADMIN_ADDRESS L1_EDSD_GUARDIAN_ADDRESS L1_EDSD_ADMIN_DELAY ALLOW_STANDIN_L1_EDM || true
+  # Launch: nothing left over in the owner's shell reaches the contracts either; the defaults of
+  # script/lib/deploy.js apply (redemption fee 0, decision D-37).
+  if launch_mode; then
+    unset EDSD_REDEMPTION_FEE_BPS BURN_MAX_BUYBACK_EDSD BURN_BUYBACK_WINDOW_SECONDS BURN_PERIOD_CAP_EDSD BURN_PERIOD_SECONDS \
+      ENERGY_REGISTRIES ENERGY_PROGRAMMES || true
+  fi
   export EDMA_TESTNET_RPC_URL="$L2_RPC_IN" EDMA_L1_RPC_URL="$L1_RPC_IN"
-  export EDMA_TESTNET_DEPLOYER_KEY; EDMA_TESTNET_DEPLOYER_KEY="$(key_of EDMA_DEPLOYER)"
+  export EDMA_TESTNET_DEPLOYER_KEY; EDMA_TESTNET_DEPLOYER_KEY="$DEPLOYER_PRIVATE_KEY"
 }
 # run_hh <log name> <script> [--env NAME=VALUE]... : one hardhat run on this network, output to
 # .run/edma/<log>.log. Extra --env arguments carry variables docker-hardhat.sh does not pass
@@ -58,31 +73,37 @@ run_hh() {
 
 say "5a. L2 prerequisites: deposit, Safe, L2 gas money for the roles"
 step_begin edma-prereq
-node_net -- smoke/prepare-l2.js
+if launch_mode; then node_net -e EDMA_LAUNCH_SAFE_THRESHOLD -- smoke/check-safe.js; else node_net -- smoke/prepare-l2.js; fi
 step_end edma-prereq
 took "$T" "05a-edma-prereq"; T=$(t0)
 SAFE_ADDRESS="$(jq -r .safe "$RUN_DIR/edma/prereq.json")"
 
-say "5b. EDM: L2EDM + L1EDMBurnLedger (script/bridge/deploy-edm.js) on a stand-in L1 EDM"
+code_at() { rpc "$1" eth_getCode "[\"$2\",\"latest\"]" | jq -r '.result // "0x"'; }
+# The L1 EDM is deployed here, not by script/bridge: the launch's test EDM, or the stand-in on a
+# public chain id (fork mode), which script/bridge refuses there.
+own_l1_edm() {
+  "$HH" --only "src" --out "$RUN_DIR/hh" --artifacts -- compile > "$RUN_DIR/edma/compile.log" 2>&1 || die "compile failed (.run/edma/compile.log)"
+  node_net -- smoke/l1-edm.js
+  export L1_EDM_ADDRESS; L1_EDM_ADDRESS="$(jq -r .address "$RUN_DIR/edma/l1-edm.json")"
+}
+say "5b. EDM: the L1 EDM, then L2EDM + L1EDMBurnLedger (script/bridge/deploy-edm.js)"
 step_begin edma-edm
-if [ -f "$RUN_DIR/edma/bridge-addresses.json" ] && [ "$(jq -r '.edm.l2Edm.address // empty' "$RUN_DIR/edma/bridge-addresses.json")" != "" ]; then
-  echo "   · L2EDM already deployed: $(jq -r .edm.l2Edm.address "$RUN_DIR/edma/bridge-addresses.json")"
+L2_EDM="$(jq -r '.edm.l2Edm.address // empty' "$RUN_DIR/edma/bridge-addresses.json" 2>/dev/null || true)"
+if [ -n "$L2_EDM" ] && [ "$(code_at "$L2_HOST_PORT" "$L2_EDM")" != "0x" ] && [ "$(code_at "$L1_HOST_PORT" "$(jq -r .edm.ledger.address "$RUN_DIR/edma/bridge-addresses.json")")" != "0x" ]; then
+  echo "   · L2EDM already deployed: $L2_EDM"
 else
   clean_env
   export L1_STANDARD_BRIDGE="$L1_BRIDGE" EDM_BURN_LEDGER=1
   export L2_EDM_NAME="EDMA (testnet rehearsal)" L2_EDM_SYMBOL="EDM"
-  export EDMA_L1_DEPLOYER_KEY; EDMA_L1_DEPLOYER_KEY="$(key_of EDMA_DEPLOYER)"
-  export BRIDGE_L2_DEPLOYER_KEY; BRIDGE_L2_DEPLOYER_KEY="$(key_of EDMA_DEPLOYER)"
-  case "$L1_CHAIN_ID" in
+  if launch_mode; then export L2_EDM_NAME="${EDMA_LAUNCH_L2_EDM_NAME:?}" L2_EDM_SYMBOL="${EDMA_LAUNCH_L2_EDM_SYMBOL:?}"; fi
+  export EDMA_L1_DEPLOYER_KEY="$DEPLOYER_PRIVATE_KEY" BRIDGE_L2_DEPLOYER_KEY="$DEPLOYER_PRIVATE_KEY"
+  case "$(launch_mode && echo launch || echo "$L1_CHAIN_ID")" in
+    launch) own_l1_edm; run_hh deploy-edm script/bridge/deploy-edm.js ;;
     1|11155111|17000|560048)
       # Fork mode: the L1 has a public chain id, so script/bridge refuses a stand-in there even
       # with ALLOW_STANDIN_L1_EDM=1 (as it must on the real Sepolia). The rehearsal deploys the
       # same contract itself (smoke/l1-edm.js) and hands it over as L1_EDM_ADDRESS.
-      if [ ! -f "$RUN_DIR/hh/artifacts/src/bridge/test/StandInL1EDM.sol/StandInL1EDM.json" ]; then
-        "$HH" --only "src" --out "$RUN_DIR/hh" --artifacts -- compile > "$RUN_DIR/edma/compile.log" 2>&1 || die "compile failed (.run/edma/compile.log)"
-      fi
-      node_net -- smoke/l1-edm.js
-      export L1_EDM_ADDRESS; L1_EDM_ADDRESS="$(jq -r .address "$RUN_DIR/edma/l1-edm.json")"
+      own_l1_edm
       run_hh deploy-edm script/bridge/deploy-edm.js
       ;;
     *)
@@ -112,9 +133,8 @@ export OPERATOR_ADDRESS="$EDMA_OPERATOR_ADDRESS"     # not the deployer (rail)
 export REDEEMER_ADDRESS="$EDMA_REDEEMER_ADDRESS"     # not the deployer (rail)
 export EDM_ADDRESS="$L2_EDM"
 export BURN_MIN_EDM_PER_EDSD="$EDMA_BURN_MIN_EDM_PER_EDSD"
-gate_code() { rpc "$L2_HOST_PORT" eth_getCode "[\"$1\",\"latest\"]" | jq -r '.result // "0x"'; }
 if [ -f "$RUN_DIR/edma/addresses.json" ] && [ "$(jq -r .chainId "$RUN_DIR/edma/addresses.json")" = "$L2_CHAIN_ID" ] &&
-   [ "$(gate_code "$(jq -r .contracts.PoVGate "$RUN_DIR/edma/addresses.json")")" != "0x" ]; then
+   [ "$(code_at "$L2_HOST_PORT" "$(jq -r .contracts.PoVGate "$RUN_DIR/edma/addresses.json")")" != "0x" ]; then
   echo "   · already deployed on this chain (.run/edma/addresses.json): not deployed again"
 else
   run_hh deploy script/Deploy.s.js
@@ -153,8 +173,7 @@ else
   # real launch: a Safe on Sepolia and no ALLOW_EOA_ADMIN.
   export ADMIN_ADDRESS="$L1_PROXY_ADMIN_OWNER_ADDRESS" ALLOW_EOA_ADMIN=1 ADMIN_DELAY="$EDMA_ADMIN_DELAY"
   export GUARDIAN_ADDRESS="$EDMA_GUARDIAN_ADDRESS"
-  export EDMA_L1_DEPLOYER_KEY; EDMA_L1_DEPLOYER_KEY="$(key_of EDMA_DEPLOYER)"
-  export BRIDGE_L2_DEPLOYER_KEY; BRIDGE_L2_DEPLOYER_KEY="$(key_of EDMA_DEPLOYER)"
+  export EDMA_L1_DEPLOYER_KEY="$DEPLOYER_PRIVATE_KEY" BRIDGE_L2_DEPLOYER_KEY="$DEPLOYER_PRIVATE_KEY"
   run_hh deploy-l1-edsd script/bridge/deploy-l1-edsd.js
   # The script itself exits non-zero if L1EDSD has no pauser; the admin EOA's acceptance of the
   # hand-over is the only thing left (STILL TO DO), and the rehearsal does not make it.

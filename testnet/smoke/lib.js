@@ -26,6 +26,22 @@ function readEnvFile(path) {
   return out;
 }
 
+/// The role keys this process may use. Rehearsal: all of the throw-away keys.env. Launch: no such
+/// file exists; the one key is the deployer's, typed by a human (scripts/lib.sh: load_deployer_key).
+const LAUNCH = !fs.existsSync("/secrets/keys.env");
+function roleKeys() {
+  if (!LAUNCH) return readEnvFile("/secrets/keys.env");
+  const { DEPLOYER_ROLE: role, DEPLOYER_PRIVATE_KEY: key } = process.env;
+  return role && key ? { [role]: key } : {};
+}
+/// The address of a role: of its key when this process has it, else roles.env.
+function roleAddress(role, keys = roleKeys()) {
+  if (keys[role]) return new ethers.Wallet(keys[role]).address;
+  const a = readEnvFile("/secrets/roles.env")[`${role}_ADDRESS`];
+  if (!a || !ethers.isAddress(a) || a === ethers.ZeroAddress) throw new Error(`${role}_ADDRESS is not set in roles.env`);
+  return ethers.getAddress(a);
+}
+
 /// Providers, role keys and the chain's L1 addresses. Keys never leave this process.
 async function context() {
   const l1Probe = new ethers.JsonRpcProvider(L1_RPC_URL);
@@ -33,12 +49,15 @@ async function context() {
   l1Probe.destroy();
   const l1 = provider(L1_RPC_URL, l1ChainId);
   const l2 = provider(L2_RPC_URL, L2_CHAIN_ID);
-  const keys = readEnvFile("/secrets/keys.env");
+  if (process.env.L1_CHAIN_ID && LAUNCH && l1ChainId !== Number(process.env.L1_CHAIN_ID)) throw new Error(`the L1 reports chain ${l1ChainId}, expected ${process.env.L1_CHAIN_ID}`);
+  const l2Reported = Number(await l2.send("eth_chainId", []));
+  if (l2Reported !== L2_CHAIN_ID) throw new Error(`the L2 reports chain ${l2Reported}, expected ${L2_CHAIN_ID}`);
+  const keys = roleKeys();
   const wallet = (role, p) => {
-    if (!keys[role]) throw new Error(`no key for role ${role} in .secrets/keys.env`);
+    if (!keys[role]) throw new Error(`no key for role ${role} (rehearsal: .secrets/keys.env; launch: only the typed deployer key)`);
     return new ethers.NonceManager(new ethers.Wallet(keys[role], p));
   };
-  const address = (role) => new ethers.Wallet(keys[role]).address;
+  const address = (role) => roleAddress(role, keys);
   const l1Addresses = JSON.parse(fs.readFileSync("/run/config/l1.json", "utf8"));
   const rollup = JSON.parse(fs.readFileSync("/run/config/rollup.json", "utf8"));
   return { l1, l2, l1ChainId, wallet, address, l1Addresses, rollup };
@@ -103,6 +122,10 @@ const SAFE_ABI = [
   "function getOwners() view returns (address[])",
   "function getThreshold() view returns (uint256)",
   "function VERSION() view returns (string)",
+  "function approveHash(bytes32 hashToApprove)",
+  "function approvedHashes(address owner, bytes32 hash) view returns (uint256)",
+  "function getTransactionHash(address to, uint256 value, bytes data, uint8 operation, uint256 safeTxGas, uint256 baseGas, uint256 gasPrice, address gasToken, address refundReceiver, uint256 _nonce) view returns (bytes32)",
+  "function getModulesPaginated(address start, uint256 pageSize) view returns (address[] array, address next)",
   "event ExecutionSuccess(bytes32 txHash, uint256 payment)",
   "event ExecutionFailure(bytes32 txHash, uint256 payment)",
 ];
@@ -115,29 +138,49 @@ const SAFE_TX_TYPES = {
   ],
 };
 
+/// The Safe transaction for `calls` ([{ to, data, value? }]): one call directly, several through
+/// MultiSendCallOnly by DELEGATECALL — what the Transaction Builder app proposes for the same batch.
+function safeTransaction(calls, nonce) {
+  const t = txbuilder().safeTransactionFor(calls.map((c) => ({ ...c, value: c.value || 0n })), SAFE.multiSendCallOnly);
+  return { ...t, safeTxGas: 0n, baseGas: 0n, gasPrice: 0n, gasToken: ethers.ZeroAddress, refundReceiver: ethers.ZeroAddress, nonce };
+}
+/// execTransaction's arguments: the Safe transaction without its nonce, then the signatures.
+const execArgs = (t, signatures) => [t.to, t.value, t.data, t.operation, t.safeTxGas, t.baseGas, t.gasPrice, t.gasToken, t.refundReceiver, signatures];
+
+/// Throws unless `address` is a Safe v1.3.0 of this chain with exactly `owners` and `threshold`,
+/// no module (a module acts without the owners) and one of the known singletons behind it.
+async function checkSafe(provider, address, { owners, threshold }) {
+  const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+  if ((await provider.getCode(address)) === "0x") throw new Error(`no contract at the Safe address ${address} on this chain`);
+  const singleton = ethers.getAddress(ethers.dataSlice(await provider.getStorage(address, 0), 12));
+  if (![SAFE.singleton, SAFE.singletonL2].some((s) => same(s, singleton))) throw new Error(`${address} is not a proxy of the Safe v1.3.0 singletons (slot 0 = ${singleton})`);
+  const safe = new ethers.Contract(address, SAFE_ABI, provider);
+  const got = { owners: [...(await safe.getOwners())], threshold: Number(await safe.getThreshold()), version: await safe.VERSION() };
+  const sorted = (list) => list.map((a) => a.toLowerCase()).sort().join(",");
+  if (sorted(got.owners) !== sorted(owners)) throw new Error(`the owners of the Safe ${address} are ${got.owners.join(", ")}, expected ${owners.join(", ")}`);
+  if (got.threshold !== threshold) throw new Error(`the Safe ${address} needs ${got.threshold} signature(s), expected ${threshold}`);
+  const [modules] = await safe.getModulesPaginated("0x0000000000000000000000000000000000000001", 10);
+  if (modules.length) throw new Error(`the Safe ${address} has modules (${modules.join(", ")}): they can act without its owners`);
+  return got;
+}
+/// The owners and the threshold the admin Safe on L2 must have (roles.env; EDMA_LAUNCH_SAFE_THRESHOLD).
+const adminSafeSpec = (c) => ({
+  owners: ["SAFE_OWNER_1", "SAFE_OWNER_2", "SAFE_OWNER_3"].map((r) => c.address(r)),
+  threshold: Number(process.env.EDMA_LAUNCH_SAFE_THRESHOLD || 2),
+});
+
 /// Execute `calls` ([{ to, data, value? }]) from the Safe as ONE Safe transaction: a single call
 /// directly, several through MultiSendCallOnly (delegatecall), signed by `signers` (ethers
 /// Wallets, at least the threshold), sent by `executor`. Throws unless ExecutionSuccess.
 async function safeExec(label, safeAddress, calls, signers, executor, chainId, log = console.log) {
   const safe = new ethers.Contract(safeAddress, SAFE_ABI, executor);
-  let to, data, operation, value;
-  if (calls.length === 1) {
-    [to, data, operation, value] = [calls[0].to, calls[0].data, 0, calls[0].value || 0n];
-  } else {
-    const packed = ethers.concat(calls.map((c) =>
-      ethers.solidityPacked(["uint8", "address", "uint256", "uint256", "bytes"], [0, c.to, c.value || 0n, ethers.dataLength(c.data), c.data])));
-    to = SAFE.multiSendCallOnly;
-    data = new ethers.Interface(["function multiSend(bytes transactions) payable"]).encodeFunctionData("multiSend", [packed]);
-    [operation, value] = [1, 0n];
-  }
-  const nonce = await safe.nonce();
-  const safeTx = { to, value, data, operation, safeTxGas: 0n, baseGas: 0n, gasPrice: 0n, gasToken: ethers.ZeroAddress, refundReceiver: ethers.ZeroAddress, nonce };
+  const safeTx = safeTransaction(calls, await safe.nonce());
   const domain = { chainId, verifyingContract: safeAddress };
   const sigs = [];
   for (const s of signers) sigs.push({ signer: (await s.getAddress()).toLowerCase(), sig: await s.signTypedData(domain, SAFE_TX_TYPES, safeTx) });
   sigs.sort((a, b) => (a.signer < b.signer ? -1 : 1)); // Safe requires signatures ordered by owner address
   const signatures = ethers.concat(sigs.map((s) => s.sig));
-  const receipt = await send(label, safe.execTransaction(to, value, data, operation, 0, 0, 0, ethers.ZeroAddress, ethers.ZeroAddress, signatures), log);
+  const receipt = await send(label, safe.execTransaction(...execArgs(safeTx, signatures)), log);
   const ok = receipt.logs.some((l) => l.address.toLowerCase() === safeAddress.toLowerCase() && l.topics[0] === safe.interface.getEvent("ExecutionSuccess").topicHash);
   if (!ok) throw new Error(`${label}: the Safe transaction did not succeed (no ExecutionSuccess)`);
   return receipt;
@@ -177,6 +220,7 @@ function writeJson(path, data) {
 }
 
 module.exports = {
-  ethers, context, sleep, waitFor, send, opNode, PREDEPLOYS, SAFE, SAFE_ABI, safeExec, txBuilderJson, txbuilder,
+  ethers, LAUNCH, context, sleep, waitFor, send, opNode, PREDEPLOYS, SAFE, SAFE_ABI, SAFE_TX_TYPES, safeTransaction, execArgs,
+  checkSafe, adminSafeSpec, safeExec, txBuilderJson, txbuilder,
   readJson, writeJson, readEnvFile, extraWallet, eventsOf, L2_CHAIN_ID,
 };
