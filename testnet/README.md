@@ -697,6 +697,44 @@ REVOKED on L1 172 s after the L2 revocation; `SMOKE TEST PASSED`).
 
 The commands of steps 2–7 are otherwise the same.
 
+**The launch variant of steps 5 and 6 (29 Dec 2026).** `scripts/05-edma-deploy.sh` and
+`06-handover.sh` now carry both kinds of run; the launch is the run **without a key file**
+(`is_launch` in `scripts/lib.sh`: no `keys.env` beside `roles.env`). Its inputs are the addresses
+of `.env.example` (section "Launch on Sepolia only") and the settings of `config/launch.env`;
+`mac-host/README.md` sections 3.1 and 6 are the owner's procedure. What differs from the table
+above, and why:
+
+- **Roles are addresses**; the one key the step needs (the EDMA deployer's) is typed at the
+  silent prompt `load_deployer_key` already used, now `load_role_key`. Containers get `roles.env`
+  alone, not the directory that holds it.
+- **Dry run first.** Without `--send` a step reads both chains through the loopback ports with
+  curl and jq (no container), checks everything and records a stamp of the inputs; `--send` is
+  refused without a stamp of the same inputs. Refused before the prompt: a wrong L1 or L2 chain
+  id, a missing or zero address, a role that is the deployer, a Safe that is not the one announced
+  (no code, another threshold, another owner set), an unset admin delay, `EDSD_TRANSFERS=open`,
+  an unfunded deployer. After the prompt: a key that is not `EDMA_DEPLOYER_ADDRESS`.
+- **The Safes are given and only checked.** The admin Safe on L2 can be made with
+  `scripts/launch-safe.sh` (the rehearsal's code, with the owners' addresses) or by the owners;
+  the Safe on L1 is the owners' Safe on Sepolia.
+- **EDM**: not "the real EDM on Sepolia" — there is none. The L1 token of the testnet is
+  `src/bridge/test/SepoliaTestEDM.sol`, a port of the EDM that is live on Ethereum, marked as a
+  test token and deployed by `script/bridge/deploy-test-edm.js` with its supply and ownership
+  leaving the deployer. `script/bridge` still refuses a stand-in on Sepolia.
+- **Step 6 sends nothing**: it writes the hand-over file, runs `script/ops/txbuilder-check.js` on
+  it and prints what the owners sign (`smoke/safe-sheet.js`: a Safe interface if one serves the
+  chain, else `approveHash` + `execTransaction` from the owners' wallets). Run again after the
+  Safe executed it, it reads back and records the completed hand-over.
+- **L2 owner alias**: `mac-host/bin/launch-step.sh 02|03` refuse a Safe as L1 owner whose alias
+  is not `L2_PROXY_ADMIN_OWNER_ADDRESS` (`render-intent.sh` would otherwise write the Safe's own
+  address into the genesis, for good).
+
+A rehearsal of the launch variant on the local L1 (not run yet; it needs the whole stack and a
+Hardhat container): run steps 0–4 as usual, then point `EDMA_SECRETS_DIR` at a directory that
+holds only a copy of `roles.env` (plus the launch addresses), set `EDMA_LAUNCH_ADMIN_DELAY=60` and
+`EDMA_REHEARSAL_L1_SAFE_UNCHECKED=1` (no Safe exists on the private L1; ignored on a public one),
+and give the throw-away `EDMA_DEPLOYER` key at the prompt: `launch-safe.sh --send`,
+`05-edma-deploy.sh --send`, `06-handover.sh`.
+
 ## 8. L1 gas (measured)
 
 **Pre-Amsterdam** (Sepolia today: section 8.0). Local mode, one complete run; read from the L1 with `scripts/gas-report.sh`
@@ -1198,6 +1236,8 @@ rehearsal's hardhat runs use `--network edma-testnet-rehearsal_default` and the 
 
 ```bash
 bash testnet/test/validate.sh                    # from edma-contracts/; no chain, no Docker; ~10 s
+bash testnet/test/launch.sh                      # the launch variant of steps 5/6: pure helpers, wiring, dry runs
+                                                 # against a stand-in RPC (python3), 31 mutations; no Docker
 bash testnet/chain-registration/check.sh
 # relayer and keeper, no chain (fixtures captured on the devnet and on this rehearsal):
 scripts/docker-hardhat.sh --only "src test script" -- test test/relay/relay.test.js test/relay/generations.test.js \

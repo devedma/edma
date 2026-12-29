@@ -80,9 +80,13 @@ node_net() {
   while [ $# -gt 0 ] && [ "$1" != "--" ]; do dargs+=("$1"); shift; done
   shift
   docker volume inspect edma-contracts-work >/dev/null 2>&1 || die "Docker volume edma-contracts-work is missing (see devnet/README.md: it holds node_modules)"
+  # Rehearsal: the throw-away key directory. Launch (no key file): roles.env ALONE — the directory
+  # also holds the provider URL, the tunnel token and the operational keys, which no script reads.
+  local secrets=(-v "$SECRETS_DIR":/secrets:ro)
+  if is_launch; then secrets=(-v "$SECRETS_DIR/roles.env":/secrets/roles.env:ro); fi
   docker run --rm --network "$NETWORK" \
     -v edma-contracts-work:/deps:ro -e NODE_PATH=/deps/node_modules \
-    -v "$TESTNET_DIR":/testnet:ro -v "$RUN_DIR":/run -v "$SECRETS_DIR":/secrets:ro \
+    -v "$TESTNET_DIR":/testnet:ro -v "$RUN_DIR":/run "${secrets[@]}" \
     -v "$REPO_DIR/packages/contracts":/contracts:ro \
     -e L1_RPC_URL="$L1_RPC_IN" -e L2_RPC_URL="$L2_RPC_IN" -e OP_NODE_RPC_URL="$OP_NODE_RPC_IN" \
     -e L1_CHAIN_ID -e L2_CHAIN_ID \
@@ -107,17 +111,23 @@ took() { echo "   (took $(( $(date +%s) - $1 )) s)"; echo "$2 $(( $(date +%s) - 
 # mode "beacon" the batcher's data availability (BATCHER_DA_TYPE, from EDMA_BATCHER_DA).
 if [ -f "$RUN_DIR/l1.env" ]; then set -a; . "$RUN_DIR/l1.env"; set +a; fi
 
-# Export DEPLOYER_PRIVATE_KEY for op-deployer without ever putting it on a command line.
-# Rehearsal: from .secrets/keys.env. Real launch: no key file exists, so a human types it at a
-# silent prompt (H7 of the plan); it lives only in this process's environment.
-load_deployer_key() {
-  if [ -f "$SECRETS_DIR/keys.env" ]; then
-    DEPLOYER_PRIVATE_KEY="$(key_of L1_DEPLOYER)"
+# is_launch: the real launch — no key file exists: roles are addresses (roles.env), the Safes are
+# given, and the one key a step needs is typed by a human.
+is_launch() { [ ! -f "$SECRETS_DIR/keys.env" ]; }
+# load_role_key <VARIABLE> <role in keys.env> <what the prompt calls it>: export a key without
+# ever putting it on a command line. Rehearsal: from .secrets/keys.env. Real launch: a human types
+# it at a silent prompt (H7 of the plan); it lives only in this process's environment.
+load_role_key() {
+  local __key
+  if is_launch; then
+    read -r -s -p "$3 private key (not echoed): " __key; echo
   else
-    read -r -s -p "Deployer private key (not echoed): " DEPLOYER_PRIVATE_KEY; echo
+    __key="$(key_of "$2")"
   fi
-  export DEPLOYER_PRIVATE_KEY
+  printf -v "$1" '%s' "$__key"; export "${1?}"
 }
+# The key op-deployer signs with (steps 02 and 03).
+load_deployer_key() { load_role_key DEPLOYER_PRIVATE_KEY L1_DEPLOYER "Deployer"; }
 
 l1_block() { echo $(( $(rpc "$L1_HOST_PORT" eth_blockNumber | jq -r .result) )); }
 # step_begin <name> / step_end <name>: record the L1 block range of a step for scripts/gas-report.sh.

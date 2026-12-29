@@ -2,6 +2,12 @@
 // Runs in a container on the rehearsal network (scripts/lib.sh: node_net). Not a runnable script.
 //
 // Mounts: /testnet (this directory, read-only), /run (.run, writable), /secrets (.secrets, read-only).
+//
+// Two kinds of run (scripts/lib.sh, is_launch):
+//   rehearsal  /secrets/keys.env exists: every role has a throw-away key on this machine;
+//   launch     no key file: /secrets holds roles.env ALONE (addresses). The only key is the EDMA
+//              deployer's, typed by a human and handed over by name (EDMA_TESTNET_DEPLOYER_KEY);
+//              asking for any other role's wallet is an error.
 const fs = require("fs");
 const { ethers } = require("ethers");
 
@@ -26,22 +32,38 @@ function readEnvFile(path) {
   return out;
 }
 
-/// Providers, role keys and the chain's L1 addresses. Keys never leave this process.
+const LAUNCH = !fs.existsSync("/secrets/keys.env");
+
+/// Providers, role keys (launch: role addresses and the one typed key) and the chain's L1
+/// addresses. Keys never leave this process.
 async function context() {
   const l1Probe = new ethers.JsonRpcProvider(L1_RPC_URL);
   const l1ChainId = Number((await l1Probe.getNetwork()).chainId);
   l1Probe.destroy();
   const l1 = provider(L1_RPC_URL, l1ChainId);
   const l2 = provider(L2_RPC_URL, L2_CHAIN_ID);
-  const keys = readEnvFile("/secrets/keys.env");
+  const keys = LAUNCH ? {} : readEnvFile("/secrets/keys.env");
+  const roles = LAUNCH ? readEnvFile("/secrets/roles.env") : {};
+  const address = (role) => {
+    if (!LAUNCH) return new ethers.Wallet(keys[role]).address;
+    const a = roles[`${role}_ADDRESS`];
+    if (!a || !ethers.isAddress(a) || a === ethers.ZeroAddress) throw new Error(`${role}_ADDRESS is missing, malformed or zero in roles.env`);
+    return ethers.getAddress(a);
+  };
   const wallet = (role, p) => {
+    if (LAUNCH) {
+      const key = process.env.EDMA_TESTNET_DEPLOYER_KEY;
+      if (role !== "EDMA_DEPLOYER" || !key) throw new Error(`launch: this machine has no key for ${role} (only the EDMA deployer's, typed at the prompt of a --send run)`);
+      const w = new ethers.Wallet(key, p);
+      if (w.address !== address(role)) throw new Error("launch: the key that was typed is not the key of EDMA_DEPLOYER_ADDRESS in roles.env");
+      return new ethers.NonceManager(w);
+    }
     if (!keys[role]) throw new Error(`no key for role ${role} in .secrets/keys.env`);
     return new ethers.NonceManager(new ethers.Wallet(keys[role], p));
   };
-  const address = (role) => new ethers.Wallet(keys[role]).address;
   const l1Addresses = JSON.parse(fs.readFileSync("/run/config/l1.json", "utf8"));
   const rollup = JSON.parse(fs.readFileSync("/run/config/rollup.json", "utf8"));
-  return { l1, l2, l1ChainId, wallet, address, l1Addresses, rollup };
+  return { l1, l2, l1ChainId, wallet, address, l1Addresses, rollup, launch: LAUNCH };
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -143,13 +165,109 @@ async function safeExec(label, safeAddress, calls, signers, executor, chainId, l
   return receipt;
 }
 
+// ── L2 prerequisites of the EDMA deployment (step 5a; the launch's Safe step) ────────────────
+/// Gas limit of a plain-ETH deposit: the node's estimate plus 30 %. (A fixed 400,000 ran out of
+/// gas on op-contracts v9.0.0: the first deposit used 375,148+; see README, "Findings".)
+async function depositGasLimit(c, from, value) {
+  const est = await c.l1.estimateGas({ from, to: c.l1Addresses.L1StandardBridgeProxy, value });
+  return (est * 130n) / 100n;
+}
+
+/// L2 gas money for `role`: when its L2 balance is below `minEth`, `depositEth` is sent from its
+/// L1 balance to the L1StandardBridge (a plain ETH transfer from an EOA bridges to the same
+/// address on L2) and awaited on L2. Returns the deposit record, or null when none was needed.
+async function ensureL2Balance(c, role, minEth, depositEth, log = console.log) {
+  const me = c.address(role);
+  const before = await c.l2.getBalance(me);
+  if (before >= ethers.parseEther(minEth)) {
+    log(`     · already funded on L2 (${ethers.formatEther(before)} ETH)`);
+    return null;
+  }
+  const amount = ethers.parseEther(depositEth);
+  const r = await send(`send ${ethers.formatEther(amount)} ETH to L1StandardBridge ${c.l1Addresses.L1StandardBridgeProxy}`,
+    c.wallet(role, c.l1).sendTransaction({ to: c.l1Addresses.L1StandardBridgeProxy, value: amount, gasLimit: await depositGasLimit(c, me, amount) }), log);
+  const t = Date.now();
+  await waitFor("the deposit to arrive on L2", async () => (await c.l2.getBalance(me)) >= before + amount, { timeout: c.launch ? 900 : 180 });
+  const deposit = { l1Tx: r.hash, l1Gas: r.gasUsed.toString(), amountWei: amount.toString(), secondsToArrive: Math.round((Date.now() - t) / 1000) };
+  log(`     ✓ arrived on L2 after ${deposit.secondsToArrive} s; L2 balance ${ethers.formatEther(await c.l2.getBalance(me))} ETH`);
+  return deposit;
+}
+
+/// L2 gas money for the accounts that send L2 transactions later: a plain L2 transfer from
+/// `fromRole` to each [role or address, ETH] whose L2 balance is below half that amount.
+async function ensureL2Transfers(c, fromRole, list, log = console.log) {
+  const from = c.wallet(fromRole, c.l2);
+  for (const [who, eth] of list) {
+    const to = ethers.isAddress(who) ? who : c.address(who);
+    if ((await c.l2.getBalance(to)) < ethers.parseEther(eth) / 2n) {
+      await send(`L2 transfer ${eth} ETH to ${who}`, from.sendTransaction({ to, value: ethers.parseEther(eth) }), log);
+    }
+  }
+}
+
+/// The Safe contracts of the L2 genesis, and the proxy factory, which is not in it: deployed
+/// through the preinstalled SafeSingletonFactory (calldata = salt ++ creation code) and required
+/// to land on its canonical address. Returns { preinstalls, proxyFactoryDeployedHere }.
+async function ensureSafeProxyFactory(c, signerL2, log = console.log) {
+  const preinstalls = {};
+  for (const [name, addr] of Object.entries(SAFE)) {
+    const code = await c.l2.getCode(addr);
+    preinstalls[name] = { address: addr, hasCode: code !== "0x", codeBytes: (code.length - 2) / 2 };
+    log(`     ${code !== "0x" ? "present" : "ABSENT "}  ${name.padEnd(18)} ${addr}`);
+  }
+  if (!preinstalls.singletonL2.hasCode || !preinstalls.singletonFactory.hasCode) {
+    throw new Error("the SafeL2 singleton or the SafeSingletonFactory is not in the genesis: cannot build a Safe");
+  }
+  if (preinstalls.proxyFactory.hasCode) return { preinstalls, proxyFactoryDeployedHere: false };
+  const creation = fs.readFileSync("/testnet/safe/GnosisSafeProxyFactory-1.3.0.creationcode.hex", "utf8").trim();
+  const predicted = ethers.getCreate2Address(SAFE.singletonFactory, ethers.ZeroHash, ethers.keccak256(creation));
+  if (predicted.toLowerCase() !== SAFE.proxyFactory.toLowerCase()) {
+    throw new Error(`the proxy factory creation code does not give the canonical address (${predicted}): refusing to deploy it`);
+  }
+  await send("deploy GnosisSafeProxyFactory 1.3.0 through the SafeSingletonFactory (salt 0)",
+    signerL2.sendTransaction({ to: SAFE.singletonFactory, data: ethers.concat([ethers.ZeroHash, creation]) }), log);
+  if ((await c.l2.getCode(SAFE.proxyFactory)) === "0x") throw new Error("the proxy factory did not appear at its canonical address");
+  log(`     ✓ proxy factory at the canonical address ${SAFE.proxyFactory}`);
+  return { preinstalls, proxyFactoryDeployedHere: true };
+}
+
+/// A SafeL2 v1.3.0 proxy for `owners` (addresses) with `threshold`, created through the proxy
+/// factory by `signerL2` (any funded account: creating a Safe needs no owner's signature). The
+/// salt comes from `saltLabel`, so a second call with the same owners, threshold and label finds
+/// the address taken and returns `known` (the Safe recorded by the first call) instead.
+/// Returns { safe, owners (as the Safe reports them), threshold, created }.
+async function createSafe(c, signerL2, owners, threshold, saltLabel, known, log = console.log) {
+  const setup = new ethers.Interface(SAFE_ABI).encodeFunctionData("setup",
+    [owners, threshold, ethers.ZeroAddress, "0x", ethers.ZeroAddress, ethers.ZeroAddress, 0, ethers.ZeroAddress]);
+  const factory = new ethers.Contract(SAFE.proxyFactory, [
+    "function createProxyWithNonce(address _singleton, bytes initializer, uint256 saltNonce) returns (address proxy)",
+    "event ProxyCreation(address proxy, address singleton)",
+  ], signerL2);
+  const saltNonce = BigInt(ethers.id(saltLabel)) & ((1n << 64n) - 1n);
+  const predicted = await factory.createProxyWithNonce.staticCall(SAFE.singletonL2, setup, saltNonce).catch(() => null);
+  let safe, created = false;
+  if (predicted) {
+    const r = await send(`createProxyWithNonce(SafeL2 singleton, setup ${threshold}-of-${owners.length})`, factory.createProxyWithNonce(SAFE.singletonL2, setup, saltNonce), log);
+    safe = factory.interface.parseLog(r.logs.find((l) => l.address.toLowerCase() === SAFE.proxyFactory.toLowerCase())).args.proxy;
+    created = true;
+  } else if (known) {
+    safe = known; // a re-run: the Safe exists
+  } else throw new Error("createProxyWithNonce would revert and no earlier Safe is recorded");
+  const safeC = new ethers.Contract(safe, SAFE_ABI, c.l2);
+  const gotOwners = await safeC.getOwners();
+  const same = (a, b) => a.map((x) => x.toLowerCase()).sort().join() === b.map((x) => x.toLowerCase()).sort().join();
+  if (Number(await safeC.getThreshold()) !== threshold || !same(gotOwners, owners)) throw new Error(`the Safe ${safe} is not ${threshold}-of-${owners.length} with the owners given`);
+  log(`     ✓ Safe ${safe}  version ${await safeC.VERSION()}  ${threshold}-of-${gotOwners.length}  code ${((await c.l2.getCode(safe)).length - 2) / 2} bytes`);
+  return { safe, owners: [...gotOwners], threshold, created };
+}
+
 /// The same calls as a Safe Transaction Builder batch (what a human signs on the real launch):
 /// built, checksummed and validated by the operator tools' module (packages/contracts/script/ops/
 /// lib/txbuilder.js, the app's import rules and checksum, offline).
 function txbuilder() { return require("/contracts/script/ops/lib/txbuilder.js"); }
 function txBuilderJson(name, chainId, safeAddress, calls) {
   return txbuilder().buildBatchFile({
-    name, description: "Prepared by edma-contracts/testnet (rehearsal). Review every call before signing.",
+    name, description: `Prepared by edma-contracts/testnet (${LAUNCH ? "launch" : "rehearsal"}). Review every call before signing.`,
     chainId, safe: safeAddress, calls,
   });
 }
@@ -178,5 +296,6 @@ function writeJson(path, data) {
 
 module.exports = {
   ethers, context, sleep, waitFor, send, opNode, PREDEPLOYS, SAFE, SAFE_ABI, safeExec, txBuilderJson, txbuilder,
-  readJson, writeJson, readEnvFile, extraWallet, eventsOf, L2_CHAIN_ID,
+  readJson, writeJson, readEnvFile, extraWallet, eventsOf, L2_CHAIN_ID, LAUNCH,
+  ensureL2Balance, ensureL2Transfers, ensureSafeProxyFactory, createSafe,
 };

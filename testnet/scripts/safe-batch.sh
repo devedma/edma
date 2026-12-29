@@ -7,7 +7,11 @@
 # 2. script/ops unpause-all --safe-batch writes the admin's batch (.run/safe-batch/unpause.json);
 # 3. the file is checked offline (script/ops/txbuilder-check.js: the app's import rules + checksum);
 # 4. smoke/txbuilder-exec.js executes the FILE through the Safe (MultiSendCallOnly, DELEGATECALL,
-#    2 of 3 owners); 5. paused() is read back on all five.
+#    2 of 3 owners); 5. paused() is read back on all five;
+# 6. the same once more WITHOUT any Safe application, the launch's way to sign on chain 7410:
+#    smoke/safe-sheet.js prints the Safe transaction hash and the two calldata, one owner sends
+#    approveHash, another the execTransaction of the sheet (smoke/safe-sheet-exec.js, byte for
+#    byte), and paused() is read back again.
 # Records in .run/safe-batch/. Nothing leaves the machine.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 [ -f "$RUN_DIR/edma/handover.json" ] || die "run scripts/06-handover.sh first (the Safe must be the admin)"
@@ -42,3 +46,17 @@ say "5. Read back"
 st="$(paused)"; echo "   after: $st" | tee -a "$D/state.txt"
 echo "$st" | grep -q true && die "a contract is still paused"
 echo "   ✓ the Safe batch written by script/ops unpaused all five contracts on chain $L2_CHAIN_ID"
+
+say "6. Without a Safe application: approveHash + execTransaction from the sign sheet (the launch's way)"
+EDMA_OPS_KEY="$(key_of EDMA_GUARDIAN)" opsrun pause-all --send | tee "$D/pause2.log" | tail -4
+paused | grep -q false && die "not every contract is paused (second round)"
+rm -f "$D/unpause2.json" "$D/unpause2.json.sign.json"
+opsrun unpause-all --decision REHEARSAL-SAFE-SHEET --admin "$SAFE_ADDR" --safe-batch /out/unpause2.json | tail -3
+[ -f "$D/unpause2.json" ] || die "no batch written (second round)"
+node_net -- smoke/safe-sheet.js /run/safe-batch/unpause2.json "$SAFE_OWNER_1_ADDRESS" | tee "$D/sheet-before.txt"
+node_net -- smoke/safe-sheet-exec.js /run/safe-batch/unpause2.json SAFE_OWNER_2 SAFE_OWNER_1 --approve-only | tee "$D/sheet-approve.log"
+node_net -- smoke/safe-sheet.js /run/safe-batch/unpause2.json "$SAFE_OWNER_1_ADDRESS" | tee "$D/sheet-after.txt"
+node_net -- smoke/safe-sheet-exec.js /run/safe-batch/unpause2.json SAFE_OWNER_2 SAFE_OWNER_1 | tee "$D/sheet-exec.log"
+st="$(paused)"; echo "   after: $st" | tee -a "$D/state.txt"
+echo "$st" | grep -q true && die "a contract is still paused (second round)"
+echo "   ✓ the same batch kind executed through the Safe with approveHash + execTransaction: no Safe application needed"
