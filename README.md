@@ -466,7 +466,7 @@ contracts. It is not used and does not work with the current ones.
 | USDvf | "USD Verified", 6 decimals, on L2 (contract `EDSD`; closed loop at launch, D-30: participants only, no bridging) and, once opened, as `L1EDSD` ("USD Verified (bridged)", symbol USDvf) on Ethereum. `EDSD.totalSupply()` on L2 is the whole supply; `L1EDSD.totalSupply()` is the part of it held in the L2 bridge's escrow, not an addition |
 | ETT | no decimals; 1 unit = 10 kWh; 100 units = 1 CLE |
 | EDM burn cap | 400,000,000 EDM (`BurnReserve.BURN_CAP`) |
-| EDM token on Ethereum L1 | `0xf6fb036ca17ceeb345fe39dfb132d1d80ab45029`, as given in an earlier README; not checked on-chain for this file, and nothing about its contract (burn, decimals, admin powers) is known in this repository. Not present on the devnet, where a stand-in is used. |
+| EDM token on Ethereum L1 | `0xf6fb036ca17ceeb345fe39dfb132d1d80ab45029`. Read from its verified source and from the chain on 29 Dec 2026: 18 decimals, 500,000,000, no mint, not upgradeable, a public `burn` that emits `Burned`, an owner, a presale lock with vesting (`packages/contracts/script/bridge/README.md`, section 2). Not present on the devnet, where a stand-in is used; the public testnet uses a test copy on Sepolia (`src/bridge/test/SepoliaTestEDM.sol`). |
 | Licence of the contracts | BUSL-1.1 (SPDX headers) |
 | Pre-rewrite snapshot | git ref `refs/backup/pre-pov-core` (local ref, not pushed by a normal `git push`) |
 | State before the first review's fixes | commit `d5a5534` on branch `pov-core` |

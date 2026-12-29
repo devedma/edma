@@ -165,6 +165,45 @@ no fee on transfer, no rebasing (the standard bridge does not support them)? is 
 and who can upgrade, mint, pause or blacklist (a blacklisted or paused bridge address would
 freeze every deposit and withdrawal)?
 
+### EDM on Ethereum, as read on 29 Dec 2026 — and the test EDM of the testnet
+
+The questions above have answers now. The contract `EDMA` at
+`0xf6fb036ca17ceeb345fe39dfb132d1d80ab45029` (source verified, MIT, solc 0.8.20; read from the
+public verification service and from the chain, nothing sent):
+
+- **18 decimals, 500,000,000 minted once to the deployer, no mint function**; not a proxy, not
+  upgradeable; no pause, no blacklist, no fee on transfer, no rebase. `totalSupply()` read
+  500,000,000: nothing has been burned.
+- **`burn(uint256)` is public.** It lowers the caller's balance and `totalSupply()` and emits
+  `Burned(from, amount)`, **not** `Transfer(from, address(0), amount)`.
+- An **owner** (one-step `transferOwnership`) can name the presale address, end the presale once,
+  exclude addresses from the vesting check and recover ETH or other tokens sent to the token
+  contract. It cannot stop or seize a holder's or the bridge's tokens.
+- A **presale lock**: tokens sent by the presale address with `transferAndVest` are locked in
+  the recipient's wallet; nothing unlocks while the presale is active (it still **was active** on
+  that day), then 20 % when it ends and 20 % every 90 days.
+
+What follows for the bridge (details in the header of `src/bridge/test/SepoliaTestEDM.sol`):
+locked tokens cannot be deposited (the bridge's `transferFrom` reverts); a burn on L1 is not a
+`Transfer`, so supply must be read from `totalSupply()` (as `L1EDMBurnLedger` does);
+`transferFrom` lowers even an unlimited allowance; there is no ERC-165, which the bridge reads as
+"not bridge-mintable" — correct. Nothing in it stops the standard bridge.
+
+`burn(uint256)` being public means option 3 would be possible. **The decision in force is option
+1: EDM is locked in the bridge on L1 and never burned there**; the recommendation of the
+paragraph above ("option 3 … should replace option 1") is superseded by that decision.
+
+**The test EDM.** Sepolia has no EDM. `src/bridge/test/SepoliaTestEDM.sol` is a port of the
+contract above, function for function, named "EDMA Test Token (Sepolia, no value)" / `tEDM`.
+`deploy-test-edm.js` (`deployTestL1Edm` in `lib.js`) deploys it with a plain CREATE, sends the
+whole supply to `TEST_EDM_HOLDER_ADDRESS` and the ownership to `TEST_EDM_OWNER_ADDRESS`, and
+records it as `testEdm` in `bridge-addresses.json`; its address is then `L1_EDM_ADDRESS` of
+`deploy-edm.js`. Refused: chain 1 always; on any L1 that is not local, a missing key, owner or
+holder, and the deployer as either. `StandInL1EDM` (no burn, no lock) remains what the tests and
+the rehearsal's local L1 use; `script/bridge` still refuses it on a public network. Not measured
+yet: the L1 gas of a finalized EDM withdrawal with this token on an Amsterdam L1 (the 450,000
+`minGasLimit` was sized on `L1EDSD`'s mint).
+
 ## 3. Deploying
 
 Everything runs in Docker (`scripts/docker-hardhat.sh`, from `edma-contracts/`). `--network` is
@@ -198,6 +237,7 @@ native where they must be), deploys, reads everything back, and writes
 | `L2_EDM_NAME`, `L2_EDM_SYMBOL` | EDM | Required on a public network (local default: the L1 token's). |
 | `EDM_BURN_LEDGER` | EDM | `1`: deploy the ledger and bind L2EDM to it; `0`: no mirroring. Required on a public network. |
 | `L2_STANDARD_BRIDGE` | both | Only for tests; default the predeploy `0x4200…0010`. |
+| `TEST_EDM_OWNER_ADDRESS`, `TEST_EDM_HOLDER_ADDRESS` | test EDM | `deploy-test-edm.js` only: who owns the test EDM and who receives its supply. Required off the local chains; neither may be the deployer. Give them with `--env` (addresses, not in the pass-through list). |
 
 `scripts/docker-hardhat.sh` passes all of these through from the caller's environment by name
 (so a key never appears on a command line), except `ALLOW_STANDIN_L1_EDM`: give that one with
@@ -289,7 +329,7 @@ users of the devnet; covered by the same test file).
 
     scripts/docker-hardhat.sh --only "src test/bridge script/bridge" -- test \
         test/bridge/L1EDSD.test.js test/bridge/EDSDBridge.invariant.test.js \
-        test/bridge/L2EDM.test.js test/bridge/Deploy.test.js
+        test/bridge/L2EDM.test.js test/bridge/Deploy.test.js test/bridge/SepoliaTestEDM.test.js
 
 The mocks follow the real code: `src/bridge/test/MockStandardBridge.sol` is a line-for-line
 port of the ERC-20 paths of `StandardBridge` / `L1StandardBridge` / `L2StandardBridge`
