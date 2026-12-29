@@ -29,6 +29,9 @@
 #      no 64-hex key or filled key variable in a committed file; the tunnel token only as a file
 #   8. chain settings of the launch: batcher on calldata, 150-block channels, 4 confirmations,
 #      hourly proposals, op-node 4 L1 confirmations; the L1 proxy replaces anvil
+#      bin/launch-step.sh: before op-deployer spends anything (steps 02, 03) the L2 ProxyAdmin
+#      owner of roles.env is checked against the alias of a Safe L1 owner; the rehearsal's smoke
+#      test (07) is refused on Sepolia
 #   9. LaunchAgents: without --install nothing is written; templates lint after rendering
 #  10. backup: keys and provider URLs never enter a backup (a planted key file refuses it)
 #  11. every shell script parses (bash -n)
@@ -245,6 +248,14 @@ L1_BEACON_URL=https://b.example/$key" && ok "refused: path with ';'" || no "L1 p
   awk '/^  l1:/ { l = 1 } l && /image: \$\{NGINX_IMAGE/ { f = 1 } END { exit !f }' "$r" && ok "l1 = provider proxy (anvil replaced)" || no "l1 service is not the proxy"
   grep -c 'restart: unless-stopped' "$r" | grep -qx 5 && ok "rollup services restart unless stopped" || no "a rollup service without restart: unless-stopped"
 
+  local ls="$root/bin/launch-step.sh"
+  awk '/^    check_l2_owner$/ { c = NR } /launch-cost.sh" \|\| die "launch cost guard failed/ { g = NR } END { exit !(c && g && c < g) }' "$ls" \
+    && grep -q 'why="$(l2_owner_problem "$l1" "$code" "${L2_PROXY_ADMIN_OWNER_ADDRESS:-}")"' "$ls" && grep -q '\[ -z "$why" \] || die "$why"' "$ls" \
+    && ok "launch steps 02/03 check the L2 ProxyAdmin owner (the alias of a Safe L1 owner) before anything is spent" || no "launch-step.sh does not check the L2 ProxyAdmin owner before op-deployer runs"
+  grep -q 'if real_sepolia; then die "step 07 is the rehearsal' "$ls" && ok "the rehearsal's smoke test (07) is refused on Sepolia" || no "launch-step.sh runs the rehearsal's smoke test on Sepolia"
+  grep -q 'safe) exec bash "$S/launch-safe.sh" "$@" ;;' "$ls" && grep -q '\*) exec bash "$(script "$step")" "$@" ;;' "$ls" \
+    && ok "launch-step.sh has the Safe step and hands --send on" || no "launch-step.sh lacks the Safe step or drops --send"
+
   # 9. LaunchAgents
   mkdir -p "$t/fakehome"
   ( export HOME="$t/fakehome" EDMA_HOME="$t/home" EDMA_REPO_DIR="$t/repo"; bash "$root/bin/launchagent.sh" ) > "$t/la.out" 2>&1
@@ -334,6 +345,8 @@ if [ "${1:-}" != "--no-selftest" ]; then
   mutate "batcher on auto"                      "sed -i.bak -E 's/EDMA_BATCHER_DA:-calldata/EDMA_BATCHER_DA:-auto/' config/host.env"
   mutate "op-node trusts the provider"          "sed -i.bak -E 's/^(      - --l2=http:\/\/op-reth:8551)/      - --l1.trustrpc\n\1/' compose/rollup.yaml"
   mutate "op-node 0 L1 confirmations"           "sed -i.bak -E 's/EDMA_OP_NODE_L1_CONFS:-4/EDMA_OP_NODE_L1_CONFS:-0/' config/host.env"
+  mutate "launch steps skip the L2 owner alias check" "sed -i.bak -E '/^    check_l2_owner\$/d' bin/launch-step.sh"
+  mutate "the smoke test runs on Sepolia"       "sed -i.bak -E 's/if real_sepolia; then die \"step 07/if false; then die \"step 07/' bin/launch-step.sh"
   mutate "launchagent installs by default"      "sed -i.bak -E 's/^MODE=print;/MODE=install;/' bin/launchagent.sh"
   mutate "backup keeps key files"               "sed -i.bak -E 's/^for f in deployer\/intent.toml/cp \"\$EDMA_SECRETS_DIR\"\/*.env \"\$dest\"\/ 2>\/dev\/null; for f in deployer\/intent.toml/' bin/backup.sh"
   mutate "backup scan removed"                  "sed -i.bak -E 's/^  mv \"\\\$dest\" \"\\\$dest.REFUSED\"/  :/; s/^  die \"a file in the backup looks like a key.*/  :/' bin/backup.sh"
