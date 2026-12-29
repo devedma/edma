@@ -56,7 +56,7 @@ rehearsed one (`testnet/README.md` §4, §7; plan §9.7), run in a new L1 mode `
 | `bin/launchagent.sh`, `bin/autostart.sh` | LaunchAgents (print by default, `--install` by the owner); what runs at login |
 | `bin/backup.sh`, `bin/restore.sh`, `bin/recover-from-l1.sh` | state backup (never keys), restore, rebuild of the chain from L1 |
 | `bin/explorer-config.sh`, `bin/render-config.sh` | generated, non-secret configuration in `EDMA_HOME/state` |
-| `test/validate.sh` | static checks + functional guard tests + 79 mutations, no Docker |
+| `test/validate.sh` | static checks + functional guard tests + 84 mutations, no Docker |
 | `test/launch-rehearsal.sh` | the launch path of section 6 with throw-away everything on a local L1 (section 13) |
 
 Edits outside this directory (all small, all for mode `sepolia`): `testnet/scripts/lib.sh` (its
@@ -150,7 +150,10 @@ send a small amount to each wallet account and see it arrive in that wallet.
 **The proposer key can lie about withdrawals.** It is a hot key, a file on this Mac. The game type in
 use (5) accepts what this key proposes: there is no challenger and nobody disputes a false state root.
 What protects the ETH and tokens held by the bridge is time and people: a withdrawal proved with such
-a root waits 7 days in the portal, and in that time the guardian Safe must pause withdrawals. Nothing
+a root waits 7 days in the portal. **The guardian Safe must BLACKLIST the false game within 3.5 days**
+of its creation (`AnchorStateRegistry.blacklistDisputeGame`): step by step in
+[`ops/runbooks/emergency-wrong-output-proposal.md`](../../ops/runbooks/emergency-wrong-output-proposal.md).
+A pause alone is not enough: it holds only for a time and does not remove the game. Nothing
 in this kit compares the proposed roots with those of the chain yet, so nobody would be told. That is
 acceptable for a testnet without value; **the comparison, with an alert, must exist before anything of
 value depends on this bridge**.
@@ -158,7 +161,9 @@ value depends on this bridge**.
 ### 3.2 The two Safes
 
 - **On Sepolia, before step 02.** In the Safe app choose the network Sepolia, *Create account*, the three
-  owner accounts, 2 signatures. It costs a normal transaction from one owner's account. Without a
+  owner accounts, 2 signatures. They must be exactly `SAFE_OWNER_1..3` of `roles.env`, with no module
+  and no guard: `roles`, 02 and 03 print the owners and refuse anything else (also for a separate
+  guardian Safe). Accepted are the Safe versions 1.3.0, 1.4.1 and 1.5.0. It costs a normal transaction from one owner's account. Without a
   Safe, `EDMA_LAUNCH_ALLOW_EOA_OWNERS=1` accepts a plain account: whoever has that one key can then
   replace every L1 contract and take all the bridge holds, and if it is lost nothing can be repaired.
 - **On L2, between 04 and 05.** The Safe app does not list chain 7410 and adding the RPC to it is not
@@ -177,7 +182,7 @@ value depends on this bridge**.
 | `PROPOSER` | 1.0 | one game an hour, ≈ 0.026 a day at 1 gwei |
 | `RELAYER` | 0.5 | proves and finalizes L2→L1 messages |
 | `KEEPER` | 0.5 | revocations; alarm below 0.4 |
-| `EDMA_DEPLOYER` | 0.5 | test EDM, burn ledger, PoVMirror on L1, and 0.25 of it goes to L2 as gas money (from there 0.01 to each Safe owner, 0.02 operator, 0.05 keeper) |
+| `EDMA_DEPLOYER` | 0.5 | test EDM, burn ledger, PoVMirror on L1, and 0.25 of it goes to L2 as gas money (from there 0.01 to each Safe owner, 0.02 operator, 0.05 keeper, 0.02 EDMA guardian, 0.01 redeemer: 0.13 in all) |
 | **sum** | **7.5** | leaves ≈ 0.5: keep it on an owner account, for creating and using the Safe on Sepolia |
 
 Nobody else needs funding on L2 for the launch. The sequencer and challenger need nothing.
@@ -293,6 +298,19 @@ All commands from `~/edma-testnet-host`, the host's own clone. `bin/` = `testnet
    schedule, testnet README 8.0; 9.0 M on the local L1) and the first stays unused.
    `rollup.json` without a `state.json` that names the chain is refused: put `run/deployer/state.json`
    of the latest backup back.
+
+   **03 ends with a wrong role** (an ✗ in the read-back): nothing can correct it, start over. Nothing of
+   value is on the chain yet; 02 and 03 are paid again. In this order (or, instead of the second and
+   third command, a new `EDMA_HOME` with the owner's files):
+
+   ```bash
+   testnet/mac-host/bin/compose.sh down
+   mv ~/.edma-testnet/run ~/.edma-testnet/run.wrong && mkdir -m 700 ~/.edma-testnet/run
+   mv ~/.edma-testnet/state/launch-spend.json ~/.edma-testnet/state/launch-spend.wrong.json
+   docker volume ls -q | grep '^edma-testnet_'     # then docker volume rm <these names>: section 2
+   ```
+
+   Correct `roles.env` and begin again with step 01.
 
    **If the terminal was closed or the Mac slept during 02 or 03**, op-deployer may still be working,
    and nobody watches the spend: `docker ps --filter label=edma.op-deployer`. Listed: `docker stop <id>`
@@ -494,7 +512,8 @@ Copy each backup off the Mac.
 **Restore** (`bin/restore.sh <backup>`): checks the MANIFEST, copies into an empty `run/`, refuses
 to mix with another chain's genesis, or to start beside Docker volumes of this project that are here
 already (section 2, "Volumes of an earlier test"). Only when you know that they are this chain's —
-`EDMA_HOME` was lost but Docker's data was not, or you copied them — `EDMA_KEEP_VOLUMES=1`.
+`EDMA_HOME` was lost but Docker's data was not, or you copied them — `EDMA_KEEP_VOLUMES=1`, typed before that one command. It never belongs in
+`host.local.env`: there it would switch the check off for every later restore.
 
 **Recovery: chain data lost** (SSD failed, Docker disk image reset): restore the run directory
 and the owner's key files, then `bin/recover-from-l1.sh`: op-node starts with the sequencer
@@ -518,7 +537,7 @@ implementation, so its key moves.
 ## 13. Tests and the end-to-end proof (3 Dec 2026)
 
 ```bash
-bash testnet/mac-host/test/validate.sh   # no Docker: static + functional guard tests + 79 mutations
+bash testnet/mac-host/test/validate.sh   # no Docker: static + functional guard tests + 84 mutations
 bash testnet/test/validate.sh            # the rehearsal's checks (38 mutations), unchanged by mode sepolia
 bash testnet/mac-host/test/launch-rehearsal.sh /new/empty/dir   # section 6 on a local L1, ~1.2 GB; then the same with --down
 bash ops/test.sh                         # ops/monitoring and ops/rpc
@@ -554,6 +573,7 @@ about half an hour).** Local anvil L1 (chain 7409), throw-away keys typed at the
 | step | result |
 | --- | --- |
 | `roles.env` | made from the real template: zeros of the used lines replaced, optional lines left commented |
+| L1 owner and guardian | a real 2-of-3 Safe 1.3.0 on the local L1, its aliased address as L2 ProxyAdmin owner. Refused before: plain accounts, a Safe with another owner, one with 1 signature, a missing alias |
 | 01–04, `roles` | passed; clocks, owners and keys read back through the deployed proxies at the end of 03 and before 04; 04 run twice |
 | 02 on an old volume | refused, the volume named |
 | 02 with a ceiling it crosses | the watchdog stopped op-deployer; the next run resumed |
@@ -563,8 +583,9 @@ about half an hour).** Local anvil L1 (chain 7409), throw-away keys typed at the
 | refusals | no dry run, a setting changed after the dry run, a key of another account, no `EDMA_ADMIN_SAFE_ADDRESS`: each stopped before sending |
 | `safe`, 05 | dry run, then `--send`; 12 contracts, ledger 12 checks, USDvf closed. Repeated dry run and `--send` of 05 deployed nothing twice |
 | 06 | two of three owners signed with plain L2 transactions; the Safe is admin and the deployer holds no admin role |
+| the L1 Safe acts | two owners blacklisted a dispute game; a message of the Safe through the portal was obeyed by the L2 ProxyAdmin |
 
-Different from Sepolia: no real provider, fees or L1 finality; the owners on L1 were plain accounts; the
+Different from Sepolia: no real provider, fees or L1 finality; the L1 Safe was made and used by a script, not in the Safe app; the
 admin delay was 120 s, not 2 days; the cost guard had limits relaxed for anvil, and the typed `yes` for changed settings was tested
 only in `validate.sh`. Step 07 was not run: it needs `keys.env`.
 

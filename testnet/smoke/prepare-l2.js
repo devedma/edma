@@ -10,7 +10,7 @@
 // (script/bridge/deploy-edm.js) before the main deployment, so BurnReserve is built on L2EDM.
 // Writes /run/edma/prereq.json.
 const fs = require("fs");
-const { ethers, LAUNCH, context, waitFor, send, SAFE, SAFE_ABI, adminSafeSpec, checkSafe, readJson, writeJson, L2_CHAIN_ID } = require("./lib");
+const { ethers, LAUNCH, context, waitFor, send, SAFE, adminSafeSpec, createSafe, checkSafe, readJson, writeJson, L2_CHAIN_ID } = require("./lib");
 
 const DEPOSIT = "/run/edma/deposit.json";
 
@@ -103,8 +103,10 @@ async function main() {
   // The keeper needs more than its own L2 alarm level (0.01 ETH) to stay "ok" in its health output.
   // On the launch every owner of the Safe needs some: they sign with ordinary L2 transactions
   // (smoke/safe-sheet.js), because no Safe interface knows this chain.
+  // The guardian must be able to pause at once, without asking anybody for gas.
   const l2Funding = LAUNCH
-    ? [["SAFE_OWNER_1", "0.01"], ["SAFE_OWNER_2", "0.01"], ["SAFE_OWNER_3", "0.01"], ["EDMA_OPERATOR", "0.02"], ["KEEPER", "0.05"]]
+    ? [["SAFE_OWNER_1", "0.01"], ["SAFE_OWNER_2", "0.01"], ["SAFE_OWNER_3", "0.01"], ["EDMA_OPERATOR", "0.02"], ["KEEPER", "0.05"],
+       ["EDMA_GUARDIAN", "0.02"], ["EDMA_REDEEMER", "0.01"]]
     : [["SAFE_OWNER_1", "0.02"], ["EDMA_OPERATOR", "0.05"], ["KEEPER", "0.05"], ["ENERGY_PRODUCER", "0.01"]];
   for (const [role, eth] of l2Funding) {
     if ((await c.l2.getBalance(c.address(role))) < ethers.parseEther(eth) / 2n) {
@@ -121,35 +123,8 @@ async function main() {
   if (!out.safePreinstalls.singletonL2.hasCode || !out.safePreinstalls.singletonFactory.hasCode) {
     throw new Error("the SafeL2 singleton or the SafeSingletonFactory is not in the genesis: cannot build a Safe");
   }
-  if (!out.safePreinstalls.proxyFactory.hasCode) {
-    // SafeSingletonFactory: calldata = salt (32 bytes) ++ creation code; CREATE2 from the factory.
-    const creation = fs.readFileSync("/testnet/safe/GnosisSafeProxyFactory-1.3.0.creationcode.hex", "utf8").trim();
-    const predicted = ethers.getCreate2Address(SAFE.singletonFactory, ethers.ZeroHash, ethers.keccak256(creation));
-    if (predicted.toLowerCase() !== SAFE.proxyFactory.toLowerCase()) {
-      throw new Error(`the proxy factory creation code does not give the canonical address (${predicted}): refusing to deploy it`);
-    }
-    await send("deploy GnosisSafeProxyFactory 1.3.0 through the SafeSingletonFactory (salt 0)",
-      deployerL2.sendTransaction({ to: SAFE.singletonFactory, data: ethers.concat([ethers.ZeroHash, creation]) }));
-    if ((await c.l2.getCode(SAFE.proxyFactory)) === "0x") throw new Error("the proxy factory did not appear at its canonical address");
-    out.proxyFactoryDeployedHere = true;
-    console.log(`     ✓ proxy factory at the canonical address ${SAFE.proxyFactory}`);
-  }
   const spec = adminSafeSpec(c);
-  const setup = new ethers.Interface(SAFE_ABI).encodeFunctionData("setup",
-    [spec.owners, spec.threshold, ethers.ZeroAddress, "0x", ethers.ZeroAddress, ethers.ZeroAddress, 0, ethers.ZeroAddress]);
-  const factory = new ethers.Contract(SAFE.proxyFactory, [
-    "function createProxyWithNonce(address _singleton, bytes initializer, uint256 saltNonce) returns (address proxy)",
-    "function proxyCreationCode() view returns (bytes)",
-  ], deployerL2);
-  const saltNonce = BigInt(ethers.id(LAUNCH ? "EDMA testnet admin Safe" : "EDMA testnet rehearsal admin Safe")) & ((1n << 64n) - 1n);
-  // The address follows from the owners, the threshold and the salt (CREATE2), so a second run
-  // finds the Safe of the first one; whoever sends the creation, the owners are the same.
-  const safe = ethers.getCreate2Address(SAFE.proxyFactory,
-    ethers.solidityPackedKeccak256(["bytes32", "uint256"], [ethers.keccak256(setup), saltNonce]),
-    ethers.keccak256(ethers.concat([await factory.proxyCreationCode(), ethers.zeroPadValue(SAFE.singletonL2, 32)])));
-  if ((await c.l2.getCode(safe)) === "0x") {
-    await send(`createProxyWithNonce(SafeL2 singleton, setup ${spec.threshold}-of-${spec.owners.length})`, factory.createProxyWithNonce(SAFE.singletonL2, setup, saltNonce));
-  } else console.log("     · the Safe exists already");
+  const safe = await createSafe(deployerL2, spec, LAUNCH ? "EDMA testnet admin Safe" : "EDMA testnet rehearsal admin Safe");
   const got = await checkSafe(c.l2, safe, spec);
   console.log(`     ✓ Safe ${safe}  version ${got.version}  ${got.threshold}-of-${got.owners.length}: ${got.owners.join(", ")}`);
   Object.assign(out, { safe, safeOwners: got.owners, safeThreshold: got.threshold });

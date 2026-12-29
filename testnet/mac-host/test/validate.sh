@@ -372,6 +372,17 @@ STUB
   echo '{"result":"0x"}' > "$t/getcode"; says "$(step05)" "has no code on the chain" || no "step 05 deploys over a recorded contract"
   rm "$L/run/edma/bridge-addresses.json"; echo '{"chainId":7410,"burn":{"edm":"0x2"},"contracts":{"PoVGate":"0x5"}}' > "$L/run/edma/addresses.json"; : > "$t/docker.args"
   says "$(step05)" "restore that file" && ! grep -q "compile" "$t/docker.args" && ok "no second EDM pair under a finished deployment" || no "step 05 deploys a second EDM pair"
+  # the L1 Safes and the gas money on L2 (read from the code: no node on this Mac; launch-rehearsal.sh runs both)
+  local R="$testnet/smoke/check-roles.js"
+  grep -q 'await checkSafe(l1, a\[r\], { owners: SAFE_OWNERS.map((o) => a\[o\]), minThreshold: process.env.EDMA_ACCEPT_WEAK_ADMIN === "1" ? 1 : 2, singletons: SEPOLIA_SAFE_SINGLETONS })' "$R" \
+    && grep -q 'problems.push(`${r}: ${e.shortMessage || e.message}`)' "$R" && grep -q 'EDMA_ACCEPT_WEAK_ADMIN -- smoke/check-roles.js' "$testnet/scripts/lib.sh" \
+    && ok "an L1 Safe must have the owners SAFE_OWNER_1..3 and 2 signatures" || no "any contract that answers as a Safe is accepted as L1 owner"
+  grep -q 'if (sorted(got.owners) !== sorted(owners)) throw' "$testnet/smoke/lib.js" && grep -q 'if (modules.length) throw' "$testnet/smoke/lib.js" && grep -q 'if (BigInt(guard) !== 0n) throw' "$testnet/smoke/lib.js" \
+    && ok "refused: a Safe with other owners, a module or a guard" || no "checkSafe accepts other owners, a module or a guard"
+  local gas; gas="$(sed -n '/const l2Funding = LAUNCH/,/^    :/p' "$testnet/smoke/prepare-l2.js" | sed '$d' | grep -oE '"[A-Z0-9_]+", "[0-9.]+"' | tr -d '",')"
+  local g1 miss=""; for g1 in SAFE_OWNER_1 SAFE_OWNER_2 SAFE_OWNER_3 EDMA_OPERATOR KEEPER EDMA_GUARDIAN EDMA_REDEEMER; do grep -q "^$g1 " <<< "$gas" || miss="$miss $g1"; done
+  [ -z "$miss" ] && ok "every account that acts on L2 gets gas money (the guardian can pause)" || no "no gas money on L2 for:$miss"
+  awk -v d="$(sed -nE 's/.*EDMA_LAUNCH_L2_DEPOSIT_ETH:-([0-9.]+).*/\1/p' "$testnet/scripts/launch-safe.sh")" '{ s += $2 } END { exit !(d > 0 && s + 0.1 <= d) }' <<< "$gas" && ok "the L2 gas money leaves the deployer 0.1 ETH of the deposit" || no "the L2 gas money does not fit into the deposit"
   # what a dry run is bound to; the read-back of the chain; the image that signs
   launch 'launch_fingerprint > "$RUN_DIR/edma/dry-run-x.sh.ok"' >/dev/null; echo "$(printf '%064d' 2)" > "$t/deps.hash"
   [[ "$(launch 'require_dry_run x.sh; echo went-on')" != *went-on* ]] && ok "a dry run is bound to the installed dependencies" || no "a dry run with other dependencies is accepted"
@@ -492,6 +503,11 @@ if [ "${1:-}" != "--no-selftest" ]; then
   mutate "restore beside other volumes"         "sed -i.bak -E 's/; else fresh_volumes .*; fi/; fi/' bin/restore.sh"
   mutate "recovery beside other volumes"        "sed -i.bak -E '/^fresh_volumes /d' bin/recover-from-l1.sh"
   mutate "backup without the ABIs"              "sed -i.bak -E '/edma.artifacts. -type f/d' bin/backup.sh"
+  mutate "L1 Safe with any owners"              "sed -i.bak -E 's/owners: SAFE_OWNERS.map[^,]*, min/min/' ../smoke/check-roles.js"
+  mutate "L1 Safe with one signature"           "sed -i.bak -E 's/\\? 1 : 2, singletons/? 1 : 1, singletons/' ../smoke/check-roles.js"
+  mutate "a Safe with a guard"                  "sed -i.bak -E '/BigInt.guard. !== 0n/d' ../smoke/lib.js"
+  mutate "a guardian without gas on L2"         "sed -i.bak -E 's/\\[\"EDMA_GUARDIAN\", \"0.02\"\\], //' ../smoke/prepare-l2.js"
+  mutate "more gas money than the deposit"      "sed -i.bak -E 's/\\[\"EDMA_GUARDIAN\", \"0.02\"/[\"EDMA_GUARDIAN\", \"0.2\"/' ../smoke/prepare-l2.js"
   mutate "spend counted from the watchdog"      "sed -i.bak -E '/!= --start/d' bin/launch-cost.sh"
   mutate "service keys not compared in 02"      "sed -i.bak -E 's/launch_check; service_keys_check/launch_check/' ../scripts/02-bootstrap.sh"
   mutate "service keys not compared in roles"   "sed -i.bak -E 's/launch_check; service_keys_check/launch_check/' bin/launch-step.sh"

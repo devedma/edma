@@ -3,11 +3,12 @@
 //   · every role is set, valid and not zero; the keys that sit on machines are all different, and
 //     none of them is also an owner, a Safe or the fee recipient;
 //   · the L1 answers with the expected chain id;
-//   · the L1 owners are Safes (contracts) — or plain accounts with EDMA_LAUNCH_ALLOW_EOA_OWNERS=1;
+//   · the L1 owners are Safes with exactly the owners SAFE_OWNER_1..3, at least 2 signatures (1 with
+//     EDMA_ACCEPT_WEAK_ADMIN=1), no module and no guard — or plain accounts with EDMA_LAUNCH_ALLOW_EOA_OWNERS=1;
 //   · L2_PROXY_ADMIN_OWNER_ADDRESS is the ALIASED L1 owner when that is a contract (its messages
 //     arrive on L2 from the aliased address), and the same address when it is not;
 //   · no address used on L2 is an L1 contract: a Safe of Sepolia does not exist on L2.
-const { ethers, readEnvFile } = require("./lib");
+const { ethers, readEnvFile, checkSafe, SEPOLIA_SAFE_SINGLETONS } = require("./lib");
 
 const HOT = ["L1_DEPLOYER", "BATCHER", "PROPOSER", "CHALLENGER", "SEQUENCER", "RELAYER", "KEEPER", "EDMA_DEPLOYER", "EDMA_GUARDIAN", "EDMA_OPERATOR", "EDMA_REDEEMER"];
 const L1_OWNERS = ["L1_PROXY_ADMIN_OWNER", "SYSTEM_CONFIG_OWNER", "L1_GUARDIAN"];
@@ -49,10 +50,10 @@ async function main() {
   const isContract = async (x) => { const code = await l1.getCode(x); return code !== "0x" && !code.startsWith("0xef0100"); };
   for (const r of L1_OWNERS) {
     if (await isContract(a[r])) {
-      const safe = new ethers.Contract(a[r], ["function getThreshold() view returns (uint256)", "function getOwners() view returns (address[])"], l1);
-      const [threshold, owners] = await Promise.all([safe.getThreshold(), safe.getOwners()]).catch(() => [null, null]);
-      if (!owners) problems.push(`${r} ${a[r]} is a contract on L1 but does not answer as a Safe`);
-      else console.log(`     ✓ ${r.padEnd(21)} ${a[r]}  Safe, ${threshold}-of-${owners.length}`);
+      try {
+        const got = await checkSafe(l1, a[r], { owners: SAFE_OWNERS.map((o) => a[o]), minThreshold: process.env.EDMA_ACCEPT_WEAK_ADMIN === "1" ? 1 : 2, singletons: SEPOLIA_SAFE_SINGLETONS });
+        console.log(`     ✓ ${r.padEnd(21)} ${a[r]}  Safe ${got.version}, ${got.threshold}-of-${got.owners.length}, no module, no guard; owners ${got.owners.join(", ")}`);
+      } catch (e) { problems.push(`${r}: ${e.shortMessage || e.message}`); }
     } else if (process.env.EDMA_LAUNCH_ALLOW_EOA_OWNERS === "1") console.log(`     ! ${r.padEnd(21)} ${a[r]}  plain account (EDMA_LAUNCH_ALLOW_EOA_OWNERS=1): ${EOA_RISK[r]}`);
     else problems.push(`${r} ${a[r]} is not a contract on L1 chain ${chain}: give the Safe's address (created on Sepolia), or set EDMA_LAUNCH_ALLOW_EOA_OWNERS=1 to accept a single key`);
   }

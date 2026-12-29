@@ -116,6 +116,15 @@ const SAFE = {
   proxyFactory: "0xc22834581ebc8527d974f8a1c97e1bea4ef910bc",
 };
 
+/// The singletons behind the Safes of Sepolia: what Safe publishes for chain 11155111 (github.com/
+/// safe-global/safe-deployments; their code hashes compared with Sepolia, 29 Dec 2026).
+const SEPOLIA_SAFE_SINGLETONS = [
+  SAFE.singleton, SAFE.singletonL2,                                                              // 1.3.0, eip155 set
+  "0xd9Db270c1B5E3Bd161E8c8503c55cEABeE709552", "0x3E5c63644E683549055b9Be8653de26E0B4CD36E",    // 1.3.0, canonical set
+  "0x41675C099F32341bf84BFc5382aF534df5C7461a", "0x29fcB43b46531BcA003ddC8FCB67FFE91900C762",    // 1.4.1
+  "0xFf51A5898e281Db6DfC7855790607438dF2ca44b", "0xEdd160fEBBD92E350D4D398fb636302fccd67C7e",    // 1.5.0
+];
+
 const SAFE_ABI = [
   "function setup(address[] _owners, uint256 _threshold, address to, bytes data, address fallbackHandler, address paymentToken, uint256 payment, address paymentReceiver)",
   "function execTransaction(address to, uint256 value, bytes data, uint8 operation, uint256 safeTxGas, uint256 baseGas, uint256 gasPrice, address gasToken, address refundReceiver, bytes signatures) payable returns (bool success)",
@@ -148,20 +157,56 @@ function safeTransaction(calls, nonce) {
 /// execTransaction's arguments: the Safe transaction without its nonce, then the signatures.
 const execArgs = (t, signatures) => [t.to, t.value, t.data, t.operation, t.safeTxGas, t.baseGas, t.gasPrice, t.gasToken, t.refundReceiver, signatures];
 
-/// Throws unless `address` is a Safe v1.3.0 of this chain with exactly `owners` and `threshold`,
-/// no module (a module acts without the owners) and one of the known singletons behind it.
-async function checkSafe(provider, address, { owners, threshold }) {
+/// Create a Safe v1.3.0 (SafeL2) with `spec`'s owners and threshold; its address. The singleton and
+/// the SafeSingletonFactory must exist on the chain; the proxy factory is deployed when it is missing.
+/// The address follows from the owners, the threshold and the salt (CREATE2), so a second run finds
+/// the Safe of the first one; whoever sends the creation, the owners are the same.
+async function createSafe(signer, { owners, threshold }, salt) {
+  const hasCode = async (a) => (await signer.provider.getCode(a)) !== "0x";
+  if (!(await hasCode(SAFE.proxyFactory))) {
+    // SafeSingletonFactory: calldata = salt (32 bytes) ++ creation code; CREATE2 from the factory.
+    const creation = fs.readFileSync("/testnet/safe/GnosisSafeProxyFactory-1.3.0.creationcode.hex", "utf8").trim();
+    const predicted = ethers.getCreate2Address(SAFE.singletonFactory, ethers.ZeroHash, ethers.keccak256(creation));
+    if (predicted.toLowerCase() !== SAFE.proxyFactory.toLowerCase()) {
+      throw new Error(`the proxy factory creation code does not give the canonical address (${predicted}): refusing to deploy it`);
+    }
+    await send("deploy GnosisSafeProxyFactory 1.3.0 through the SafeSingletonFactory (salt 0)",
+      signer.sendTransaction({ to: SAFE.singletonFactory, data: ethers.concat([ethers.ZeroHash, creation]) }));
+    if (!(await hasCode(SAFE.proxyFactory))) throw new Error("the proxy factory did not appear at its canonical address");
+    console.log(`     ✓ proxy factory at the canonical address ${SAFE.proxyFactory}`);
+  }
+  const setup = new ethers.Interface(SAFE_ABI).encodeFunctionData("setup",
+    [owners, threshold, ethers.ZeroAddress, "0x", ethers.ZeroAddress, ethers.ZeroAddress, 0, ethers.ZeroAddress]);
+  const factory = new ethers.Contract(SAFE.proxyFactory, [
+    "function createProxyWithNonce(address _singleton, bytes initializer, uint256 saltNonce) returns (address proxy)",
+    "function proxyCreationCode() view returns (bytes)",
+  ], signer);
+  const saltNonce = BigInt(ethers.id(salt)) & ((1n << 64n) - 1n);
+  const safe = ethers.getCreate2Address(SAFE.proxyFactory,
+    ethers.solidityPackedKeccak256(["bytes32", "uint256"], [ethers.keccak256(setup), saltNonce]),
+    ethers.keccak256(ethers.concat([await factory.proxyCreationCode(), ethers.zeroPadValue(SAFE.singletonL2, 32)])));
+  if (await hasCode(safe)) console.log("     · the Safe exists already");
+  else await send(`createProxyWithNonce(SafeL2 singleton, setup ${threshold}-of-${owners.length})`, factory.createProxyWithNonce(SAFE.singletonL2, setup, saltNonce));
+  return safe;
+}
+
+/// Throws unless `address` is a Safe of this chain with exactly `owners`, the `threshold` (or at least
+/// `minThreshold`), no module (it acts without the owners), no guard (it can block every transaction
+/// of the owners) and one of the known singletons behind it (default: v1.3.0, the L2's preinstalls).
+async function checkSafe(provider, address, { owners, threshold, minThreshold, singletons = [SAFE.singleton, SAFE.singletonL2] }) {
   const same = (a, b) => a.toLowerCase() === b.toLowerCase();
   if ((await provider.getCode(address)) === "0x") throw new Error(`no contract at the Safe address ${address} on this chain`);
   const singleton = ethers.getAddress(ethers.dataSlice(await provider.getStorage(address, 0), 12));
-  if (![SAFE.singleton, SAFE.singletonL2].some((s) => same(s, singleton))) throw new Error(`${address} is not a proxy of the Safe v1.3.0 singletons (slot 0 = ${singleton})`);
+  if (!singletons.some((s) => same(s, singleton))) throw new Error(`${address} is not a proxy of a known Safe singleton (slot 0 = ${singleton})`);
   const safe = new ethers.Contract(address, SAFE_ABI, provider);
   const got = { owners: [...(await safe.getOwners())], threshold: Number(await safe.getThreshold()), version: await safe.VERSION() };
   const sorted = (list) => list.map((a) => a.toLowerCase()).sort().join(",");
   if (sorted(got.owners) !== sorted(owners)) throw new Error(`the owners of the Safe ${address} are ${got.owners.join(", ")}, expected ${owners.join(", ")}`);
-  if (got.threshold !== threshold) throw new Error(`the Safe ${address} needs ${got.threshold} signature(s), expected ${threshold}`);
+  if (threshold !== undefined ? got.threshold !== threshold : got.threshold < minThreshold) throw new Error(`the Safe ${address} needs ${got.threshold} signature(s), expected ${threshold ?? `at least ${minThreshold}`}`);
   const [modules] = await safe.getModulesPaginated("0x0000000000000000000000000000000000000001", 10);
   if (modules.length) throw new Error(`the Safe ${address} has modules (${modules.join(", ")}): they can act without its owners`);
+  const guard = ethers.dataSlice(await provider.getStorage(address, ethers.id("guard_manager.guard.address")), 12);
+  if (BigInt(guard) !== 0n) throw new Error(`the Safe ${address} has a guard (${guard}): it can block every transaction of its owners`);
   return got;
 }
 /// The owners and the threshold the admin Safe on L2 must have (roles.env; EDMA_LAUNCH_SAFE_THRESHOLD).
@@ -221,7 +266,7 @@ function writeJson(path, data) {
 }
 
 module.exports = {
-  ethers, LAUNCH, context, sleep, waitFor, send, opNode, PREDEPLOYS, SAFE, SAFE_ABI, SAFE_TX_TYPES, safeTransaction, execArgs,
-  checkSafe, adminSafeSpec, safeExec, txBuilderJson, txbuilder,
+  ethers, LAUNCH, context, sleep, waitFor, send, opNode, PREDEPLOYS, SAFE, SEPOLIA_SAFE_SINGLETONS, SAFE_ABI, SAFE_TX_TYPES, safeTransaction, execArgs,
+  createSafe, checkSafe, adminSafeSpec, safeExec, txBuilderJson, txbuilder,
   readJson, writeJson, readEnvFile, extraWallet, eventsOf, L2_CHAIN_ID,
 };

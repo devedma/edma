@@ -181,7 +181,7 @@ chain_recorded() { jq -e '(.opChainDeployments // []) | length > 0' "$RUN_DIR/de
 chain_check() { node_net -e EDMA_STANDARD_CLOCKS -- smoke/check-chain.js || die "the deployed chain is not the one asked for: do not go on"; }
 
 # launch_check [--roles-only]: the addresses of roles.env against the chains (smoke/check-roles.js).
-launch_check() { node_net -e EDMA_LAUNCH_ALLOW_EOA_OWNERS -- smoke/check-roles.js "$@" || die "the launch addresses are not right yet (roles.env); nothing was sent"; }
+launch_check() { node_net -e EDMA_LAUNCH_ALLOW_EOA_OWNERS -e EDMA_ACCEPT_WEAK_ADMIN -- smoke/check-roles.js "$@" || die "the launch addresses are not right yet (roles.env); nothing was sent"; }
 
 # One hash over every installed dependency that compiles and signs (volume edma-contracts-work).
 deps_hash() {
