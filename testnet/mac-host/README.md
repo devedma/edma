@@ -56,7 +56,7 @@ rehearsed one (`testnet/README.md` §4, §7; plan §9.7), run in a new L1 mode `
 | `bin/launchagent.sh`, `bin/autostart.sh` | LaunchAgents (print by default, `--install` by the owner); what runs at login |
 | `bin/backup.sh`, `bin/restore.sh`, `bin/recover-from-l1.sh` | state backup (never keys), restore, rebuild of the chain from L1 |
 | `bin/explorer-config.sh`, `bin/render-config.sh` | generated, non-secret configuration in `EDMA_HOME/state` |
-| `test/validate.sh` | static checks + functional guard tests + 70 mutations, no Docker |
+| `test/validate.sh` | static checks + functional guard tests + 79 mutations, no Docker |
 | `test/launch-rehearsal.sh` | the launch path of section 6 with throw-away everything on a local L1 (section 13) |
 
 Edits outside this directory (all small, all for mode `sepolia`): `testnet/scripts/lib.sh` (its
@@ -86,8 +86,9 @@ images (pulled by digest), the Solidity compiler (downloaded by Hardhat into the
 or test keys from another Mac: the keys are made on the Mac that runs the testnet (section 3).
 
 **Volumes of an earlier test.** Docker volumes named `edma-testnet_…` are the chain, explorer and
-keeper data of an earlier installation. Steps 02 and 04 refuse to start while one exists that this
-launch did not make, and name it: op-reth would go on with the old chain. Only the Mac of the
+keeper data of an earlier installation. Steps 02 and 04, `bin/restore.sh` and
+`bin/recover-from-l1.sh` refuse while one exists that this installation did not make, and name it:
+op-reth, SafeDB, the keeper or Blockscout would go on with the old chain. Only the Mac of the
 rehearsals has them (made on 3 Dec 2026, a throw-away test chain). Look, then remove exactly the
 names the step printed; **this deletes their data for good**, so never do it once the testnet is live:
 
@@ -145,6 +146,14 @@ send a small amount to each wallet account and see it arrive in that wallet.
 | `EDMA_GUARDIAN_ADDRESS` | a wallet account at hand | pauses the EDMA contracts, nothing else |
 | `EDMA_OPERATOR_`, `EDMA_REDEEMER_ADDRESS` | two different wallet accounts, not the deployer | issue and redeem test USDvf |
 | `FEE_RECIPIENT_`, `EDMA_TREASURY_ADDRESS` | wallet accounts (**not** the Sepolia Safe: it does not exist on L2) | receive L2 fees; receive EDMA fees |
+
+**The proposer key can lie about withdrawals.** It is a hot key, a file on this Mac. The game type in
+use (5) accepts what this key proposes: there is no challenger and nobody disputes a false state root.
+What protects the ETH and tokens held by the bridge is time and people: a withdrawal proved with such
+a root waits 7 days in the portal, and in that time the guardian Safe must pause withdrawals. Nothing
+in this kit compares the proposed roots with those of the chain yet, so nobody would be told. That is
+acceptable for a testnet without value; **the comparison, with an alert, must exist before anything of
+value depends on this bridge**.
 
 ### 3.2 The two Safes
 
@@ -274,12 +283,16 @@ All commands from `~/edma-testnet-host`, the host's own clone. `bin/` = `testnet
 5. `bin/launch-step.sh 02` — **permanent: the clocks, the L1 owner and guardian.** op-deployer `bootstrap superchain` + `bootstrap implementations`. Type
    the deployer key at the silent prompt. The guard runs first; the **spend watchdog** stops
    op-deployer if the deployer spends more than `EDMA_LAUNCH_MAX_ETH` (default 2.0); the step
-   resumes when run again (CREATE2). It refuses once 03 has deployed the chain.
+   resumes when run again (CREATE2). It refuses once 03 has deployed the chain, finished or not.
 6. `bin/launch-step.sh 03` — **permanent: chain id, proposer, all L1 and L2 owners, the
    fee recipient.** `apply`, genesis, `rollup.json` (watched the same way). Run it soon after 02. It ends by
    reading clocks, owners and keys back from the deployed proxies; with one ✗ do not go on (04 refuses too).
-   Cut off in the middle, run it again: if `apply` was already mined, a second set of contracts is
-   deployed (one more transaction, 8,962,960 gas on the local L1) and the first stays unused.
+   Cut off in the middle, run it again. If `deployer/state.json` names the chain already, op-deployer
+   finishes without another L1 transaction. If it was cut off in the moment between the mined
+   transaction and that record, a second set of contracts is deployed (55.0 M gas with Sepolia's gas
+   schedule, testnet README 8.0; 9.0 M on the local L1) and the first stays unused.
+   `rollup.json` without a `state.json` that names the chain is refused: put `run/deployer/state.json`
+   of the latest backup back.
 
    **If the terminal was closed or the Mac slept during 02 or 03**, op-deployer may still be working,
    and nobody watches the spend: `docker ps --filter label=edma.op-deployer`. Listed: `docker stop <id>`
@@ -461,9 +474,9 @@ What op-deployer will spend (`bin/launch-cost.sh`, read-only through the proxy):
 - **Guard**: refuses (exit 1) when the floor cost exceeds `EDMA_LAUNCH_MAX_ETH` (default 2.0) or
   the deployer's balance, or when the provider cannot estimate ≈ 62 M gas (a 40,000-byte creation,
   `0x62009c406000f3`; `apply` needs 55.5 M and a 50 M cap makes it fail).
-- **Watchdog** (`launch-step.sh 02|03`): every 15 s compares the deployer's spend since the first
-  watched step (or since money was added) with `EDMA_LAUNCH_MAX_ETH`; above it twice in a row, it stops
-  the op-deployer container and records `state/launch-spend.stopped`. It says "stopped" only when it did
+- **Watchdog** (`launch-step.sh 02|03`): every 15 s compares the deployer's spend since the
+  launch's start (the balance the cost guard read before the first watched step, or since money was
+  added) with `EDMA_LAUNCH_MAX_ETH`; above it twice in a row, it stops the op-deployer container and records `state/launch-spend.stopped`. It says "stopped" only when it did
   stop one, else `NOT STOPPED`, and keeps trying. Between two readings op-deployer can still spend: the
   ceiling is not exact. Run the step again after deciding (raise the ceiling or wait).
 
@@ -472,14 +485,16 @@ What op-deployer will spend (`bin/launch-cost.sh`, read-only through the proxy):
 **Backup** (`bin/backup.sh [--with-blockscout-db]`, weekly and after every launch step): the
 op-deployer workdir (`intent.toml`, `state.json`), `superchain.json`, `implementations.json`,
 `genesis.json`, `rollup.json`, `l1.json`, `deploy-config.json`, `proposer.env` (factory address),
-the EDMA address files and Safe batch files, `roles.env` (addresses), the keeper's state, commit
+the EDMA address files, Safe batch files and ABIs (the signing sheet decodes with them), `roles.env` (addresses), the keeper's state, commit
 and pins, a MANIFEST with SHA-256. Never keys: a file that looks like one refuses the backup.
 Not backed up: the chain database (re-derived from L1), SafeDB (must never be restored from a
 snapshot), keys (the owner keeps them: password manager or offline copy of the key files).
 Copy each backup off the Mac.
 
 **Restore** (`bin/restore.sh <backup>`): checks the MANIFEST, copies into an empty `run/`, refuses
-to mix with another chain's genesis.
+to mix with another chain's genesis, or to start beside Docker volumes of this project that are here
+already (section 2, "Volumes of an earlier test"). Only when you know that they are this chain's —
+`EDMA_HOME` was lost but Docker's data was not, or you copied them — `EDMA_KEEP_VOLUMES=1`.
 
 **Recovery: chain data lost** (SSD failed, Docker disk image reset): restore the run directory
 and the owner's key files, then `bin/recover-from-l1.sh`: op-node starts with the sequencer
@@ -496,14 +511,14 @@ catch up — wait until `bin/edma health` shows safe lag ≈ 0 with the sequence
 (`admin_stopSequencer` on 127.0.0.1:27545) — then stop the Mac, start the server with
 `bin/recover-from-l1.sh` (it derives everything, then starts the sequencer). Alternatively copy the
 volumes (`edma-testnet_reth_data`, `edma-testnet_safedb`, `edma-testnet_db-data`) with the stack
-stopped. Batcher and sequencer keys can be rotated instead of copied (SystemConfig owner Safe:
+stopped, and restore with `EDMA_KEEP_VOLUMES=1`. Batcher and sequencer keys can be rotated instead of copied (SystemConfig owner Safe:
 `setBatcherHash`, `setUnsafeBlockSigner`); the proposer is fixed in the permissioned game
 implementation, so its key moves.
 
 ## 13. Tests and the end-to-end proof (3 Dec 2026)
 
 ```bash
-bash testnet/mac-host/test/validate.sh   # no Docker: static + functional guard tests + 70 mutations
+bash testnet/mac-host/test/validate.sh   # no Docker: static + functional guard tests + 79 mutations
 bash testnet/test/validate.sh            # the rehearsal's checks (38 mutations), unchanged by mode sepolia
 bash testnet/mac-host/test/launch-rehearsal.sh /new/empty/dir   # section 6 on a local L1, ~1.2 GB; then the same with --down
 bash ops/test.sh                         # ops/monitoring and ops/rpc
@@ -534,7 +549,7 @@ chain config (`EDMA_L1_CHAIN_CONFIG`):
 | owner-keygen | into a throw-away directory: key written 0600, only the address printed, refuses to overwrite. **Its first version printed the generated pair** (cast writes it to stderr when not on a terminal); fixed before any real use — that key was a test key, discarded |
 
 **Launch path without `keys.env` (29 Dec 2026, `test/launch-rehearsal.sh`, one run from start to end,
-34 minutes).** Local anvil L1 (chain 7409), throw-away keys typed at the prompt as the owner will:
+about half an hour).** Local anvil L1 (chain 7409), throw-away keys typed at the prompt as the owner will:
 
 | step | result |
 | --- | --- |
@@ -542,7 +557,9 @@ chain config (`EDMA_L1_CHAIN_CONFIG`):
 | 01–04, `roles` | passed; clocks, owners and keys read back through the deployed proxies at the end of 03 and before 04; 04 run twice |
 | 02 on an old volume | refused, the volume named |
 | 02 with a ceiling it crosses | the watchdog stopped op-deployer; the next run resumed |
-| 03 killed just after its transaction was mined | run again: the unfinished state set aside, a second set deployed; 02 refused from then on |
+| 03 killed just after its transaction was mined | run again: the unfinished state set aside, a second set deployed |
+| that run killed after `state.json` named the chain | 02 refused; 03 run again finished with no further L1 transaction, and once more after its success |
+| `bin/edma up op-reth op-node` between 03 and 04 | 04 went on with those volumes |
 | refusals | no dry run, a setting changed after the dry run, a key of another account, no `EDMA_ADMIN_SAFE_ADDRESS`: each stopped before sending |
 | `safe`, 05 | dry run, then `--send`; 12 contracts, ledger 12 checks, USDvf closed. Repeated dry run and `--send` of 05 deployed nothing twice |
 | 06 | two of three owners signed with plain L2 transactions; the Safe is admin and the deployer holds no admin role |

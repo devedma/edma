@@ -71,14 +71,28 @@ docker volume rm "${P}_safedb" >/dev/null
 ( export EDMA_LAUNCH_MAX_ETH=0.3 EDMA_LAUNCH_GAS=1000000; refused "the spend watchdog stopped op-deployer" typed L1_DEPLOYER 02 )
 [ -z "$(docker ps -q --filter "label=edma.op-deployer=$P")" ] || { echo "ERROR: op-deployer still runs after the watchdog's stop" >&2; exit 1; }
 typed L1_DEPLOYER 02
-# 03 cut off at its worst moment, the transaction mined and nothing written down yet: run again, it must recover.
+# 03 cut off at its two worst moments. The next run must recover from each.
 l1_nonce() { curl -s -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"eth_getTransactionCount","params":["'"$(sed -n 's/^L1_DEPLOYER_ADDRESS=//p' "$D/roles.env")"'","latest"]}' http://127.0.0.1:28744 | jq -r .result; }
-before="$(l1_nonce)"
-( for i in $(seq 1500); do [ "$(l1_nonce)" = "$before" ] || break; sleep 0.2; done; docker kill "$(docker ps -q --filter "label=edma.op-deployer=$P")" >/dev/null ) &
-if typed L1_DEPLOYER 03 > "$D/cut-off.log" 2>&1; then echo "ERROR: step 03 was not cut off" >&2; exit 1; fi; wait
-[ "$(l1_nonce)" != "$before" ] || { echo "ERROR: step 03 failed before its transaction: $(tail -3 "$D/cut-off.log")" >&2; exit 1; }
-echo "   ✓ step 03 cut off after its transaction was mined"
-typed L1_DEPLOYER 03; ls "$D"/run/deployer/state.unfinished-*.json; refused "deployed already" typed L1_DEPLOYER 02
+cut_off() { # <what> <command that succeeds when op-deployer must die>
+  local what="$1"; shift
+  ( for i in $(seq 1 3000); do ! "$@" || break; sleep 0.1; done; docker kill "$(docker ps -q --filter "label=edma.op-deployer=$P")" >/dev/null ) &
+  if typed L1_DEPLOYER 03 > "$D/cut-off.log" 2>&1; then echo "ERROR: step 03 was not cut off" >&2; exit 1; fi; wait
+  echo "   ✓ step 03 cut off $what"
+}
+state="$D/run/deployer/state.json"; before="$(l1_nonce)"
+mined()    { [ "$(l1_nonce)" != "$before" ]; }
+recorded() { jq -e '.opChainDeployments and (.appliedIntent | not)' "$state" >/dev/null 2>&1; }
+cut_off "after its transaction was mined, before it was written down" mined
+! jq -e .opChainDeployments "$state" >/dev/null || { echo "ERROR: the chain was written down already" >&2; exit 1; }
+cut_off "after the chain was written down, before the end" recorded
+ls "$D"/run/deployer/state.unfinished-*.json            # the first state, set aside; the second is kept
+recorded || { echo "ERROR: op-deployer had finished already" >&2; exit 1; }
+before="$(l1_nonce)"; refused "deployed already" typed L1_DEPLOYER 02
+typed L1_DEPLOYER 03
+! mined || { echo "ERROR: step 03 sent another transaction although the chain was written down" >&2; exit 1; }
+[ "$(ls "$D"/run/deployer/state.unfinished-*.json | wc -l)" -eq 1 ]; echo "   ✓ step 03 finished without another L1 transaction"
+typed L1_DEPLOYER 03; ! mined; refused "deployed already" typed L1_DEPLOYER 02
+bash "$HOST/bin/edma" up op-reth op-node             # too early, but the volumes are this launch's
 step 04; step 04                                   # again: on its own volumes
 
 say "The owner's Safe on L2"

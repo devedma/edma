@@ -84,7 +84,7 @@ case "$step" in
     # shellcheck disable=SC1091
     . "$TESTNET_DIR/versions.env"
     docker image inspect "$OP_DEPLOYER_IMAGE" >/dev/null 2>&1 || docker pull "$OP_DEPLOYER_IMAGE" || die "cannot pull the op-deployer image; nothing was sent"
-    "$MAC_DIR/bin/launch-cost.sh" || die "launch cost guard failed: nothing was sent"
+    "$MAC_DIR/bin/launch-cost.sh" --start || die "launch cost guard failed: nothing was sent"
     # The watchdog runs beside the step (which stays in the foreground: its silent key prompt
     # needs the terminal) and watches this shell's pid.
     rm -f "$EDMA_STATE_DIR/launch-spend.stopped" "$EDMA_STATE_DIR/launch-spend.over"

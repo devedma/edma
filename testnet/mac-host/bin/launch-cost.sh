@@ -5,9 +5,11 @@
 #   bin/launch-cost.sh            estimate op-deployer's cost at today's fees and check it against
 #                                 EDMA_LAUNCH_MAX_ETH and the deployer's balance; also check the
 #                                 provider's eth_estimateGas cap. Exit 1 = do not launch.
+#   bin/launch-cost.sh --start    the same, and when it passes record the balance it read as the
+#                                 start of the spend (unless this launch has a record already)
 #   bin/launch-cost.sh --watch <pid>
 #                                 while process <pid> (a launch step) runs: every 15 s compare the
-#                                 deployer's spend since the first --watch of this launch with
+#                                 deployer's spend since the start of this launch with
 #                                 EDMA_LAUNCH_MAX_ETH; above it twice in a row, STOP the op-deployer
 #                                 container (op-deployer resumes where it stopped: testnet README
 #                                 6.1). It says "stopped" only when a container was stopped, and
@@ -37,6 +39,16 @@ balance_wei() { # the deployer's balance; fails (and prints nothing) when the L1
   [[ "$b" =~ ^0x[0-9a-fA-F]+$ ]] && awk -v b="$(hex_to_dec "$b")" 'BEGIN { printf "%.0f\n", b }'   # jq writes 2e+18
 }
 
+# Sets start: the balance this launch's spend is counted from. A first run, an unusable record, or
+# money added since: count from <balance>.
+start_balance() { # <balance in wei>
+  mkdir -p "$EDMA_STATE_DIR"
+  start="$(jq -r '.startBalanceWei // empty' "$STATE_FILE" 2>/dev/null || true)"
+  if ! [[ "$start" =~ ^[0-9]+$ ]] || ! ge "$start" "$1"; then
+    start="$1"; jq -n --arg b "$start" --arg t "$(ts)" '{startBalanceWei: $b, since: $t}' > "$STATE_FILE"
+  fi
+}
+
 [ -n "${L1_DEPLOYER_ADDRESS:-}" ] || die "no L1_DEPLOYER_ADDRESS in roles.env"
 
 if [ "${1:-}" = "--watch" ]; then
@@ -51,11 +63,7 @@ if [ "${1:-}" = "--watch" ]; then
       sleep "$WATCH_SECONDS"; continue
     fi
     unread=0
-    start="$(jq -r '.startBalanceWei // empty' "$STATE_FILE" 2>/dev/null || true)"
-    # A first run, an unusable record, or money added since: count from the balance of now.
-    if ! [[ "$start" =~ ^[0-9]+$ ]] || ! ge "$start" "$now_b"; then
-      start="$now_b"; jq -n --arg b "$start" --arg t "$(ts)" '{startBalanceWei: $b, since: $t}' > "$STATE_FILE"
-    fi
+    start_balance "$now_b"
     spent="$(awk -v a="$start" -v b="$now_b" 'BEGIN { printf "%.6f", (a - b) / 1e18 }')"
     if ge "$spent" "$EDMA_LAUNCH_MAX_ETH"; then over=$((over + 1)); else over=0; fi
     if [ "$over" -ge 2 ]; then
@@ -115,4 +123,6 @@ elif ge "$(hex_to_dec "$est")" "$EDMA_LAUNCH_MIN_ESTIMATE_CAP"; then
 else
   echo "   ✗ eth_estimateGas answered $(hex_to_dec "$est") (< $EDMA_LAUNCH_MIN_ESTIMATE_CAP): not an Amsterdam estimate, or capped"; fails=$((fails + 1))
 fi
-[ "$fails" -eq 0 ] && { echo "LAUNCH COST OK"; exit 0; } || { echo "LAUNCH COST CHECK FAILED ($fails)"; exit 1; }
+[ "$fails" -eq 0 ] || { echo "LAUNCH COST CHECK FAILED ($fails)"; exit 1; }
+[ "${1:-}" != --start ] || start_balance "$bal"
+echo "LAUNCH COST OK"

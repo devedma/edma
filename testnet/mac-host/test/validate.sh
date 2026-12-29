@@ -222,10 +222,12 @@ L1_BEACON_URL=https://b.example/$key" && ok "refused: path with ';'" || no "L1 p
   # 10. backup
   mkdir -p "$t/bh/run/config" "$t/bh/run/edma"; chmod 700 "$t/bh" "$t/bh/run"
   echo '{}' > "$t/bh/run/config/rollup.json"; echo '{}' > "$t/bh/run/edma/addresses.json"
+  mkdir -p "$t/bh/run/edma/artifacts/src/A.sol"; echo '{"abi":[]}' > "$t/bh/run/edma/artifacts/src/A.sol/A.json"; echo '{"a":1}' > "$t/bh/run/config/genesis.json"
   printf 'BATCHER_ADDRESS=0x%040d\n' 1 > "$t/bh/roles.env"; printf 'OP_BATCHER_PRIVATE_KEY=%s\n' "$sentinel" > "$t/bh/batcher.env"
   out="$( export EDMA_HOME="$t/bh" EDMA_REPO_DIR="$t/repo" EDMA_BACKUP_DIR="$t/bk"; bash "$root/bin/backup.sh" --no-docker 2>&1)"
   if grep -rq "$sentinel" "$t/bk" 2>/dev/null || printf '%s' "$out" | grep -q "$sentinel"; then no "a key reached the backup or its output"; else ok "backup holds no key"; fi
   ls "$t/bk"/*/MANIFEST >/dev/null 2>&1 && ok "backup written with a MANIFEST" || no "backup not written: $out"
+  ls "$t/bk"/*/run/edma/artifacts/src/A.sol/A.json >/dev/null 2>&1 && ok "backup holds the ABIs of the signing sheet" || no "a restored signing sheet cannot decode the calls (no artifacts in the backup)"
   printf 'OP_PROPOSER_PRIVATE_KEY=%s\n' "$sentinel" > "$t/bh/run/edma/oops.json"
   ( export EDMA_HOME="$t/bh" EDMA_REPO_DIR="$t/repo" EDMA_BACKUP_DIR="$t/bk2"; bash "$root/bin/backup.sh" --no-docker ) >/dev/null 2>&1 \
     && no "backup accepted a planted key" || ok "backup refuses a planted key"
@@ -247,6 +249,7 @@ t="$(dirname "$0")/.."; printf '%s\n' "$*" >> "$t/docker.args"
 case "$*" in
   *sha256sum*) cat "$t/deps.hash" ;;
   "volume ls"*) cat "$t/volumes" ;;
+  "volume inspect"*) [ "${*: -1}" = edma-contracts-work ] || grep -qx "${*: -1}" "$t/volumes" ;;
   "ps -q"*) cat "$t/containers" ;;
   "image inspect"*) exit 1 ;;
   *key-address.js*) [ ! -e "$t/keymap.on" ] || [ "0x$(cut -c3-42 <<< "$DEPLOYER_PRIVATE_KEY")" = "${*: -1}" ] ;;
@@ -333,9 +336,32 @@ STUB
   : > "$t/volumes"
   # a chain that is deployed already
   echo '{}' > "$L/run/config/rollup.json"; : > "$t/docker.args"; says "$(step02 02-bootstrap.sh)" "deployed already" && ! grep -q "bootstrap" "$t/docker.args" && ok "refused: step 02 after step 03" || no "step 02 runs again under a deployed chain"
-  rm "$L/run/config/rollup.json"; mkdir -p "$L/run/deployer"; echo '{"create2Salt":"0x1"}' > "$L/run/deployer/state.json"; echo x > "$L/run/apply.log"; echo '{}' > "$L/run/implementations.json"
+  mkdir -p "$L/run/deployer"; echo x > "$L/run/apply.log"; echo '{}' > "$L/run/implementations.json"
+  local state="$L/run/deployer/state.json" applied='run .*--entrypoint op-deployer .* apply --workdir'
+  local s2=1 st2; for st2 in '' '{"opCh' '{"create2Salt":"0x1"}'; do rm -f "$state"; [ -z "$st2" ] || echo "$st2" > "$state"; : > "$t/docker.args"
+    says "$(step02 03-apply.sh)" "would deploy ANOTHER chain" && ! grep -qE "$applied" "$t/docker.args" && [ "$(cat "$state" 2>/dev/null)" = "$st2" ] || { s2=0; no "step 03 deploys another chain over rollup.json when state.json is '${st2:-missing}'"; }; done
+  [ "$s2" = 0 ] || ok "refused: step 03 when rollup.json exists and state.json is missing, unreadable or empty"
+  rm "$L/run/config/rollup.json"; echo '{"create2Salt":"0x1","opChainDeployments":[{"id":"0x1"}]}' > "$state"
+  says "$(step02 02-bootstrap.sh)" "deployed already" && ok "refused: step 02 when state.json names the chain" || no "step 02 runs again although state.json names the chain"
+  echo c0ffee > "$t/containers"; : > "$t/docker.args"; says "$(step02 03-apply.sh)" "already working" && ! grep -qE "$applied" "$t/docker.args" && ok "refused: step 03 while op-deployer runs in another terminal" || no "step 03 runs beside another op-deployer"
+  : > "$t/containers"; : > "$t/docker.args"; step02 03-apply.sh > "$t/out03"
+  grep -qE "$applied" "$t/docker.args" && [ -e "$state" ] && ! ls "$L"/run/deployer/state.unfinished-*.json >/dev/null 2>&1 && ok "step 03 goes on from a state that names the chain" || no "step 03 deploys a second set although state.json names the chain"
+  # Step 03 went through (the stand-ins answer nothing): a start between 03 and 04 makes the volumes of THIS launch.
+  printf 'edma-testnet_reth_data\nedma-testnet_safedb\n' > "$t/volumes"; [ "$(chain04)" = went-on ] && ok "bin/edma up between 03 and 04 does not block 04" || no "after bin/edma up, step 04 refuses the volumes of its own launch: $(tail -2 "$t/out03")"
+  : > "$t/volumes"; : > "$t/docker.args"; step02 03-apply.sh > /dev/null; grep -qE "$applied" "$t/docker.args" || no "step 03 cannot run again after its success"
+  rm "$L/run/config/rollup.json"; echo '{"create2Salt":"0x1"}' > "$state"
   says "$(step02 03-apply.sh)" "an earlier apply did not finish" && [ ! -e "$L/run/deployer/state.json" ] && ls "$L"/run/deployer/state.unfinished-*.json >/dev/null 2>&1 && ok "step 03 after a cut-off apply starts with a new salt" || no "step 03 repeats a cut-off apply with the same salt"
   rm "$L"/run/deployer/state.*
+  # restore and recovery: the volumes of another chain
+  local bk; bk="$(ls -d "$t/bk"/*/ | head -1)"
+  home2() { ( unset EDMA_RUN_DIR EDMA_SECRETS_DIR; export EDMA_HOME="$t/h2" EDMA_REPO_DIR="$t/repo" EDMA_COMPOSE_PROJECT=edma-testnet PATH="$t/dstub:$PATH"; "$@" ) 2>&1; }
+  mkdir -p "$t/h2"; echo edma-testnet_keeper-state > "$t/volumes"
+  says "$(home2 bash "$root/bin/restore.sh" "$bk")" "edma-testnet_keeper-state" && [ ! -e "$t/h2/run/config/genesis.json" ] && ok "refused: a restore beside the volumes of another chain" || no "restore.sh accepts the volumes of another chain"
+  rm -rf "$t/h2"; mkdir -p "$t/h2"; : > "$t/volumes"; home2 bash "$root/bin/restore.sh" "$bk" > /dev/null; [ -e "$t/h2/run/edma/artifacts/src/A.sol/A.json" ] || no "restore.sh does not restore"
+  rm -f "$t/h2/run/volumes.launch"; local v s6=1; : > "$t/docker.args"
+  for v in safedb keeper-state db-data; do echo "edma-testnet_$v" > "$t/volumes"; says "$(home2 bash "$root/bin/recover-from-l1.sh")" "edma-testnet_$v" || { s6=0; no "recover-from-l1.sh goes on with $v of another chain"; }; done
+  [ "$s6" = 0 ] || ok "refused: a recovery with SafeDB, keeper state or Blockscout data of another chain"
+  : > "$t/volumes"
   # step 05: an L1 or L2 that does not answer
   step05() { ( export EDMA_SECRETS_DIR="$L" EDMA_RUN_DIR="$L/run" EDMA_COMPOSE_PROJECT=edma-testnet EDMA_LAUNCH_L2_EDM_NAME=n EDMA_LAUNCH_L2_EDM_SYMBOL=s PATH="$t/dstub:$PATH"
       bash -c '. "$0/scripts/lib.sh"; launch_fingerprint > "$RUN_DIR/edma/dry-run-05-edma-deploy.sh.ok"' "$testnet"
@@ -351,7 +377,7 @@ STUB
   [[ "$(launch 'require_dry_run x.sh; echo went-on')" != *went-on* ]] && ok "a dry run is bound to the installed dependencies" || no "a dry run with other dependencies is accepted"
   : > "$t/deps.hash"; rm "$t/lr/edma/dry-run-x.sh.ok"; [[ "$(launch 'require_dry_run x.sh; echo went-on')" != *went-on* ]] || no "unreadable dependencies and no dry run pass as a dry run"
   grep -q '^  "${NODE_IMAGE:-node:22}" bash -c' "$testnet/../scripts/docker-hardhat.sh" && ok "the contracts are compiled and signed in the pinned image" || no "docker-hardhat.sh ignores the pinned NODE_IMAGE"
-  grep -q '^if launch_mode; then .*chain_check; fi' "$testnet/scripts/03-apply.sh" && awk '/^  chain_check/ { c = NR } /up -d op-reth/ { u = NR } END { exit !(c && u && c < u) }' "$testnet/scripts/04-up.sh" && ok "the deployed chain is read back at the end of 03 and before 04" || no "the deployed chain is not read back"
+  grep -q '^if launch_mode; then .*chain_check; fresh_volumes' "$testnet/scripts/03-apply.sh" && awk '/^  chain_check/ { c = NR } /up -d op-reth/ { u = NR } END { exit !(c && u && c < u) }' "$testnet/scripts/04-up.sh" && ok "the deployed chain is read back at the end of 03 and before 04" || no "the deployed chain is not read back"
 
   # 11c. the spend watchdog, against balances given line by line (ceiling 2 ETH)
   watch() { # <seconds it may run> <balances, one per word; "-" = an empty answer>: its output, ending in "exit <code>"
@@ -359,6 +385,9 @@ STUB
     /bin/sleep "$1" & local pid=$!
     ( export EDMA_HOME="$L" EDMA_REPO_DIR="$t/repo" PATH="$t/dstub:$PATH"; bash "$root/bin/launch-cost.sh" --watch "$pid"; echo "exit $?" ) 2>&1; kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
   }
+  rm -f "$L"/state/launch-spend.*; echo 0x5 > "$t/balances"
+  ( export EDMA_HOME="$L" EDMA_REPO_DIR="$t/repo" PATH="$t/dstub:$PATH" EDMA_L1_EXPECT_CHAIN_ID=5 EDMA_LAUNCH_GAS=0 EDMA_LAUNCH_MIN_ESTIMATE_CAP=1; bash "$root/bin/launch-cost.sh" --start ) > /dev/null 2>&1
+  [ "$(jq -r .startBalanceWei "$L/state/launch-spend.json" 2>/dev/null)" = 5 ] && grep -q 'launch-cost.sh" --start ||' "$root/bin/launch-step.sh" && ok "the spend counts from the balance the cost guard read" || no "what is spent before the watchdog's first reading is not counted"
   local full=0x4563918244f40000 low=0x1bc16d674ec80000   # 5 ETH, 2 ETH
   : > "$t/containers"; out="$(watch 2 "$full $low")"
   says "$out" "NOT STOPPED" && [ ! -e "$L/state/launch-spend.stopped" ] && ok "watchdog: no \"stopped\" when no container was stopped" || no "the watchdog reports a stop that did not happen"
@@ -454,14 +483,23 @@ if [ "${1:-}" != "--no-selftest" ]; then
   mutate "op-deployer without its label"        "sed -i.bak -E 's/--label \"edma.op-deployer=\\\$PROJECT\" //' ../scripts/lib.sh"
   mutate "step 02 on old volumes"               "sed -i.bak -E '/^  fresh_volumes 02/d' ../scripts/02-bootstrap.sh"
   mutate "step 04 on old volumes"               "sed -i.bak -E '/^  fresh_volumes /d' ../scripts/04-up.sh"
-  mutate "volumes of another genesis accepted"  "sed -i.bak -E 's/\[ \"\\\$had\" != \"\\\$1\" \] \|\| \[ \"\\\$1\" = 02 \] \|\| return 0/[ -z \"\\\$had\" ] || [ \"\\\$1\" = 02 ] || return 0/' ../scripts/lib.sh"
+  mutate "volumes of another genesis accepted"  "sed -i.bak -E 's/\[ \"\\\$had\" != \"\\\$1\" \] \|\| \[ \"\\\$1\" = 02 \] \|\| return 0/[ -z \"\\\$had\" ] || [ \"\\\$1\" = 02 ] || return 0/' ../scripts/docker-state.sh"
+  mutate "a recorded chain deployed again"      "sed -i.bak -E 's/\(\.opChainDeployments/.appliedIntent and (.opChainDeployments/' ../scripts/lib.sh"
+  mutate "step 02 under a recorded chain"       "sed -i.bak -E 's/ && ! chain_recorded \|\| die/ || die/' ../scripts/02-bootstrap.sh"
+  mutate "step 03 over lost records"            "sed -i.bak -E '/config.rollup.json exists, but/d' ../scripts/03-apply.sh"
+  mutate "step 03 beside another op-deployer"   "sed -i.bak -E '/op-deployer is already working/d' ../scripts/03-apply.sh"
+  mutate "volumes not recorded after 03"        "sed -i.bak -E 's/ fresh_volumes .*; fi/ fi/' ../scripts/03-apply.sh"
+  mutate "restore beside other volumes"         "sed -i.bak -E 's/; else fresh_volumes .*; fi/; fi/' bin/restore.sh"
+  mutate "recovery beside other volumes"        "sed -i.bak -E '/^fresh_volumes /d' bin/recover-from-l1.sh"
+  mutate "backup without the ABIs"              "sed -i.bak -E '/edma.artifacts. -type f/d' bin/backup.sh"
+  mutate "spend counted from the watchdog"      "sed -i.bak -E '/!= --start/d' bin/launch-cost.sh"
   mutate "service keys not compared in 02"      "sed -i.bak -E 's/launch_check; service_keys_check/launch_check/' ../scripts/02-bootstrap.sh"
   mutate "service keys not compared in roles"   "sed -i.bak -E 's/launch_check; service_keys_check/launch_check/' bin/launch-step.sh"
   mutate "an RPC error means not deployed"      "sed -i.bak -E 's/^    \|\| die \"the chain on port.*/    || code=0x/' ../scripts/05-edma-deploy.sh"
   mutate "a second EDM pair"                    "sed -i.bak -E 's/^if launch_mode && \[ -n \"\\\$USED_EDM\" \]/if false/' ../scripts/05-edma-deploy.sh"
   mutate "steps without the record of 01"       "sed -i.bak -E 's/^if \[ \"\\\$step\" != 01 \]; then/if false; then/' bin/launch-step.sh"
   mutate "step 02 under a deployed chain"       "sed -i.bak -E '/this chain is deployed already/d' ../scripts/02-bootstrap.sh"
-  mutate "a cut-off apply repeated"              "sed -i.bak -E '/^  mv .*state.json/d' ../scripts/03-apply.sh"
+  mutate "a cut-off apply repeated"              "sed -i.bak -E '/^ *mv .*state.json/d' ../scripts/03-apply.sh"
   mutate "a weak admin accepted"                "sed -i.bak -E '/EDMA_ACCEPT_WEAK_ADMIN:-0/d' bin/launch-step.sh"
   mutate "changed settings not confirmed"       "sed -i.bak -E '/not confirmed; nothing was sent/d' bin/launch-step.sh"
   mutate "the chain not read back"              "sed -i.bak -E '/^  chain_check/d' ../scripts/04-up.sh"

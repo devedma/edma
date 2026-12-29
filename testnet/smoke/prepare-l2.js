@@ -48,7 +48,7 @@ async function sendDeposit(c, me, signer, amount, before) {
 /// again. Returns null only when it can never be mined: its nonce is used in a FINALIZED block and
 /// there is still no receipt (the owner replaced it from a wallet).
 async function depositReceipt(c, me, sent) {
-  let receipt = null, told = false;
+  let receipt = null, told = false, refusal = "";
   await waitFor("the deposit transaction on L1 (stuck? Send any transaction with the same nonce from the deployer's wallet; run this step again once that one is final)", async () => {
     receipt = await c.l1.getTransactionReceipt(sent.l1Tx);
     if (receipt) return true;
@@ -56,7 +56,11 @@ async function depositReceipt(c, me, sent) {
     if (!(await c.l1.getTransaction(sent.l1Tx))) {
       if (!told) console.log("     · the L1 does not know it (any more): sending the same signed transaction again");
       told = true;
-      await c.l1.broadcastTransaction(sent.raw).catch((e) => console.log(`     · not taken: ${e.shortMessage || e.code}`));
+      await c.l1.broadcastTransaction(sent.raw).catch((e) => {
+        const why = e.shortMessage || e.code;
+        if (why !== refusal) console.log(`     · not taken: ${why} (trying on until the L1 settles it, up to 30 min)`);
+        refusal = why;
+      });
     }
     return false;
   }, { timeout: 1800, every: 5 });
